@@ -145,7 +145,7 @@ describe('LibraryView', () => {
     await act(async () => {
       fireEvent.click(button);
     });
-    expect(writes).toEqual([`sha256:${LINKED_SHA}`]);
+    expect(writes).toEqual([LINKED_SHA]);
   });
 
   it('selects a linked asset from the first page without loading it again', async () => {

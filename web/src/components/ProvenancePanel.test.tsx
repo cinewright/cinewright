@@ -61,7 +61,7 @@ describe('ProvenancePanel', () => {
     expect(button.getAttribute('title')).toBe('Copy all 3 model hashes, one per line');
 
     await click(button);
-    expect(writes).toEqual([all]);
+    expect(writes).toEqual([`${FILE_1}\n${FILE_2}\n${FILE_3}`]); // bare hex, no prefix
     expect(within(row).getByRole('status').textContent).toBe('Copied');
   });
 
@@ -72,7 +72,7 @@ describe('ProvenancePanel', () => {
     const row = cell('Model hash');
     expect(row.textContent).toBe('sha256:11111111…1111aaaa');
     await click(within(row).getByRole('button', { name: 'Copy model hash' }));
-    expect(writes).toEqual([`sha256:${FILE_1}`]);
+    expect(writes).toEqual([FILE_1]);
   });
 
   it('copies each parent hash and the job id', async () => {
@@ -86,7 +86,7 @@ describe('ProvenancePanel', () => {
     const job = cell('Job');
     expect(within(job).getByTitle(JOB_ID).textContent).toBe('0193f2a4…7b8c9d0e');
     await click(within(job).getByRole('button', { name: 'Copy job id' }));
-    expect(writes).toEqual([`sha256:${PARENT_2}`, `sha256:${PARENT_1}`, JOB_ID]);
+    expect(writes).toEqual([PARENT_2, PARENT_1, JOB_ID]);
   });
 
   it('names a single parent plainly and keeps "–" without a button for missing values', () => {

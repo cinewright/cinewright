@@ -39,7 +39,7 @@ Two families, both openly licensed (SIL OFL) and loaded from Google Fonts: Geist
 - `title` for the view title, `heading` for card titles and model names.
 - `body` is the default (14/20, deliberately dense), `label` for buttons, fields, tabs and table headers, `caption` for metadata.
 - `value` for VRAM, quantization, seeds and parameters, `value-lg` for key figures in cards (ETA, s/step), `hash` for hashes, IDs and paths. Monospace always with tabular figures (`font-variant-numeric: tabular-nums`) so columns don't jump.
-- Truncate hashes in the middle (`sha256:9f2c41d0…77b2e41a`); full value in the tooltip and via a copy button.
+- Truncate hashes in the middle (`sha256:9f2c41d0…77b2e41a`); full value in the tooltip and via a copy button. The copy button copies the bare hex the API takes (`9f2c41d0…`, 64 lowercase characters); display and tooltip keep the `sha256:` prefix.
 
 ## Spacing, radii, grid
 
