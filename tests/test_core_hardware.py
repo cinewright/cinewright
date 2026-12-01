@@ -5,11 +5,17 @@ from __future__ import annotations
 import shutil
 import subprocess
 
+import httpx
 import yaml
+from conftest import no_network
 
 from cinewright.api.schemas import GpuInfo
+from cinewright.config import Config
 from cinewright.core import hardware
+from cinewright.core.clock import to_iso
+from cinewright.core.core import Core
 from cinewright.core.engines import DEFAULT_PATH, REGISTRY_DIR, load_engine_pins
+from cinewright.core.registry import Registry
 
 RTX_5080 = "0, NVIDIA GeForce RTX 5080, 16303, 621.14, 12.0, 5, 16\n"
 
@@ -78,6 +84,11 @@ def test_engine_threshold_follows_min_driver_of_the_engine_pin(tmp_path):
     assert notes[0].startswith("Driver 590.05 is older than 590.10, ")
     assert hardware.driver_findings([gpu("8.9", "590.10")], hardware.engine_min_driver(path), "Windows") == (True, [])
 
+    # Trailing zeros do not count: a pin written as 580.00 accepts a driver reported as 580, and the other way round.
+    assert hardware.driver_findings([gpu("8.9", "580")], "580.00", "Windows") == (True, [])
+    assert hardware.driver_findings([gpu("8.9", "580.00")], "580", "Windows") == (True, [])
+    assert hardware.driver_findings([gpu("8.9", "579")], "580.00", "Windows")[0] is False
+
 
 def test_detect_reads_the_threshold_from_the_engine_pin(monkeypatch, tmp_path):
     monkeypatch.setattr(hardware, "query_nvidia_smi", lambda: "0, NVIDIA GeForce RTX 4090, 24564, 581.15, 8.9, 4, 16\n")
@@ -122,3 +133,59 @@ def test_detect_uses_nvidia_smi_output(monkeypatch, tmp_path):
     profile = hardware.detect(tmp_path, "local")
     assert profile.gpus[0].name == "NVIDIA GeForce RTX 5080"
     assert profile.cuda_driver_ok is True
+
+
+RTX_4090_575 = "0, NVIDIA GeForce RTX 4090, 24564, 575.51, 8.9, 4, 16\n"
+RTX_4090_585 = "0, NVIDIA GeForce RTX 4090, 24564, 585.10, 8.9, 4, 16\n"
+
+
+def test_core_detects_an_outdated_stored_profile_again(monkeypatch, config: Config, registry_dir):
+    """A profile stored before the driver check, or under an older pin, is detected again at start-up."""
+    detections = []
+
+    def detect(data_dir, host_id="local"):
+        detections.append(host_id)
+        return hardware.detect(data_dir, host_id)
+
+    core = Core(config, registry=Registry.load(registry_dir), detect=detect, download_transport=httpx.MockTransport(no_network))
+    try:
+        monkeypatch.setattr(hardware, "query_nvidia_smi", lambda: RTX_4090_575)
+        monkeypatch.setattr(hardware.platform, "system", lambda: "Windows")
+
+        # 0.3.0 judged driver 575 fine for a non-Blackwell GPU and stored no required_driver.
+        legacy = hardware.detect(config.paths.root).model_copy(update={"cuda_driver_ok": True, "required_driver": None, "notes": []})
+        core.db.execute(
+            "INSERT INTO hardware_profiles (host_id, profile, detected_at) VALUES (?, ?, ?)",
+            ("local", legacy.model_dump_json(), to_iso(legacy.detected_at)),
+        )
+        assert core.hardware().cuda_driver_ok is True and hardware.is_outdated(legacy)
+
+        core.ensure_hardware()
+        profile = core.hardware()
+        assert (profile.cuda_driver_ok, profile.required_driver) == (False, "580")
+        assert profile.notes[0].startswith("Driver 575.51 is older than 580, ")
+        assert len(detections) == 1
+
+        # An up-to-date profile is kept: no detection on the next start.
+        core.ensure_hardware()
+        assert len(detections) == 1
+
+        # An engine-pin update that raises min_driver makes the stored verdict outdated again.
+        monkeypatch.setattr(hardware, "query_nvidia_smi", lambda: RTX_4090_585)
+        core.detect_hardware()
+        assert (core.hardware().cuda_driver_ok, core.hardware().required_driver) == (True, "580")
+        monkeypatch.setattr(hardware, "engine_min_driver", lambda path=None: "590")
+        detections.clear()
+        core.ensure_hardware()
+        assert len(detections) == 1
+        assert (core.hardware().cuda_driver_ok, core.hardware().required_driver) == (False, "590")
+    finally:
+        core.close()
+
+
+def test_macos_profile_without_threshold_is_not_outdated(monkeypatch, tmp_path):
+    monkeypatch.setattr(hardware.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(hardware.shutil, "which", lambda name: None)
+    profile = hardware.detect(tmp_path)
+    assert profile.required_driver is None and not hardware.is_outdated(profile)
+    assert hardware.is_outdated(profile.model_copy(update={"required_driver": "580"}))

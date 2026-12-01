@@ -99,6 +99,12 @@ def _version(text: str | None) -> tuple[int, ...] | None:
     return tuple(int(part) for part in match.group(0).split(".")) if match else None
 
 
+def _older(version: tuple[int, ...], required: tuple[int, ...]) -> bool:
+    """Compare with trailing zeros ignored, so `580` and `580.00` are the same version."""
+    width = max(len(version), len(required))
+    return version + (0,) * (width - len(version)) < required + (0,) * (width - len(required))
+
+
 def engine_min_driver(path: Path | None = None) -> str:
     """`min_driver` of the engine pin: the oldest NVIDIA driver the pinned engine build runs on."""
     return load_engine_pins(path)[ENGINE_ID].min_driver
@@ -106,6 +112,20 @@ def engine_min_driver(path: Path | None = None) -> str:
 
 def is_macos(system: str | None = None) -> bool:
     return (platform.system() if system is None else system) == "Darwin"
+
+
+def required_driver(system: str | None = None) -> str | None:
+    """The `required_driver` a detection on this computer reports now: the engine pin's, None on macOS."""
+    return None if is_macos(system) else engine_min_driver()
+
+
+def is_outdated(profile: HardwareProfile, system: str | None = None) -> bool:
+    """True if `profile` was judged against another threshold than the current one.
+
+    That is a profile stored before Cinewright reported `required_driver` (null), or under an older engine pin. Its
+    `cuda_driver_ok` may be wrong now, so it has to be detected again.
+    """
+    return profile.required_driver != required_driver(system)
 
 
 def driver_findings(gpus: list[GpuInfo], min_driver: str | None = None, system: str | None = None) -> tuple[bool | None, list[str]]:
@@ -134,7 +154,7 @@ def driver_findings(gpus: list[GpuInfo], min_driver: str | None = None, system: 
     old = sorted(
         (version, gpu.driver_version)
         for gpu in gpus
-        if required_version and (version := _version(gpu.driver_version)) is not None and version < required_version
+        if required_version and (version := _version(gpu.driver_version)) is not None and _older(version, required_version)
     )
     if old:
         ok = False
@@ -168,7 +188,7 @@ def detect(data_dir: Path, host_id: str = "local") -> HardwareProfile:
     output = query_nvidia_smi()
     gpus = parse_nvidia_smi(output) if output else []
     system = platform.system()
-    required = None if is_macos(system) else engine_min_driver()
+    required = required_driver(system)
     driver_ok, notes = driver_findings(gpus, required, system)
     disk_dir = data_dir if data_dir.exists() else Path(data_dir.anchor or ".")
     return HardwareProfile(

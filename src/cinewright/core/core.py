@@ -595,8 +595,14 @@ class Core:
         return profile
 
     def ensure_hardware(self) -> None:
-        """Detect the local hardware on first start."""
-        if self._stored_hardware(LOCAL_HOST_ID) is None:
+        """Detect the local hardware on first start, and again if the stored profile is outdated.
+
+        Outdated means judged against another minimum driver than the current engine pin's: a profile from a version
+        before the driver check (`required_driver` null), or from before an engine-pin update. Without this, users
+        who upgrade would keep a stale "Driver supports the GPU" until they happened to click "Detect again".
+        """
+        profile = self._stored_hardware(LOCAL_HOST_ID)
+        if profile is None or hardware.is_outdated(profile):
             self.detect_hardware()
 
     # ------------------------------------------------------------------ registry and calibration
