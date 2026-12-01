@@ -118,6 +118,7 @@ def test_missing_or_failing_nvidia_smi_does_not_crash(monkeypatch, tmp_path):
 
 def test_detect_uses_nvidia_smi_output(monkeypatch, tmp_path):
     monkeypatch.setattr(hardware, "query_nvidia_smi", lambda: RTX_5080)
+    monkeypatch.setattr(hardware.platform, "system", lambda: "Windows")
     profile = hardware.detect(tmp_path, "local")
     assert profile.gpus[0].name == "NVIDIA GeForce RTX 5080"
     assert profile.cuda_driver_ok is True
