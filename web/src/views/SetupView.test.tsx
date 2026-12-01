@@ -200,6 +200,8 @@ describe('SetupView hardware', () => {
     expect(text).toContain('What to update: install the current NVIDIA driver for your GPU');
     expect(text).toContain('nothing GPU-bound works: calibration and generation need it');
     expect(text).toContain('What works meanwhile: the engine setup, installing models in Models, the Library and Settings.');
+    expect(text).toContain('The engine setup can only test SageAttention, its faster attention, once the driver is updated');
+    expect(text).toContain('it tests it again at the first start of Cinewright after the update.');
     expect(screen.queryByText('Driver supports the GPU')).toBeNull();
   });
 

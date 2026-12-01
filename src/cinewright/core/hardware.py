@@ -123,8 +123,11 @@ def is_outdated(profile: HardwareProfile, system: str | None = None) -> bool:
     """True if `profile` was judged against another threshold than the current one.
 
     That is a profile stored before Cinewright reported `required_driver` (null), or under an older engine pin. Its
-    `cuda_driver_ok` may be wrong now, so it has to be detected again.
+    `cuda_driver_ok` may be wrong now, so it has to be detected again. On macOS, where `required_driver` stays null,
+    a profile without the macOS note is one from before that note.
     """
+    if is_macos(system) and MACOS_NOTE not in (profile.notes or []):
+        return True
     return profile.required_driver != required_driver(system)
 
 

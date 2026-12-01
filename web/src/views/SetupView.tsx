@@ -173,7 +173,9 @@ function DriverGuidance({ hardware }: { hardware: HardwareProfile }) {
           Until the driver is updated, nothing GPU-bound works: calibration and generation need it.
         </p>
         <p className="cw-banner__body">
-          What works meanwhile: the engine setup, installing models in Models, the Library and Settings.
+          What works meanwhile: the engine setup, installing models in Models, the Library and Settings. The engine
+          setup can only test SageAttention, its faster attention, once the driver is updated; it tests it again at
+          the first start of Cinewright after the update.
         </p>
       </div>
     </div>

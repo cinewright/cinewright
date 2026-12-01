@@ -11,7 +11,7 @@ from conftest import no_network
 
 from cinewright.api.schemas import GpuInfo
 from cinewright.config import Config
-from cinewright.core import hardware
+from cinewright.core import engines, hardware
 from cinewright.core.clock import to_iso
 from cinewright.core.core import Core
 from cinewright.core.engines import DEFAULT_PATH, REGISTRY_DIR, load_engine_pins
@@ -66,7 +66,7 @@ def test_driver_check():
     assert hardware.driver_findings([], **windows) == (None, [hardware.NO_GPU_NOTE])
 
 
-def test_engine_threshold_follows_min_driver_of_the_engine_pin(tmp_path):
+def test_engine_threshold_follows_min_driver_of_the_engine_pin(monkeypatch, tmp_path):
     assert hardware.engine_min_driver() == load_engine_pins()["wan2gp"].min_driver == "580"
     # The default threshold is the pin's.
     assert hardware.driver_findings([gpu("8.9", "579.99")], system="Windows")[0] is False
@@ -83,6 +83,16 @@ def test_engine_threshold_follows_min_driver_of_the_engine_pin(tmp_path):
     assert ok is False
     assert notes[0].startswith("Driver 590.05 is older than 590.10, ")
     assert hardware.driver_findings([gpu("8.9", "590.10")], hardware.engine_min_driver(path), "Windows") == (True, [])
+
+    # Without a threshold passed in, every default path reads the pin's engines.yaml.
+    monkeypatch.setattr(engines, "DEFAULT_PATH", path)
+    assert hardware.engine_min_driver() == hardware.required_driver("Windows") == "590.10"
+    ok, notes = hardware.driver_findings([gpu("8.9", "585")], system="Windows")
+    assert ok is False and notes[0].startswith("Driver 585 is older than 590.10, ")
+    monkeypatch.setattr(hardware, "query_nvidia_smi", lambda: "0, NVIDIA GeForce RTX 4090, 24564, 585.00, 8.9, 4, 16\n")
+    monkeypatch.setattr(hardware.platform, "system", lambda: "Windows")
+    profile = hardware.detect(tmp_path)
+    assert (profile.cuda_driver_ok, profile.required_driver) == (False, "590.10")
 
     # Trailing zeros do not count: a pin written as 580.00 accepts a driver reported as 580, and the other way round.
     assert hardware.driver_findings([gpu("8.9", "580")], "580.00", "Windows") == (True, [])
@@ -166,13 +176,19 @@ def test_core_detects_an_outdated_stored_profile_again(monkeypatch, config: Conf
         assert profile.notes[0].startswith("Driver 575.51 is older than 580, ")
         assert len(detections) == 1
 
-        # An up-to-date profile is kept: no detection on the next start.
+        # While the driver is too old, every start detects again, so an update shows without "Detect again".
         core.ensure_hardware()
-        assert len(detections) == 1
+        assert len(detections) == 2 and core.hardware().cuda_driver_ok is False
+        monkeypatch.setattr(hardware, "query_nvidia_smi", lambda: RTX_4090_585)
+        core.ensure_hardware()
+        assert len(detections) == 3
+        assert (core.hardware().cuda_driver_ok, core.hardware().gpus[0].driver_version) == (True, "585.10")
+
+        # An up-to-date profile with a good driver is kept: no detection on the next start.
+        core.ensure_hardware()
+        assert len(detections) == 3
 
         # An engine-pin update that raises min_driver makes the stored verdict outdated again.
-        monkeypatch.setattr(hardware, "query_nvidia_smi", lambda: RTX_4090_585)
-        core.detect_hardware()
         assert (core.hardware().cuda_driver_ok, core.hardware().required_driver) == (True, "580")
         monkeypatch.setattr(hardware, "engine_min_driver", lambda path=None: "590")
         detections.clear()
@@ -189,3 +205,21 @@ def test_macos_profile_without_threshold_is_not_outdated(monkeypatch, tmp_path):
     profile = hardware.detect(tmp_path)
     assert profile.required_driver is None and not hardware.is_outdated(profile)
     assert hardware.is_outdated(profile.model_copy(update={"required_driver": "580"}))
+    # 0.3.0 stored "No NVIDIA GPU found" on macOS, also with a null required_driver: detected again for the macOS note.
+    assert hardware.is_outdated(profile.model_copy(update={"notes": [hardware.NO_GPU_NOTE]}))
+
+
+def test_core_detects_a_macos_profile_from_before_the_macos_note_again(monkeypatch, config: Config, registry_dir):
+    monkeypatch.setattr(hardware.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(hardware.shutil, "which", lambda name: None)
+    core = Core(config, registry=Registry.load(registry_dir), detect=hardware.detect, download_transport=httpx.MockTransport(no_network))
+    try:
+        legacy = hardware.detect(config.paths.root).model_copy(update={"notes": [hardware.NO_GPU_NOTE]})
+        core.db.execute(
+            "INSERT INTO hardware_profiles (host_id, profile, detected_at) VALUES (?, ?, ?)",
+            ("local", legacy.model_dump_json(), to_iso(legacy.detected_at)),
+        )
+        core.ensure_hardware()
+        assert core.hardware().notes == [hardware.MACOS_NOTE]
+    finally:
+        core.close()
