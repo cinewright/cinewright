@@ -12,13 +12,15 @@ import time
 import types
 
 import pytest
-from test_worker_loop import FakeCore, make_job, start_loop, wait_closed
+from test_worker_loop import ENROLLMENT_TOKEN, FakeCore, make_job, start_loop, wait_closed
 from test_worker_peak_vram import MIB, FakeCuda
 
 from cinewright.api.schemas import JobKind
 from cinewright_worker.adapter import EngineStatus
-from cinewright_worker.benchmark import MIN_TIMED_SPAN_S, TIME_LIMIT_CODE, BenchmarkProbe, resident_bytes
+from cinewright_worker.benchmark import MIN_TIMED_SPAN_S, POLL_INTERVAL_S, TIME_LIMIT_CODE, BenchmarkProbe, resident_bytes
+from cinewright_worker.client import WorkerClient
 from cinewright_worker.engines.mock import MockAdapter
+from cinewright_worker.loop import WorkerLoop
 
 
 class MeasuringCuda(FakeCuda):
@@ -154,16 +156,64 @@ def test_seconds_per_step_count_only_denoising_steps_of_one_pass():
     assert probe.seconds_per_step() == pytest.approx(6.0 / 6)
 
 
-def test_seconds_per_step_need_a_timed_span_longer_than_the_poll_interval():
+def test_seconds_per_step_need_a_timed_span_of_several_poll_intervals():
+    assert MIN_TIMED_SPAN_S == pytest.approx(5 * POLL_INTERVAL_S)  # the two are coupled: a step is seen at most a poll late
     clock = Clock()
     probe = BenchmarkProbe(clock=clock, resident=lambda: None)
-    for at, step in ((0.0, 1), (0.2, 2), (0.4, 3)):
+    for at, step in ((0.0, 1), (0.1, 2), (0.2, 3)):
         clock.now = 100.0 + at
         probe.observe(status("inference", step, 8))
-    assert probe.seconds_per_step() is None  # 0.4 s < MIN_TIMED_SPAN_S
+    assert probe.seconds_per_step() is None  # 0.2 s < MIN_TIMED_SPAN_S
     clock.now = 100.0 + MIN_TIMED_SPAN_S
     probe.observe(status("inference", 5, 8))
-    assert probe.seconds_per_step() == pytest.approx(MIN_TIMED_SPAN_S / 4)
+    assert probe.seconds_per_step() == pytest.approx(MIN_TIMED_SPAN_S / 4, abs=1e-3)
+
+
+def test_a_fast_four_step_pass_shorter_than_a_second_gets_seconds_per_step():
+    # Z-Image Turbo's 4 benchmark steps at about 0.3 s each, seen at the benchmark's poll interval: 0.9 s of steps.
+    clock = Clock()
+    probe = BenchmarkProbe(clock=clock, resident=lambda: None)
+    clock.now = 100.0
+    probe.observe(status("loading", 1, 1))
+    for step in range(5):
+        clock.now = 101.0 + step * 0.3 + POLL_INTERVAL_S / 2  # each step seen up to one poll late
+        probe.observe(status("inference", step, 4))
+    assert probe.seconds_per_step() == pytest.approx(0.3)
+
+
+def test_the_worker_polls_a_benchmark_fast_enough_to_time_quick_steps(core, tmp_path):
+    # A generation poll interval of 0.5 s would see at most two of these steps; the benchmark polls every POLL_INTERVAL_S.
+    class CountingAdapter(MockAdapter):
+        polls = 0
+
+        def status(self, engine_job_id: str) -> EngineStatus:
+            CountingAdapter.polls += 1
+            return super().status(engine_job_id)
+
+    adapter = CountingAdapter(models=("mock-video",), step_seconds=0.25)
+    loop = WorkerLoop(
+        adapter,
+        WorkerClient(core.url, timeout=5),
+        ENROLLMENT_TOKEN,
+        lease_wait=0.2,
+        poll_interval=0.5,
+        event_interval=0.02,
+        preview_interval=0,
+        heartbeat_interval=0.02,
+        register_timeout=2,
+        retry_interval=0.05,
+        work_dir=str(tmp_path),
+        once=True,
+    )
+    core.queue.append(benchmark_job(params={"steps": 4}))  # 1 s of steps, 0.75 s timed between the first and last
+    result: list = []
+    thread = threading.Thread(target=lambda: result.append(loop.run()), daemon=True)
+    thread.start()
+    wait_closed(core, thread)
+    assert result == [0]
+    [completion] = core.completed
+    assert completion.measurements.seconds_per_step == pytest.approx(0.25, abs=0.1)
+    assert CountingAdapter.polls >= 8  # 1 s of steps: about 20 polls at POLL_INTERVAL_S, at most 3 at the 0.5 s interval
 
 
 def test_the_probe_keeps_the_peak_resident_memory_of_its_samples():

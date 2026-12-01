@@ -250,6 +250,17 @@
       "CalibrationResult": {
         "additionalProperties": false,
         "properties": {
+          "capability": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Capability"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Capability the benchmark measured; the result applies only to jobs of it. Null: every capability"
+          },
           "detail": {
             "anyOf": [
               {
@@ -276,6 +287,19 @@
               }
             ],
             "title": "Engine Version"
+          },
+          "frames": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Clip length the benchmark measured; the result applies only to clips of this length (still images ignore it). Null: every length",
+            "title": "Frames"
           },
           "host_id": {
             "title": "Host Id",

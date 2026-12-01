@@ -47,6 +47,7 @@ from cinewright.api.schemas import (
     CalibrationResult,
     CalibrationRun,
     CalibrationStatus,
+    Capability,
     CapabilityEntry,
     CapabilityList,
     CastList,
@@ -478,6 +479,8 @@ class Core:
                 model_id=row["model_id"],
                 quant=row["quant"],
                 resolution=row["resolution"],
+                capability=Capability(row["capability"]) if row["capability"] is not None else None,
+                frames=row["frames"],
                 status=CalibrationStatus(row["status"]),
                 peak_vram_mb=row["peak_vram_mb"],
                 seconds_per_step=row["seconds_per_step"],
@@ -610,9 +613,16 @@ class Core:
         items = []
         for model in self.registry.all():
             excluded = router.geo_excluded(model.license.geo_exclusions, country)
+            frames = model.defaults.get("frames")
+            frames = frames if isinstance(frames, int) and not isinstance(frames, bool) else None
             for capability in model.capabilities:
                 for quant in model.quantizations:
-                    rows = [c for c in calibration if c.model_id == model.id and c.quant == quant.id]
+                    # Only what was measured for this capability (and the default clip length) counts, as in the router.
+                    rows = [
+                        c
+                        for c in calibration
+                        if c.model_id == model.id and c.quant == quant.id and router.measurement_applies(c, capability, frames)
+                    ]
                     status = min((r.status for r in rows), key=_STATUS_RANK.__getitem__, default=None)
                     allowed = [] if excluded else [h.id for h in hosts if not _wont_run_everywhere(rows, h.id)]
                     items.append(
@@ -839,15 +849,24 @@ class Core:
         measured: tuple[float | None, int | None, int | None],
         now: datetime,
     ) -> CalibrationResult:
-        """Store the result of a benchmark job, replacing the earlier row of its quantization and resolution."""
+        """Store the result of a benchmark job, replacing the earlier row of its quantization and resolution.
+
+        The row records the benchmarked capability and, for a clip, its number of frames with the registry defaults filled
+        in, so the router applies it only to jobs like the benchmark (`router.measurement_applies`).
+        """
         route = Route.model_validate_json(row["route"])
         request = JobRequest.model_validate_json(row["request"])
+        model = self.registry.get(route.model_id)
+        params = router.effective_params(request, model) if model is not None else request.params
+        frames = None if request.capability in router.IMAGE_CAPABILITIES else params.frames
         seconds_per_step, peak_vram_mb, ram_offload_mb = measured
         result = CalibrationResult(
             host_id=route.host_id,
             model_id=route.model_id,
             quant=route.quant,
             resolution=request.params.resolution or "",
+            capability=request.capability,
+            frames=frames,
             status=status,
             peak_vram_mb=peak_vram_mb,
             seconds_per_step=seconds_per_step,

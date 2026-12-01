@@ -5,8 +5,11 @@ The worker loop feeds every engine status it polls into a `BenchmarkProbe`, whic
 - the time of each denoising step: the first poll that shows a new step of a pass whose phase starts with
   `inference` (as Wan2GP and the mock engine name it). Seconds per step pair consecutive observations of one pass
   (same phase and number of steps, step went up), the rule of the GPU smoke tool, so model loading (another phase),
-  decoding, saving and the time between two passes are not part of it. Spans shorter than `MIN_TIMED_SPAN_S` give no
-  value, as the worker polls about twice a second;
+  decoding, saving and the time between two passes are not part of it. The worker polls a benchmark every
+  `POLL_INTERVAL_S` (a generation job twice a second), so each step is seen at most one poll late; spans shorter than
+  `MIN_TIMED_SPAN_S`, five poll intervals, give no value. A fast model's 4 benchmark steps (Z-Image Turbo, about 0.3 s
+  each on the reference PC) then still give seconds per step; only a pass of steps faster than about 0.1 s stays
+  without, and the router keeps its ETA unknown;
 - the peak resident memory of the worker process, sampled at each poll: the RAM Wan2GP needs while it offloads.
 
 Peak VRAM is not measured here: the loop's per-job `max_memory_allocated()` reading after `reset_peak_memory_stats()`
@@ -27,7 +30,8 @@ from cinewright_worker.adapter import EngineStatus
 KIND = "benchmark"  # `WorkerJob.kind` of a benchmark job
 TIME_LIMIT_CODE = "time_limit"  # failure code of a benchmark the worker stopped at its time limit
 DENOISING_PHASE = "inference"
-MIN_TIMED_SPAN_S = 1.0
+POLL_INTERVAL_S = 0.05  # how often the worker polls a benchmark's engine status (an in-process read in Wan2GP's worker)
+MIN_TIMED_SPAN_S = 5 * POLL_INTERVAL_S  # a step seen up to one poll late is then off by at most a fifth of the span
 _MIB = 1024 * 1024
 
 

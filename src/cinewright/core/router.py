@@ -12,6 +12,10 @@ Pure functions over snapshots the core passes in. Check order for every candidat
 3. cost: local hosts cost 0 EUR; other hosts have no price yet, so their cost is unknown
 4. runtime: `seconds_per_step * steps` when calibrated, else unknown
 
+A calibration result counts for a candidate only when it was measured on that host for that model and quantization
+at the job's resolution, with the job's capability and, for a clip, the job's number of frames
+(`measurement_applies`). Any other job is uncalibrated: unknown status, no `wont_run`, no runtime.
+
 The first failing check is the candidate's reason. Feasible candidates are ranked by cost, the
 model's registry `preference` (higher first), calibration status and runtime, then by registry order.
 """
@@ -137,14 +141,38 @@ def _frame_grid_problem(frames: int, model: ModelDescriptor) -> str | None:
     return f"{model.id} renders {first} + a multiple of {step} frames, {frames} requested (nearest: {' or '.join(str(n) for n in nearest)})"
 
 
+def measurement_applies(result: CalibrationResult, capability: Capability, frames: int | None) -> bool:
+    """Whether a calibration result measured a job of this capability and, for a clip, this many frames.
+
+    A benchmark measures one capability and clip length (`core/calibration.py`); a text-to-video run of 241 frames says
+    nothing about a still image or a shorter clip, whose memory and time per step differ. A field the result leaves
+    null applies to every value; a still image ignores frames.
+    """
+    if result.capability is not None and result.capability != capability:
+        return False
+    if capability in IMAGE_CAPABILITIES or result.frames is None:
+        return True
+    return result.frames == frames
+
+
 def _calibration(
-    calibration: Sequence[CalibrationResult], host_id: str, model_id: str, quant: str, resolution: str | None
+    calibration: Sequence[CalibrationResult],
+    host_id: str,
+    model_id: str,
+    quant: str,
+    resolution: str | None,
+    capability: Capability,
+    frames: int | None,
 ) -> tuple[CalibrationResult | None, bool]:
     """Best matching measurement and whether every matching measurement says `wont_run`."""
     rows = [
         r
         for r in calibration
-        if r.host_id == host_id and r.model_id == model_id and r.quant == quant and (resolution is None or r.resolution == resolution)
+        if r.host_id == host_id
+        and r.model_id == model_id
+        and r.quant == quant
+        and (resolution is None or r.resolution == resolution)
+        and measurement_applies(r, capability, frames)
     ]
     usable = [r for r in rows if r.status != CalibrationStatus.WONT_RUN]
     if rows and not usable:
@@ -242,7 +270,9 @@ def plan(
                     served = ", ".join(f"{b.engine} {b.model_type}" for b in bindings)
                     reasons.append(f"feasibility: no online worker on {host.id} serves {served}")
                     continue
-                measured, wont_run = _calibration(calibration, host.id, model.id, quant.id, params.resolution)
+                measured, wont_run = _calibration(
+                    calibration, host.id, model.id, quant.id, params.resolution, request.capability, params.frames
+                )
                 if wont_run and measured is not None:
                     detail = f" ({measured.detail})" if measured.detail else ""
                     reasons.append(f"feasibility: {model.id} {quant.id} does not run on {host.id}{detail}")

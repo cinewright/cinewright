@@ -845,6 +845,8 @@ export interface components {
         };
         /** CalibrationResult */
         CalibrationResult: {
+            /** @description Capability the benchmark measured; the result applies only to jobs of it. Null: every capability */
+            capability?: components["schemas"]["Capability"] | null;
             /**
              * Detail
              * @description Measurement or reason, e.g. `needs 52 GB VRAM`
@@ -854,6 +856,11 @@ export interface components {
             engine: string;
             /** Engine Version */
             engine_version?: string | null;
+            /**
+             * Frames
+             * @description Clip length the benchmark measured; the result applies only to clips of this length (still images ignore it). Null: every length
+             */
+            frames?: number | null;
             /** Host Id */
             host_id: string;
             /**

@@ -1,23 +1,27 @@
 """Calibration end to end over real HTTP with the mock engine (#4).
 
 The real app runs on uvicorn with the real registry (`live_core` of `test_e2e_mock`), and an in-process worker loop
-drives the mock adapter as a stand-in for Wan2GP. Three quantizations are installed; a run benchmarks each through the
-scheduler and worker protocol and writes their `calibration_results` rows, a second run replaces them, and benchmark
-jobs cancelled before they ran write none.
+drives the mock adapter as a stand-in for Wan2GP, with steps slow enough to time and a fake `torch` for the peak VRAM
+(as in `test_worker_peak_vram`). The hardware profile is the conftest's fake RTX 5080 with 16 GB. Three quantizations
+are installed; a run benchmarks each through the scheduler and worker protocol and writes their `calibration_results`
+rows with the worker's measurements, a second run replaces them, and benchmark jobs cancelled before they ran write none.
 """
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
+import types
 from collections.abc import Iterator
 
 import pytest
-from conftest import mark_installed
+from conftest import fake_detect, mark_installed
 from test_e2e_mock import LiveCore
 from test_e2e_mock import live_core as live_core  # noqa: PLC0414 - the fixture, used by name
+from test_worker_peak_vram import MIB, FakeCuda
 
-from cinewright.api.schemas import CalibrationReport, CalibrationRun, Job, JobKind, JobState
+from cinewright.api.schemas import CalibrationReport, CalibrationRun, CalibrationStatus, Capability, Job, JobKind, JobState
 from cinewright_worker.__main__ import MOCK_STAND_IN_MODELS
 from cinewright_worker.client import WorkerClient
 from cinewright_worker.engines.mock import MockAdapter
@@ -26,13 +30,19 @@ from cinewright_worker.loop import WorkerLoop
 API = "/api/v1"
 INSTALLED = (("ltx-2.3-distilled-22b", "int8"), ("wan-2.2-i2v-14b", "int8"), ("z-image-turbo", "int8"))
 TIMEOUT_S = 60
+# Slow enough that even a 4-step benchmark is timed: 0.75 s between the first and the last step, 3x MIN_TIMED_SPAN_S.
+STEP_SECONDS = 0.25
+PEAK_VRAM_MB = 1500
 
 
 @pytest.fixture
-def worker(live_core: LiveCore, tmp_path) -> Iterator[tuple[threading.Event, threading.Thread]]:
+def worker(live_core: LiveCore, tmp_path, monkeypatch) -> Iterator[tuple[threading.Event, threading.Thread]]:
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda=FakeCuda(peak_bytes=PEAK_VRAM_MB * MIB)))
+    live_core.core._detect = fake_detect  # the fake RTX 5080 with 16 GB, not this machine's GPU
+    live_core.core.detect_hardware()
     stop = threading.Event()
     loop = WorkerLoop(
-        MockAdapter(models=MOCK_STAND_IN_MODELS, engine="wan2gp", step_seconds=0.01),
+        MockAdapter(models=MOCK_STAND_IN_MODELS, engine="wan2gp", step_seconds=STEP_SECONDS),
         WorkerClient(live_core.url, timeout=10),
         live_core.enrollment_token,
         stop_event=stop,
@@ -105,6 +115,29 @@ def test_a_calibration_run_benchmarks_every_installed_quantization_with_the_mock
         ("z-image-turbo", "int8"): "1024x1024",
     }
     assert all(row.host_id == "local" and row.engine == "wan2gp" and row.engine_version == "mock-1" for row in first.items)
+    # The worker's measurements reached the rows: what was measured, seconds per step, peak VRAM and resident memory.
+    assert {key: (row.capability, row.frames) for key, row in by_quant.items()} == {
+        ("ltx-2.3-distilled-22b", "int8"): (Capability.T2V, 241),
+        ("wan-2.2-i2v-14b", "int8"): (Capability.I2V, 81),
+        ("z-image-turbo", "int8"): (Capability.T2I, None),
+    }
+    for row in first.items:
+        assert row.seconds_per_step == pytest.approx(STEP_SECONDS, abs=0.1), row
+        assert row.peak_vram_mb == PEAK_VRAM_MB
+        if sys.platform in ("win32", "linux"):
+            assert row.ram_offload_mb is not None and row.ram_offload_mb > 0
+    # 18.1 GB of LTX int8 weights exceed the 15.9 GB GPU; Wan 13.9 GB and Z-Image 6.4 GB fit with 1.5 GB working memory.
+    assert {key: row.status for key, row in by_quant.items()} == {
+        ("ltx-2.3-distilled-22b", "int8"): CalibrationStatus.SLOW,
+        ("wan-2.2-i2v-14b", "int8"): CalibrationStatus.RUNS,
+        ("z-image-turbo", "int8"): CalibrationStatus.RUNS,
+    }
+    # A t2v estimate on LTX gets an ETA from the measurement (the locked 8 steps); a t2i one, not measured, gets none.
+    ltx = by_quant[("ltx-2.3-distilled-22b", "int8")]
+    t2v = live_core.http.post(f"{API}/estimate", json={"capability": "t2v", "prompt": "a bay", "model": ltx.model_id}).json()
+    assert t2v["feasible"] and t2v["eta_seconds"] == pytest.approx(ltx.seconds_per_step * 8)
+    t2i = live_core.http.post(f"{API}/estimate", json={"capability": "t2i", "prompt": "a bay", "model": ltx.model_id}).json()
+    assert t2i["feasible"] and t2i["eta_seconds"] is None
     assets = live_core.http.get(f"{API}/assets").json()["items"]
     assert [asset["sha256"] for asset in assets] == i2v.request.inputs  # benchmarks create no assets
 

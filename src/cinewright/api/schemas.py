@@ -417,6 +417,15 @@ class CalibrationResult(Contract):
     model_id: ModelId
     quant: str
     resolution: str
+    capability: Capability | None = Field(
+        default=None, description="Capability the benchmark measured; the result applies only to jobs of it. Null: every capability"
+    )
+    frames: int | None = Field(
+        default=None,
+        ge=1,
+        description="Clip length the benchmark measured; the result applies only to clips of this length (still images ignore it). "
+        "Null: every length",
+    )
     status: CalibrationStatus
     peak_vram_mb: int | None = None
     seconds_per_step: float | None = None

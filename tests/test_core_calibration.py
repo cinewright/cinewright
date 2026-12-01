@@ -268,6 +268,34 @@ def test_a_calibrated_model_gets_an_eta_and_an_uncalibrated_one_none(calibrating
     assert client.post(f"{API}/estimate", json={**body, "quant": "Q8_0"}).json()["eta_seconds"] is None  # still running
 
 
+def test_a_result_records_what_was_measured_and_counts_only_for_that_capability(calibrating, client):
+    core, worker_id = calibrating
+    core.start_calibration()
+    job = lease(core, worker_id)  # test-image bf16, benchmarked as text-to-image (it also offers i2i)
+    core.complete_job(worker_id, job.job_id, measured(job.lease_id, seconds_per_step=2.5))
+    (row,) = core.calibration().items
+    assert (row.quant, row.capability, row.frames) == ("bf16", Capability.T2I, None)  # a still image has no clip length
+
+    lights = {(e.capability, e.quant): e.status for e in core.capabilities().items if e.model_id == "test-image"}
+    assert lights[(Capability.T2I, "bf16")] == CalibrationStatus.RUNS
+    assert lights[(Capability.I2I, "bf16")] is None  # not measured: the t2i benchmark says nothing about editing
+    assert client.post(f"{API}/estimate", json={"capability": "t2i", "prompt": "x", "quant": "bf16"}).json()["eta_seconds"] == 10.0
+    edit = client.post(f"{API}/estimate", json={"capability": "i2i", "prompt": "x", "quant": "bf16", "inputs": []}).json()
+    assert edit["feasible"] and edit["eta_seconds"] is None
+
+
+def test_a_clip_benchmark_records_the_default_clip_length(core, clock):
+    core.ensure_hardware()
+    mark_installed(core, ("test-video", "bf16"))
+    worker_id = register(core, models=["test_video"])
+    (job_id,) = core.start_calibration().jobs
+    job = lease(core, worker_id)
+    assert job.job_id == job_id
+    core.complete_job(worker_id, job.job_id, measured(job.lease_id))
+    (row,) = core.calibration().items
+    assert (row.model_id, row.capability, row.frames, row.resolution) == ("test-video", Capability.T2V, 81, "832x480")
+
+
 def test_a_cancelled_benchmark_stores_nothing_and_finished_results_stay(calibrating):
     core, worker_id = calibrating
     for _ in core.start_calibration().jobs:
@@ -282,6 +310,29 @@ def test_a_cancelled_benchmark_stores_nothing_and_finished_results_stay(calibrat
     core.fail_job(worker_id, running.job_id, JobFailure(lease_id=running.lease_id, error={"code": "cancelled", "message": "Cancelled."}))
     assert core.get_job(running.job_id).state == JobState.CANCELLED
     assert rows(core) == before
+    assert core.calibration().running == []
+
+
+def test_cancelling_one_benchmark_keeps_the_result_of_its_finished_sibling_in_the_same_run(calibrating, clock):
+    core, worker_id = calibrating
+    for _ in core.start_calibration().jobs:
+        job = lease(core, worker_id)
+        core.complete_job(worker_id, job.job_id, measured(job.lease_id))
+    before = rows(core)
+
+    clock.advance(60)
+    run = core.start_calibration()
+    finished = lease(core, worker_id)  # bf16 completes with a new measurement
+    core.complete_job(worker_id, finished.job_id, measured(finished.lease_id, seconds_per_step=3.0))
+    cancelled = lease(core, worker_id)  # Q8_0 is cancelled while it runs
+    assert (finished.job_id, cancelled.job_id) == tuple(run.jobs)
+    core.cancel_job(cancelled.job_id)
+    error = {"code": "cancelled", "message": "Cancelled."}
+    core.fail_job(worker_id, cancelled.job_id, JobFailure(lease_id=cancelled.lease_id, error=error))
+
+    after = rows(core)
+    assert after["bf16"][2] == 3.0 and after["bf16"][6] > before["bf16"][6]  # the finished benchmark's new row
+    assert after["Q8_0"] == before["Q8_0"]  # the cancelled one keeps the earlier row
     assert core.calibration().running == []
 
 

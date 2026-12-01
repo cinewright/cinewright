@@ -6,7 +6,8 @@ heartbeat), upload the outputs and complete with the `params.extra` keys the ada
 report a failure. A cancelled job is reported as a
 failure with code `cancelled`; a job interrupted by the worker's own shutdown as `worker_stopped`
 (retryable). A benchmark job (calibration, `kind` `benchmark`) runs the same way, but uploads nothing: it
-completes with the measurements of `benchmark.BenchmarkProbe` and its peak VRAM, and is stopped and failed with code
+completes with the measurements of `benchmark.BenchmarkProbe` and its peak VRAM, is polled at least every
+`benchmark.POLL_INTERVAL_S` so the probe times fast steps, and is stopped and failed with code
 `time_limit` once it ran longer than its `time_limit_s`. Completing or failing a job is retried with backoff
 on connection errors and 5xx answers until the core accepts it, answers 404/409 (it already closed the job), or `close_timeout` (about the
 lease time) has passed; only then does the worker ask for the next lease. Tokens never appear in log
@@ -278,6 +279,7 @@ class WorkerLoop:
         """
         limit = job.get("time_limit_s")
         deadline = time.monotonic() + float(limit) if limit else None
+        interval = min(self.poll_interval, benchmark.POLL_INTERVAL_S) if probe is not None else self.poll_interval
         pending: list[dict[str, Any]] = []
         last_progress: dict[str, Any] | None = None
         last_preview: str | None = None
@@ -322,7 +324,7 @@ class WorkerLoop:
                 elif time.monotonic() > cancel_deadline:
                     log.error("Engine did not stop job %s within %.0f s.", job["job_id"], self.cancel_timeout)
                     return EngineStatus(state="cancelled", phase="cancelled"), reason
-            time.sleep(self.poll_interval)
+            time.sleep(interval)
 
     def _cancel_reason(self, job_id: str) -> tuple[str, str, bool] | None:
         with self._lock:
