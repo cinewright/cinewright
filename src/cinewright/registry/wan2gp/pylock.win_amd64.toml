@@ -130,9 +130,9 @@ wheels = [{ url = "https://files.pythonhosted.org/packages/7e/16/fbe8e1e185a4504
 
 [[packages]]
 name = "av"
-version = "18.1.0"
-sdist = { url = "https://files.pythonhosted.org/packages/8d/f4/f22114d30d3435e38c6af2b4870f37b864403dca6ae7af747a289ce0a18e/av-18.1.0.tar.gz", upload-time = 2026-08-12T22:28:18Z, size = 4451061, hashes = { sha256 = "47bfc286e1bc9de7ab4681fc2b575cd2460a66919d31ffe1bd5aa54fae531a28" } }
-wheels = [{ url = "https://files.pythonhosted.org/packages/33/b4/76ba21e46704f632004276b85289a1582e95f5eff760436d6149875a1881/av-18.1.0-cp311-abi3-win_amd64.whl", upload-time = 2026-08-12T22:27:35Z, size = 27595679, hashes = { sha256 = "ea1480b7a8d5405cb5f382b344731bf125fd2c1c6fae3964f6c48595628387ff" } }]
+version = "18.0.0"
+sdist = { url = "https://files.pythonhosted.org/packages/ae/a4/570a5a35c8638aba01e739925846c35fdd6b0756a15526766d0a4dd3b7df/av-18.0.0.tar.gz", upload-time = 2026-07-02T06:37:58Z, size = 4340222, hashes = { sha256 = "4ef7e72c3d3a872584a1215173b16e0226811037f40dcdbf75992631098df1ba" } }
+wheels = [{ url = "https://files.pythonhosted.org/packages/11/85/0f121ff43dc5a70696676c98a8f1674e2fa787614c2abaacb15fa1a9bc99/av-18.0.0-cp311-abi3-win_amd64.whl", upload-time = 2026-07-02T06:37:21Z, size = 27556236, hashes = { sha256 = "aaf4d354d2beaa6651e4f92e54409a578bde64f79c0beef9a30b388d06f7c629" } }]
 
 [[packages]]
 name = "backports-tarfile"
@@ -484,9 +484,9 @@ wheels = [{ url = "https://files.pythonhosted.org/packages/a0/61/5c78b91c3143ed5
 
 [[packages]]
 name = "gitpython"
-version = "3.1.45"
-sdist = { url = "https://files.pythonhosted.org/packages/9a/c8/dd58967d119baab745caec2f9d853297cec1989ec1d63f677d3880632b88/gitpython-3.1.45.tar.gz", upload-time = 2025-07-24T03:45:54Z, size = 215076, hashes = { sha256 = "85b0ee964ceddf211c41b9f27a49086010a190fd8132a24e21f362a4b36a791c" } }
-wheels = [{ url = "https://files.pythonhosted.org/packages/01/61/d4b89fec821f72385526e1b9d9a3a0385dda4a72b206d28049e2c7cd39b8/gitpython-3.1.45-py3-none-any.whl", upload-time = 2025-07-24T03:45:52Z, size = 208168, hashes = { sha256 = "8908cb2e02fb3b93b7eb0f2827125cb699869470432cc885f019b8fd0fccff77" } }]
+version = "3.2.1"
+sdist = { url = "https://files.pythonhosted.org/packages/c0/ff/fee293f1ec3e1b64db6eb270e00964f29c086d769201474cedb8d1608930/gitpython-3.2.1.tar.gz", upload-time = 2026-10-14T12:20:20Z, size = 241688, hashes = { sha256 = "0f1229ec5c057bdabdeeda8bda4f17bda679ab33dbccc00f24e6a480553c8613" } }
+wheels = [{ url = "https://files.pythonhosted.org/packages/6b/50/2a923c4dc02522ff9567f07c67ed1deca6d5fa9474f4708168b8088dfa37/gitpython-3.2.1-py3-none-any.whl", upload-time = 2026-10-14T12:20:18Z, size = 231548, hashes = { sha256 = "d66b0832aa8755c1a84892937282df0befb16c97e5a64aeebd68be9c5e323f53" } }]
 
 [[packages]]
 name = "gradio"
