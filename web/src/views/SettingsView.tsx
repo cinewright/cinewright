@@ -119,7 +119,7 @@ export function SettingsView() {
             <div className="cw-field">
               <span className="cw-field__label">Update channel</span>
               <span className="readonly">Stable</span>
-              <span className="cw-field__hint">Releases from main. Release candidates are not offered in the app.</span>
+              <span className="cw-field__hint">Releases from main.</span>
             </div>
             <label className="cw-field" data-invalid={countryInvalid ? 'true' : undefined}>
               <span className="cw-field__label">Country</span>
