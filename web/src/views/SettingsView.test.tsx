@@ -19,6 +19,7 @@ describe('SettingsView', () => {
     const calls = stubApi({
       'GET /api/v1/settings': () => SAVED,
       'GET /api/v1/licenses': () => ({ items: [] }),
+      'GET /api/v1/agents': () => ({ items: [] }),
       'PATCH /api/v1/settings': (patch) => ({ ...SAVED, ...(patch as Partial<Settings>) }),
     });
     render(<SettingsView />);
@@ -29,6 +30,7 @@ describe('SettingsView', () => {
     fireEvent.change(budget, { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
     await screen.findByText('Saved.');
+    expect(screen.getByRole('heading', { name: 'Agent tokens' })).toBeTruthy();
 
     const patches = calls.filter((call) => call.method === 'PATCH');
     expect(patches).toHaveLength(1);

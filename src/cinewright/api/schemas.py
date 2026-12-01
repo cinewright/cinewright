@@ -132,6 +132,7 @@ PROBLEM_INFEASIBLE = "urn:cinewright:problem:infeasible"
 PROBLEM_CONFLICT = "urn:cinewright:problem:conflict"
 PROBLEM_UNAUTHORIZED = "urn:cinewright:problem:unauthorized"
 PROBLEM_INVALID = "urn:cinewright:problem:invalid"
+PROBLEM_QUOTA_EXCEEDED = "urn:cinewright:problem:quota-exceeded"
 
 
 # --------------------------------------------------------------------------- system
@@ -892,6 +893,37 @@ class SettingsPatch(Contract):
     budget_eur_per_month: float | None = Field(default=None, ge=0)
     model_store_quota_gb: int | None = Field(default=None, ge=1)
     kwh_price_eur: float | None = Field(default=None, ge=0)
+
+
+# --------------------------------------------------------------------------- agent tokens (MCP)
+
+AgentName = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$", description="Shown in the Queue and in provenance")]
+
+
+class AgentCreate(Contract):
+    name: AgentName
+    quota_jobs_per_day: int | None = Field(default=None, ge=1, le=100_000, description="Jobs per rolling 24 hours; null: no limit")
+    budget_eur_per_month: float | None = Field(default=None, ge=0, description="EUR per calendar month (UTC); null: no limit")
+
+
+class Agent(Contract):
+    id: str
+    name: str
+    quota_jobs_per_day: int | None
+    budget_eur_per_month: float | None
+    jobs_last_24h: int = Field(description="Jobs the agent created in the last 24 hours; each one counts against the quota")
+    cost_this_month_eur: float = Field(description="Estimated cost of the agent's jobs this calendar month (UTC)")
+    created_at: datetime
+    revoked_at: datetime | None = None
+
+
+class AgentList(Contract):
+    items: list[Agent]
+
+
+class AgentCreated(Contract):
+    agent: Agent
+    token: str = Field(description="Shown once: the core stores only its hash. MCP clients send it as `Authorization: Bearer <token>`")
 
 
 class LicenseNotice(Contract):

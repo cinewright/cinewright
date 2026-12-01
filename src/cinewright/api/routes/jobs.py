@@ -11,7 +11,7 @@ from fastapi.openapi.utils import get_openapi
 from fastapi.responses import StreamingResponse
 from fastapi.routing import APIRoute
 
-from cinewright.api.deps import Core
+from cinewright.api.deps import Core, mcp_agent
 from cinewright.api.problems import PROBLEM_RESPONSE
 from cinewright.api.schemas import (
     API_VERSION,
@@ -33,6 +33,8 @@ SSE_KEEPALIVE_SECONDS = 15
 CLIENT_HEADER = "X-Cinewright-Client"
 AGENT_HEADER = "X-Cinewright-Agent"
 AGENT_PATTERN = r"^[A-Za-z0-9 ._-]{1,64}$"
+AGENT_DESCRIPTION = "Ignored since agent tokens (#7): the agent of client `mcp` is the one its bearer token names"
+AUTHORIZATION_DESCRIPTION = "`Bearer <agent token>`, required for client `mcp`; tokens are created in Settings"
 # The `data:` object of one SSE message; `stream_event_schemas` registers both models as OpenAPI components.
 StreamEvent = JobEvent | SystemEvent
 STREAM_DESCRIPTION = (
@@ -78,19 +80,23 @@ def estimate(request: JobRequest, core: Core) -> Estimate:
     return core.estimate(request)
 
 
-@router.post("/jobs", response_model=Job, status_code=202, operation_id="submitJob")
+@router.post(
+    "/jobs",
+    response_model=Job,
+    status_code=202,
+    operation_id="submitJob",
+    responses={401: PROBLEM_RESPONSE, 429: PROBLEM_RESPONSE},
+)
 def submit_job(
     request: JobRequest,
     core: Core,
     client: ClientKind = Header(default=ClientKind.UI, alias=CLIENT_HEADER, description="Client that submits the job"),
-    agent: str | None = Header(
-        default=None,
-        alias=AGENT_HEADER,
-        pattern=AGENT_PATTERN,
-        description="Name of the agent behind an MCP client; self-declared, recorded only for client `mcp`",
-    ),
+    agent: str | None = Header(default=None, alias=AGENT_HEADER, pattern=AGENT_PATTERN, description=AGENT_DESCRIPTION),
+    authorization: str | None = Header(default=None, description=AUTHORIZATION_DESCRIPTION),
 ) -> Job:
-    return core.submit_job(request, client, agent if client == ClientKind.MCP else None)
+    """Queue a job. Client `mcp` needs an agent token (401 without a valid one); the job is recorded under the token's
+    agent, and 429 refuses it, creating nothing, when the agent's quota or monthly budget is used up."""
+    return core.submit_job(request, client, mcp_agent(core, client, authorization))
 
 
 @router.get("/jobs", response_model=JobList, operation_id="listJobs")

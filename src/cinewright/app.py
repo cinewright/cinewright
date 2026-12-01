@@ -1,10 +1,10 @@
 """FastAPI application factory.
 
 `create_app(core)` wires the internal API around a `CoreService`, adds the browser protection
-(`cinewright.security`), mounts the MCP server at `/mcp` when it is installed and serves the built
-web UI for every other GET. Building the app has no side effects, so the OpenAPI export and the
-surface listing can call `create_app()`; without an injected core the lifespan opens the data
-directory and creates a `Core` when the app starts. With a `WorkerSupervisor` the lifespan starts the
+(`cinewright.security`), mounts the MCP server at `/mcp` behind the agent token check (`AgentTokenGate`)
+when it is installed and serves the built web UI for every other GET. Building the app has no side
+effects, so the OpenAPI export and the surface listing can call `create_app()`; without an injected
+core the lifespan opens the data directory and creates a `Core` when the app starts. With a `WorkerSupervisor` the lifespan starts the
 local worker. With `provision` it starts engine provisioning and, without a supervisor, has the core start
 the local worker on the provisioned engine once it is ready. It stops all of them at shutdown.
 """
@@ -13,23 +13,27 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 import httpx
 from fastapi import FastAPI
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import Headers
 from starlette.responses import FileResponse, HTMLResponse, Response
 from starlette.routing import BaseRoute, Match, NoMatchFound
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from cinewright.api.deps import agent_token
 from cinewright.api.problems import install_problem_handlers, problem_response
 from cinewright.api.routes import api_router
 from cinewright.api.routes.jobs import stream_event_schemas
 from cinewright.api.schemas import API_PREFIX, API_VERSION, PROBLEM_NOT_FOUND
 from cinewright.config import Config, load_config
 from cinewright.core.core import Core
+from cinewright.core.errors import Unauthorized
 from cinewright.core.service import CoreService
 from cinewright.core.supervisor import WorkerSupervisor
 from cinewright.security import LocalOnlyMiddleware, is_api_path
@@ -121,6 +125,33 @@ class McpRootAlias:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http" and scope["path"] == MCP_PATH:
             scope = {**scope, "path": MCP_PATH + "/", "raw_path": (MCP_PATH + "/").encode()}
+        await self.app(scope, receive, send)
+
+
+class AgentTokenGate:
+    """Let a request reach the MCP server only with a valid agent token (`Authorization: Bearer <token>`).
+
+    Checked on every HTTP request, not once per session, so a revoked token is refused from the next request on.
+    The tools pass the same header on to the internal API, where the core derives the agent from it again.
+    """
+
+    def __init__(self, app: ASGIApp, core: Callable[[], CoreService | None]) -> None:
+        self.app = app
+        self.core = core
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            try:
+                token = agent_token(Headers(scope=scope).get("authorization"))
+                core = self.core()
+                if core is None:
+                    raise Unauthorized("The core is not running.")
+                await run_in_threadpool(core.authenticate_agent, token)
+            except Unauthorized as exc:
+                response = problem_response(exc.status, exc.title, exc.detail, exc.problem_type, scope["path"])
+                response.headers["WWW-Authenticate"] = 'Bearer realm="cinewright"'
+                await response(scope, receive, send)
+                return
         await self.app(scope, receive, send)
 
 
@@ -242,7 +273,7 @@ def create_app(
     built = _build_mcp(app, config.port)
     if built is not None:
         mcp, api_client = built
-        app.mount(MCP_PATH, mcp.asgi_app)
+        app.mount(MCP_PATH, AgentTokenGate(mcp.asgi_app, lambda: app.state.core))
         app.add_middleware(McpRootAlias)
     app.router.routes.append(WebUiRoute(WEB_DIST))
     app.add_middleware(LocalOnlyMiddleware, port=config.port)

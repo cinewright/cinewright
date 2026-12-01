@@ -25,6 +25,7 @@ from pathlib import Path
 
 import anyio
 import httpx
+import httpx2
 import pytest
 import uvicorn
 from conftest import mark_installed
@@ -137,8 +138,24 @@ def read_sse(response: httpx.Response) -> list[dict]:
     return events
 
 
-async def mcp_session(url: str) -> tuple[list[str], dict]:
-    async with streamable_http_client(f"{url}/mcp") as (read, write), ClientSession(read, write) as session:
+def agent_token(http: httpx.Client, name: str = AGENT) -> str:
+    """Create an agent token as the Settings view does; MCP clients send it with every request."""
+    created = http.post(f"{API}/agents", json={"name": name})
+    assert created.status_code == 201, created.text
+    return created.json()["token"]
+
+
+def mcp_http(token: str) -> httpx2.AsyncClient:
+    """The HTTP client an MCP client configured with the token uses, with the SDK's default timeouts."""
+    return httpx2.AsyncClient(headers={"Authorization": f"Bearer {token}"}, timeout=httpx2.Timeout(30, read=300))
+
+
+async def mcp_session(url: str, token: str) -> tuple[list[str], dict]:
+    async with (
+        mcp_http(token) as http,
+        streamable_http_client(f"{url}/mcp", http_client=http) as (read, write),
+        ClientSession(read, write) as session,
+    ):
         await session.initialize()
         tools = await session.list_tools()
         result = await session.call_tool("list_capabilities", {})
@@ -220,7 +237,7 @@ def test_t2i_job_runs_end_to_end_with_the_mock_worker(live_core: LiveCore, mock_
     assert (record["host"]["id"], record["host"]["kind"]) == ("local", "local")
     assert record["client"]["kind"] == "ui"
 
-    tools, capabilities = anyio.run(mcp_session, live_core.url)
+    tools, capabilities = anyio.run(mcp_session, live_core.url, agent_token(http))
     assert tools == TOOLS
     assert MODEL in {item["model_id"] for item in capabilities["items"]}
 
@@ -243,12 +260,16 @@ def slow_mock_worker(live_core: LiveCore) -> Iterator[WorkerLoop]:
         assert not thread.is_alive(), "the worker loop did not stop"
 
 
-async def mcp_i2v(url: str, image: bytes) -> dict:
-    """Upload a start image, submit I2V with it, poll job_status until it ends, fetch the output; returns what it saw."""
+async def mcp_i2v(url: str, image: bytes, token: str) -> dict:
+    """Upload a start image, submit I2V with it, poll job_status until it ends, fetch the output; returns what it saw.
+
+    The client declares another name than its token's agent; the core records the token's.
+    """
     seen: dict = {"previews": []}
     async with (
-        streamable_http_client(f"{url}/mcp") as (read, write),
-        ClientSession(read, write, client_info=Implementation(name=AGENT, version="1")) as session,
+        mcp_http(token) as http,
+        streamable_http_client(f"{url}/mcp", http_client=http) as (read, write),
+        ClientSession(read, write, client_info=Implementation(name="declared-client", version="1")) as session,
     ):
         await session.initialize()
         content = base64.b64encode(image).decode("ascii")
@@ -285,7 +306,7 @@ async def mcp_i2v(url: str, image: bytes) -> dict:
 def test_an_mcp_agent_runs_i2v_with_its_own_start_image(live_core: LiveCore, slow_mock_worker: WorkerLoop):
     mark_installed(live_core.core, (I2V_MODEL, I2V_QUANT))
     start_image = render_png(99, 64, 48)
-    seen = anyio.run(mcp_i2v, live_core.url, start_image)
+    seen = anyio.run(mcp_i2v, live_core.url, start_image, agent_token(live_core.http))
 
     assert seen["upload"] == {
         "sha256": hashlib.sha256(start_image).hexdigest(),

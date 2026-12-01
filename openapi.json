@@ -1,6 +1,158 @@
 {
   "components": {
     "schemas": {
+      "Agent": {
+        "additionalProperties": false,
+        "properties": {
+          "budget_eur_per_month": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget Eur Per Month"
+          },
+          "cost_this_month_eur": {
+            "description": "Estimated cost of the agent's jobs this calendar month (UTC)",
+            "title": "Cost This Month Eur",
+            "type": "number"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "jobs_last_24h": {
+            "description": "Jobs the agent created in the last 24 hours; each one counts against the quota",
+            "title": "Jobs Last 24H",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "quota_jobs_per_day": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quota Jobs Per Day"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "quota_jobs_per_day",
+          "budget_eur_per_month",
+          "jobs_last_24h",
+          "cost_this_month_eur",
+          "created_at"
+        ],
+        "title": "Agent",
+        "type": "object"
+      },
+      "AgentCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "budget_eur_per_month": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "EUR per calendar month (UTC); null: no limit",
+            "title": "Budget Eur Per Month"
+          },
+          "name": {
+            "description": "Shown in the Queue and in provenance",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "quota_jobs_per_day": {
+            "anyOf": [
+              {
+                "maximum": 100000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Jobs per rolling 24 hours; null: no limit",
+            "title": "Quota Jobs Per Day"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "AgentCreate",
+        "type": "object"
+      },
+      "AgentCreated": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "$ref": "#/components/schemas/Agent"
+          },
+          "token": {
+            "description": "Shown once: the core stores only its hash. MCP clients send it as `Authorization: Bearer <token>`",
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent",
+          "token"
+        ],
+        "title": "AgentCreated",
+        "type": "object"
+      },
+      "AgentList": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Agent"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "AgentList",
+        "type": "object"
+      },
       "Approval": {
         "additionalProperties": false,
         "properties": {
@@ -3566,6 +3718,146 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/agents": {
+      "get": {
+        "description": "Agents with a token, active ones first, with their limits and what they used: jobs in the last 24 hours, cost this month.",
+        "operationId": "listAgents",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "List Agents",
+        "tags": [
+          "agents"
+        ]
+      },
+      "post": {
+        "description": "Create an agent token. The answer holds the token once; the core keeps only its hash.\n\n409 when an agent of this name has an active token. A revoked agent of the name gets the new token, so its earlier\njobs stay under the same name.",
+        "operationId": "createAgent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentCreated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Create Agent",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/v1/agents/{agent_id}/revoke": {
+      "post": {
+        "description": "Revoke an agent token: the MCP client's next request is refused. Its jobs keep their attribution.",
+        "operationId": "revokeAgent",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "title": "Agent Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Agent"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Revoke Agent",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
     "/api/v1/approvals": {
       "get": {
         "operationId": "listApprovals",
@@ -3809,7 +4101,7 @@
         ]
       },
       "post": {
-        "description": "Store an input file. Identical bytes are one asset: uploading them again keeps the first provenance.",
+        "description": "Store an input file. Identical bytes are one asset: uploading them again keeps the first provenance.\n\nClient `mcp` needs an agent token (401 without a valid one); the provenance names the token's agent.",
         "operationId": "uploadAsset",
         "parameters": [
           {
@@ -3840,7 +4132,7 @@
             }
           },
           {
-            "description": "Name of the agent behind an MCP client; self-declared, recorded only for client `mcp`",
+            "description": "Ignored since agent tokens (#7): the agent of client `mcp` is the one its bearer token names",
             "in": "header",
             "name": "X-Cinewright-Agent",
             "required": false,
@@ -3854,8 +4146,26 @@
                   "type": "null"
                 }
               ],
-              "description": "Name of the agent behind an MCP client; self-declared, recorded only for client `mcp`",
+              "description": "Ignored since agent tokens (#7): the agent of client `mcp` is the one its bearer token names",
               "title": "X-Cinewright-Agent"
+            }
+          },
+          {
+            "description": "`Bearer <agent token>`, required for client `mcp`; tokens are created in Settings",
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`Bearer <agent token>`, required for client `mcp`; tokens are created in Settings",
+              "title": "Authorization"
             }
           }
         ],
@@ -3935,6 +4245,17 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unauthorized"
           },
           "404": {
             "content": {
@@ -5076,6 +5397,7 @@
         ]
       },
       "post": {
+        "description": "Queue a job. Client `mcp` needs an agent token (401 without a valid one); the job is recorded under the token's\nagent, and 429 refuses it, creating nothing, when the agent's quota or monthly budget is used up.",
         "operationId": "submitJob",
         "parameters": [
           {
@@ -5090,7 +5412,7 @@
             }
           },
           {
-            "description": "Name of the agent behind an MCP client; self-declared, recorded only for client `mcp`",
+            "description": "Ignored since agent tokens (#7): the agent of client `mcp` is the one its bearer token names",
             "in": "header",
             "name": "X-Cinewright-Agent",
             "required": false,
@@ -5104,8 +5426,26 @@
                   "type": "null"
                 }
               ],
-              "description": "Name of the agent behind an MCP client; self-declared, recorded only for client `mcp`",
+              "description": "Ignored since agent tokens (#7): the agent of client `mcp` is the one its bearer token names",
               "title": "X-Cinewright-Agent"
+            }
+          },
+          {
+            "description": "`Bearer <agent token>`, required for client `mcp`; tokens are created in Settings",
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`Bearer <agent token>`, required for client `mcp`; tokens are created in Settings",
+              "title": "Authorization"
             }
           }
         ],
@@ -5129,6 +5469,17 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unauthorized"
           },
           "404": {
             "content": {
@@ -5162,6 +5513,17 @@
               "application/problem+json": {}
             },
             "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Too Many Requests"
           },
           "501": {
             "content": {

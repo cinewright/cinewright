@@ -4,6 +4,53 @@
  */
 
 export interface paths {
+    "/api/v1/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Agents
+         * @description Agents with a token, active ones first, with their limits and what they used: jobs in the last 24 hours, cost this month.
+         */
+        get: operations["listAgents"];
+        put?: never;
+        /**
+         * Create Agent
+         * @description Create an agent token. The answer holds the token once; the core keeps only its hash.
+         *
+         *     409 when an agent of this name has an active token. A revoked agent of the name gets the new token, so its earlier
+         *     jobs stay under the same name.
+         */
+        post: operations["createAgent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents/{agent_id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke Agent
+         * @description Revoke an agent token: the MCP client's next request is refused. Its jobs keep their attribution.
+         */
+        post: operations["revokeAgent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/approvals": {
         parameters: {
             query?: never;
@@ -68,6 +115,8 @@ export interface paths {
         /**
          * Upload Asset
          * @description Store an input file. Identical bytes are one asset: uploading them again keeps the first provenance.
+         *
+         *     Client `mcp` needs an agent token (401 without a valid one); the provenance names the token's agent.
          */
         post: operations["uploadAsset"];
         delete?: never;
@@ -362,7 +411,11 @@ export interface paths {
         /** List Jobs */
         get: operations["listJobs"];
         put?: never;
-        /** Submit Job */
+        /**
+         * Submit Job
+         * @description Queue a job. Client `mcp` needs an agent token (401 without a valid one); the job is recorded under the token's
+         *     agent, and 429 refuses it, creating nothing, when the agent's quota or monthly budget is used up.
+         */
         post: operations["submitJob"];
         delete?: never;
         options?: never;
@@ -742,6 +795,66 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** Agent */
+        Agent: {
+            /** Budget Eur Per Month */
+            budget_eur_per_month: number | null;
+            /**
+             * Cost This Month Eur
+             * @description Estimated cost of the agent's jobs this calendar month (UTC)
+             */
+            cost_this_month_eur: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            /**
+             * Jobs Last 24H
+             * @description Jobs the agent created in the last 24 hours; each one counts against the quota
+             */
+            jobs_last_24h: number;
+            /** Name */
+            name: string;
+            /** Quota Jobs Per Day */
+            quota_jobs_per_day: number | null;
+            /** Revoked At */
+            revoked_at?: string | null;
+        };
+        /** AgentCreate */
+        AgentCreate: {
+            /**
+             * Budget Eur Per Month
+             * @description EUR per calendar month (UTC); null: no limit
+             */
+            budget_eur_per_month?: number | null;
+            /**
+             * Name
+             * @description Shown in the Queue and in provenance
+             */
+            name: string;
+            /**
+             * Quota Jobs Per Day
+             * @description Jobs per rolling 24 hours; null: no limit
+             */
+            quota_jobs_per_day?: number | null;
+        };
+        /** AgentCreated */
+        AgentCreated: {
+            agent: components["schemas"]["Agent"];
+            /**
+             * Token
+             * @description Shown once: the core stores only its hash. MCP clients send it as `Authorization: Bearer <token>`
+             */
+            token: string;
+        };
+        /** AgentList */
+        AgentList: {
+            /** Items */
+            items: components["schemas"]["Agent"][];
+        };
         /** Approval */
         Approval: {
             /**
@@ -2087,6 +2200,122 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listAgents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentList"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    createAgent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentCreated"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    revokeAgent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Agent"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
     listApprovals: {
         parameters: {
             query?: never;
@@ -2288,8 +2517,10 @@ export interface operations {
             header?: {
                 /** @description Client that uploads the input; without it (the web UI) the provenance names none */
                 "X-Cinewright-Client"?: components["schemas"]["ClientKind"] | null;
-                /** @description Name of the agent behind an MCP client; self-declared, recorded only for client `mcp` */
+                /** @description Ignored since agent tokens (#7): the agent of client `mcp` is the one its bearer token names */
                 "X-Cinewright-Agent"?: string | null;
+                /** @description `Bearer <agent token>`, required for client `mcp`; tokens are created in Settings */
+                authorization?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -2317,6 +2548,16 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Asset"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
                 };
             };
             /** @description Not Found */
@@ -3254,8 +3495,10 @@ export interface operations {
             header?: {
                 /** @description Client that submits the job */
                 "X-Cinewright-Client"?: components["schemas"]["ClientKind"];
-                /** @description Name of the agent behind an MCP client; self-declared, recorded only for client `mcp` */
+                /** @description Ignored since agent tokens (#7): the agent of client `mcp` is the one its bearer token names */
                 "X-Cinewright-Agent"?: string | null;
+                /** @description `Bearer <agent token>`, required for client `mcp`; tokens are created in Settings */
+                authorization?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -3273,6 +3516,16 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Job"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
                 };
             };
             /** @description Not Found */
@@ -3297,6 +3550,16 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

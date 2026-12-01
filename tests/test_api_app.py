@@ -87,7 +87,8 @@ def _rpc_result(response) -> dict:
 
 @pytest.mark.skipif(importlib.util.find_spec("cinewright.mcp.server") is None, reason="MCP server not in this build")
 def test_mcp_tools_reach_the_core_through_slash_mcp(client):
-    headers = {"Accept": "application/json, text/event-stream"}
+    token = client.post("/api/v1/agents", json={"name": "test agent"}).json()["token"]
+    headers = {"Accept": "application/json, text/event-stream", "Authorization": f"Bearer {token}"}
     initialize = {
         "jsonrpc": "2.0",
         "id": 1,

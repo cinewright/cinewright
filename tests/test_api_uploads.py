@@ -210,16 +210,24 @@ def test_an_upload_names_its_client_only_when_it_declares_one(client):
         assert response.status_code == 201, response.text
         return response.json()["provenance"]
 
+    def token(name: str) -> str:
+        created = client.post(f"{API}/agents", json={"name": name})
+        assert created.status_code == 201, created.text
+        return created.json()["token"]
+
     assert upload(b"from the web UI", {})["client"] is None
-    agent = {"X-Cinewright-Client": "mcp", "X-Cinewright-Agent": "Claude Desktop"}
+    agent = {"X-Cinewright-Client": "mcp", "X-Cinewright-Agent": "spoofed", "Authorization": f"Bearer {token('Claude Desktop')}"}
     assert upload(b"from an agent", agent)["client"] == {"kind": "mcp", "agent": "Claude Desktop"}
     ui = {"X-Cinewright-Client": "ui", "X-Cinewright-Agent": "x"}  # the agent counts only for client mcp
     assert upload(b"from the UI header", ui)["client"] == {"kind": "ui", "agent": None}
     # Identical bytes are one asset: the first provenance stays.
-    other = {"X-Cinewright-Client": "mcp", "X-Cinewright-Agent": "other"}
+    other = {"X-Cinewright-Client": "mcp", "Authorization": f"Bearer {token('other')}"}
     assert upload(b"from an agent", other)["client"]["agent"] == "Claude Desktop"
     assert upload(b"from the web UI", agent)["client"] is None
 
     bad = client.post(f"{API}/assets", content=b"x", headers={"Content-Type": "image/png", "X-Cinewright-Agent": "bad/agent"})
     assert_problem(bad, 422)
+    unknown = {"Content-Type": "image/png", "X-Cinewright-Client": "mcp", "X-Cinewright-Agent": "Claude Desktop"}
+    assert_problem(client.post(f"{API}/assets", content=b"no token", headers=unknown), 401, "urn:cinewright:problem:unauthorized")
+    assert all(item["provenance"]["asset"]["size_bytes"] != len(b"no token") for item in client.get(f"{API}/assets").json()["items"])
     assert_problem(client.post(f"{API}/assets", content=b"y", headers={"Content-Type": "image/png", "X-Cinewright-Client": "cli"}), 422)

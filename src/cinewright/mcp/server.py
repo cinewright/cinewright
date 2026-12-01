@@ -1,11 +1,12 @@
 """MCP server: thin tools over the internal API, served as streamable HTTP.
 
 Each tool calls the internal API through the `httpx.AsyncClient` the core passes in; the server has
-no logic of its own beyond checking what an agent uploads before it reaches the core. `submit` and
-`upload_asset` send the headers `X-Cinewright-Client: mcp` and `X-Cinewright-Agent: <name>`, so the
-core records the job, the uploaded input and their provenance as coming from that agent. The name is
-the `clientInfo.name` the MCP client sent in `initialize`, reduced to the characters of
-`^[A-Za-z0-9 ._-]{1,64}$`, else `mcp`. It is self-declared until per-agent tokens arrive (issue #7).
+no logic of its own beyond checking what an agent uploads before it reaches the core. Every request to
+`/mcp` carries an agent token (`Authorization: Bearer <token>`, created in Settings), which the core's
+`AgentTokenGate` checks before the request reaches this server. `submit` and `upload_asset` send the
+header `X-Cinewright-Client: mcp` and pass the current request's `Authorization` header on, so the core
+records the job, the uploaded input and their provenance under the token's agent and applies its quota
+and budget. The `clientInfo.name` an MCP client declares plays no part.
 
 `upload_asset` takes content only as base64, never a file path, so a prompt-injected agent cannot make
 Cinewright read local files. `job_status` and `fetch_asset` keep their JSON as structured content and add
@@ -25,7 +26,6 @@ from __future__ import annotations
 import base64
 import binascii
 import json
-import re
 import urllib.parse
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
@@ -46,9 +46,6 @@ from cinewright.api.schemas import API_PREFIX, DEFAULT_PORT, DataClass, JobReque
 
 DEFAULT_PUBLIC_URL = f"http://127.0.0.1:{DEFAULT_PORT}"
 CLIENT_HEADER = "X-Cinewright-Client"
-AGENT_HEADER = "X-Cinewright-Agent"
-MAX_AGENT_CHARS = 64
-_NOT_AGENT_CHARS = re.compile(r"[^A-Za-z0-9 ._-]")
 TRANSPORT_SECURITY = TransportSecuritySettings(
     enable_dns_rebinding_protection=True,
     allowed_hosts=["127.0.0.1:*", "localhost:*"],
@@ -115,15 +112,14 @@ def tool_surface() -> list[str]:
     return sorted(f"{tool.name}({json.dumps(tool.parameters, sort_keys=True)})" for tool in tools)
 
 
-def agent_name(ctx: Context | None) -> str:
-    """The MCP client's `clientInfo.name`, kept to `[A-Za-z0-9 ._-]` and 64 characters; `mcp` if nothing is left."""
+def authorization(ctx: Context | None) -> str | None:
+    """The `Authorization` header of the HTTP request that carries the current tool call; None without one."""
     try:
-        params = ctx.request_context.session.client_params if ctx is not None else None
+        headers = ctx.headers if ctx is not None else None
     except (AttributeError, ValueError):  # no request context, e.g. a direct call
-        params = None
-    name = params.client_info.name if params is not None and params.client_info is not None else ""
-    cleaned = _NOT_AGENT_CHARS.sub("", str(name)).strip()[:MAX_AGENT_CHARS].strip()
-    return cleaned or "mcp"
+        headers = None
+    value = headers.get("authorization") if headers is not None else None
+    return value if isinstance(value, str) and value else None
 
 
 def _tool_functions(api: httpx.AsyncClient | None, public_url: str) -> list[Callable[..., Any]]:
@@ -215,8 +211,12 @@ def _tool_functions(api: httpx.AsyncClient | None, public_url: str) -> list[Call
 
 
 def _attribution(ctx: Context | None) -> dict[str, str]:
-    """The headers that make the core record a job or an upload as coming from this MCP client's agent."""
-    return {CLIENT_HEADER: "mcp", AGENT_HEADER: agent_name(ctx)}
+    """The headers that make the core record a job or an upload under the agent of this request's token."""
+    headers = {CLIENT_HEADER: "mcp"}
+    token = authorization(ctx)
+    if token is not None:  # without one the core refuses client `mcp` (401), which becomes a ToolError
+        headers["Authorization"] = token
+    return headers
 
 
 def _decode_upload(content_base64: str) -> bytes:
