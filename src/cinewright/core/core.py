@@ -307,6 +307,20 @@ class Core:
         self._leasing = False
         self.scheduler.wakeup.notify()
 
+    def begin_shutdown(self) -> int:
+        """Steps 1 and 2 of a shutdown the user asked for: grant no more leases, return running jobs to the queue.
+
+        Works on the database directly, so it does not depend on the worker, which may still be running the job: its
+        later reports are refused, since the job is no longer leased to it. The app's lifespan stops the worker and
+        closes the database once the server ends. Returns how many jobs went back to the queue.
+        """
+        self.stop_leasing()
+        with self._tx() as tx:
+            requeued = self.scheduler.requeue_for_shutdown(tx)
+        if requeued:
+            log.info("Shutdown: returned %d job(s) to the queue.", requeued)
+        return requeued
+
     def run_local_worker_when_ready(self, core_url: str) -> None:
         """Start the supervised local worker on the provisioned engine now if it is ready, else once a run reaches ready.
 
