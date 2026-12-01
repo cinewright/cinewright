@@ -1,6 +1,6 @@
 // An asset's provenance record with sidecar JSON export (design/components/ProvenancePanel).
 // The design's fields come first in the specification's order; the rows after Parents are additions of this app.
-// Missing values stay "–" so records remain comparable. Shortened hashes and ids have a copy button (CopyValue); a
+// Missing values stay "–" so records remain comparable. Shortened hashes and ids have a copy button (CopyValue; hashes copy as bare hex, as the API takes them); a
 // parent asset that was deleted keeps its hash, marked as deleted.
 
 import { Download } from 'lucide-react';
@@ -23,10 +23,11 @@ interface Row {
 /** All model files' hashes behind one button, one per line, so the files after the first are copied too. */
 function ModelHashes({ hashes }: { hashes: string[] }) {
   const first = hashes[0] as string;
-  const value = hashes.map(fullHash).join('\n');
-  if (hashes.length === 1) return <CopyValue text={shortHash(first)} value={value} label="Copy model hash" />;
+  const value = hashes.join('\n'); // bare hex, as the API takes it
+  const title = hashes.map(fullHash).join('\n');
+  if (hashes.length === 1) return <CopyValue text={shortHash(first)} value={value} title={title} label="Copy model hash" />;
   const label = `Copy all ${hashes.length} model hashes`;
-  return <CopyValue text={`${shortHash(first)} +${hashes.length - 1}`} value={value} label={label} tooltip={`${label}, one per line`} />;
+  return <CopyValue text={`${shortHash(first)} +${hashes.length - 1}`} value={value} title={title} label={label} tooltip={`${label}, one per line`} />;
 }
 
 function Parents({ parents, deleted }: { parents: string[]; deleted: ReadonlySet<string> }) {
@@ -36,7 +37,8 @@ function Parents({ parents, deleted }: { parents: string[]; deleted: ReadonlySet
         <CopyValue
           key={index} // the same asset may be a parent twice
           text={shortHash(parent) + (deleted.has(parent) ? ' (deleted)' : '')}
-          value={fullHash(parent)}
+          value={parent}
+          title={fullHash(parent)}
           label={parents.length > 1 ? `Copy parent hash ${index + 1} of ${parents.length}` : 'Copy parent hash'}
         />
       ))}

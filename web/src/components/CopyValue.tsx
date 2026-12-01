@@ -13,8 +13,10 @@ type CopyState = 'idle' | 'copied' | 'failed';
 export interface CopyValueProps {
   /** The shortened value on screen. */
   text: string;
-  /** The full value the button copies; also the tooltip of `text`. */
+  /** The full value the button copies; also the tooltip of `text` unless `title` is given. */
   value: string;
+  /** The tooltip of `text` when it should differ from what is copied, as for hashes (`sha256:<hex>` shown, bare hex copied). */
+  title?: string;
   /** The button's accessible name, saying what it copies: "Copy job id". */
   label: string;
   /** The button's tooltip when it should say more than `label`; defaults to `label`. */
@@ -23,7 +25,7 @@ export interface CopyValueProps {
   className?: string;
 }
 
-export function CopyValue({ text, value, label, tooltip, className }: CopyValueProps) {
+export function CopyValue({ text, value, title, label, tooltip, className }: CopyValueProps) {
   const [state, setState] = useState<CopyState>('idle');
   // Each attempt mounts "Copied" or the failure message anew, so a repeated one is announced again, and restarts the
   // check icon's time. Both hold when the clipboard answers before React has rendered the reset to idle.
@@ -61,7 +63,7 @@ export function CopyValue({ text, value, label, tooltip, className }: CopyValueP
     <span className="copy-value">
       {/* Value and button share a row that never wraps: the value shortens further and the button stays beside it. */}
       <span className="copy-value__row">
-        <span className={['copy-value__text', className].filter(Boolean).join(' ')} title={value}>
+        <span className={['copy-value__text', className].filter(Boolean).join(' ')} title={title ?? value}>
           {text}
         </span>
         <button type="button" className="cw-btn cw-btn--ghost cw-btn--sm copy-value__button" aria-label={label} title={tooltip ?? label} onClick={onCopy}>

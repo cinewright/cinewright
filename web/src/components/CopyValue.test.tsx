@@ -135,13 +135,13 @@ describe('CopyValue', () => {
 });
 
 describe('Hash', () => {
-  it('shows the hash shortened and copies it as sha256:<hex>, the form of its tooltip', async () => {
+  it('shows the hash shortened and copies the bare hex the API takes', async () => {
     const writes = stubClipboard();
     render(<Hash value={SHA} label="Copy asset hash" />);
 
     expect(screen.getByTitle(`sha256:${SHA}`).textContent).toBe('sha256:9f2c41d0…77b2e41a');
     await click(screen.getByRole('button', { name: 'Copy asset hash' }));
-    expect(writes).toEqual([`sha256:${SHA}`]);
+    expect(writes).toEqual([SHA]);
   });
 });
 
