@@ -1,11 +1,12 @@
 // Setup and calibration: engine provisioning (state from /system, live progress from `engine` events),
-// hardware profile with "Detect again", model status lights from /capabilities.
+// hardware profile with "Detect again", model status lights from /capabilities, and calibration runs
+// (POST /calibration/runs, followed through the job events of its benchmark jobs).
 
 import { RefreshCw } from 'lucide-react';
 import { Fragment, useEffect, useRef, useState } from 'react';
 
 import { api, type CalibrationResult, type EngineInfo, type HardwareProfile } from '../api/client';
-import { useEventsConnected, useSystemEvents } from '../api/events';
+import { useEventsConnected, useJobEvents, useSystemEvents } from '../api/events';
 import { CopyValue } from '../components/CopyValue';
 import { CapabilityChip } from '../components/DataClassTag';
 import { ErrorBanner, RetryButton } from '../components/Feedback';
@@ -184,7 +185,71 @@ export function HardwareList({ hardware }: { hardware: HardwareProfile }) {
 function detailFor(results: CalibrationResult[], modelId: string, quant: string): string | null {
   const result = bestResult(results.filter((r) => r.model_id === modelId && r.quant === quant));
   if (!result) return null;
-  return result.seconds_per_step != null ? formatSecondsPerStep(result.seconds_per_step) : (result.detail ?? null);
+  // A model that won't run shows the reason; otherwise the measurements, or the detail when nothing was measured.
+  if (result.status === 'wont_run') return result.detail ?? null;
+  const measured = [
+    result.seconds_per_step != null ? formatSecondsPerStep(result.seconds_per_step) : null,
+    result.peak_vram_mb != null ? `peak VRAM ${formatMb(result.peak_vram_mb)}` : null,
+  ].filter(Boolean);
+  return measured.length > 0 ? measured.join(' · ') : (result.detail ?? null);
+}
+
+const ENDED = new Set(['succeeded', 'failed', 'cancelled']);
+
+/**
+ * The calibration run the view follows: started here or found running (GET /calibration `running`), its benchmark jobs
+ * followed through job events. A job that is no longer running when the calibration report loads again (the stream
+ * reopened, so an event may have been missed) counts as ended. Once every job ended, `onEnd` reloads the status lights.
+ */
+function useCalibrationRun(running: string[] | undefined, reloadReport: () => void, onEnd: () => void) {
+  const [jobs, setJobs] = useState<string[]>([]);
+  const [ended, setEnded] = useState<ReadonlySet<string>>(new Set());
+  const [current, setCurrent] = useState<{ jobId: string; percent: number }>();
+
+  const endJobs = (ids: string[]) =>
+    setEnded((previous) => (ids.every((id) => previous.has(id)) ? previous : new Set([...previous, ...ids])));
+
+  useEffect(() => {
+    if (running === undefined) return;
+    if (jobs.length === 0) {
+      if (running.length > 0) setJobs(running);
+      return;
+    }
+    endJobs(jobs.filter((id) => !running.includes(id)));
+    // Only a new report decides; the followed jobs are read as they are now.
+  }, [running]);
+
+  useJobEvents((event) => {
+    if (!jobs.includes(event.job_id)) return;
+    if (event.kind === 'state' && ENDED.has(String(event.data.state))) endJobs([event.job_id]);
+    if (event.kind === 'progress' && typeof event.data.percent === 'number') setCurrent({ jobId: event.job_id, percent: event.data.percent });
+  });
+
+  const connected = useEventsConnected();
+  const wasConnected = useRef(connected);
+  useEffect(() => {
+    const opened = connected && !wasConnected.current;
+    wasConnected.current = connected;
+    if (opened && jobs.length > 0) reloadReport();
+  }, [connected]);
+
+  const done = jobs.filter((id) => ended.has(id)).length;
+  useEffect(() => {
+    if (jobs.length === 0 || done < jobs.length) return;
+    setJobs([]);
+    setEnded(new Set());
+    setCurrent(undefined);
+    onEnd();
+  }, [jobs, done]);
+
+  const follow = (ids: string[]) => {
+    setEnded(new Set());
+    setCurrent(undefined);
+    setJobs(ids);
+  };
+  const share = current && jobs.includes(current.jobId) && !ended.has(current.jobId) ? current.percent / 100 : 0;
+  const percent = jobs.length > 0 ? (100 * (done + share)) / jobs.length : 0;
+  return { active: jobs.length > 0, total: jobs.length, done, percent, follow };
 }
 
 export function SetupView() {
@@ -193,6 +258,28 @@ export function SetupView() {
   const calibration = useApi((signal) => api.calibration(signal));
   const [detecting, setDetecting] = useState(false);
   const [detectError, setDetectError] = useState<unknown>();
+  const [starting, setStarting] = useState(false);
+  const [calibrateError, setCalibrateError] = useState<unknown>();
+  const [skipped, setSkipped] = useState<string[]>([]);
+  const run = useCalibrationRun(calibration.data?.running, calibration.reload, () => {
+    capabilities.reload();
+    calibration.reload();
+  });
+
+  const calibrate = () => {
+    setStarting(true);
+    setCalibrateError(undefined);
+    setSkipped([]);
+    api
+      .startCalibration()
+      .then((started) => {
+        run.follow(started.jobs);
+        setSkipped(started.skipped ?? []);
+        calibration.reload(); // its `running` now names these jobs
+      })
+      .catch(setCalibrateError)
+      .finally(() => setStarting(false));
+  };
 
   const detect = () => {
     setDetecting(true);
@@ -212,8 +299,8 @@ export function SetupView() {
     <div className="view">
       <header className="view__head">
         <h1 className="view__title">Setup and calibration</h1>
-        <button type="button" className="cw-btn cw-btn--primary" disabled>
-          Calibration arrives in phase 1
+        <button type="button" className="cw-btn cw-btn--primary" onClick={calibrate} disabled={starting || run.active}>
+          {run.active ? 'Calibrating' : starting ? 'Starting' : 'Calibrate'}
         </button>
       </header>
 
@@ -259,6 +346,40 @@ export function SetupView() {
           <ErrorBanner title="Could not load capabilities" error={capabilities.error} action={<RetryButton onClick={capabilities.reload} />} />
         ) : null}
         {calibration.error ? <ErrorBanner title="Could not load calibration results" error={calibration.error} /> : null}
+        {calibrateError ? <ErrorBanner title="Calibration did not start" error={calibrateError} /> : null}
+        {run.active ? (
+          <div className="stack">
+            <div>
+              <div
+                className="cw-progress"
+                role="progressbar"
+                aria-label={`Calibrating: benchmark ${Math.min(run.done + 1, run.total)} of ${run.total}`}
+                aria-valuenow={Math.round(run.percent)}
+                aria-valuemin={0}
+                aria-valuemax={100}
+              >
+                <span style={{ width: `${run.percent}%` }} />
+              </div>
+              <div className="cw-progress__label">
+                <span>
+                  Benchmark {Math.min(run.done + 1, run.total)} of {run.total}
+                </span>
+                <span>{Math.round(run.percent)} %</span>
+              </div>
+            </div>
+            <p className="text-caption cw-muted">
+              Each installed model runs a short test generation on this computer. Your own jobs go first; the queue shows each
+              benchmark, and you can cancel one there.
+            </p>
+          </div>
+        ) : null}
+        {skipped.length > 0 ? (
+          <ul className="notes">
+            {skipped.map((note) => (
+              <li key={note}>{note}</li>
+            ))}
+          </ul>
+        ) : null}
         {!capabilities.loading && !capabilities.error && entries.length === 0 ? (
           <p className="cw-muted">No models in the registry.</p>
         ) : null}

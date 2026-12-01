@@ -1,0 +1,375 @@
+"""Calibration (#4): status classification from recorded measurements, benchmark planning, and calibration runs in the core.
+
+The core tests act as the worker: they lease the benchmark jobs and complete or fail them with recorded measurements,
+as the worker loop does (`test_worker_benchmark.py` covers the worker's side, `test_e2e_calibration.py` both together).
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from conftest import API, PNG, mark_installed, stage
+from pydantic import ValidationError
+
+from cinewright.api.schemas import (
+    CalibrationStatus,
+    Capability,
+    ClientKind,
+    JobCompletion,
+    JobFailure,
+    JobKind,
+    JobRequest,
+    JobState,
+    LeaseRequest,
+    WorkerEvents,
+    WorkerRegistration,
+)
+from cinewright.core import calibration
+from cinewright.core.calibration import (
+    BENCHMARK_STEPS,
+    BENCHMARK_TIME_LIMIT_S,
+    benchmark_steps,
+    classify_completed,
+    classify_failure,
+    plan_benchmarks,
+)
+from cinewright.core.errors import Conflict, Invalid
+from cinewright.core.registry import Registry
+from cinewright_worker.benchmark import TIME_LIMIT_CODE
+
+GB = 1024**3
+MIB = 1024**2
+VRAM_16_GB = 16303  # MiB, the reference PC's RTX 5080 as nvidia-smi reports it (conftest's fake hardware)
+TEST_WORKER_MODELS = ["test_image", "test_image_q8"]
+
+
+# ---------------------------------------------------------------------- classification
+
+
+def test_a_completed_benchmark_runs_when_weights_and_peak_fit_into_vram():
+    status, detail = classify_completed(largest_file_bytes=6 * GB, peak_vram_mb=8000, vram_total_mb=VRAM_16_GB, seconds_per_step=1.234)
+    assert status == CalibrationStatus.RUNS
+    assert detail == "1.23 s per step, peak VRAM 7.8 GB"
+
+
+def test_a_completed_benchmark_is_slow_when_weights_and_peak_exceed_vram():
+    status, detail = classify_completed(largest_file_bytes=19 * GB, peak_vram_mb=4000, vram_total_mb=VRAM_16_GB, seconds_per_step=9.5)
+    assert status == CalibrationStatus.SLOW
+    assert "exceed the GPU's 15.9 GB" in detail and "streams the weights from RAM" in detail
+    assert detail.startswith("9.50 s per step, peak VRAM 3.9 GB; weights of 19.0 GB and 3.9 GB working memory")
+
+
+def test_the_largest_file_plus_the_peak_decides_not_the_file_alone():
+    # 12 GB of weights fit into 16 GB, but not together with 6 GB of working memory.
+    fits = classify_completed(largest_file_bytes=12 * GB, peak_vram_mb=1000, vram_total_mb=VRAM_16_GB, seconds_per_step=None)
+    exceeds = classify_completed(largest_file_bytes=12 * GB, peak_vram_mb=6000, vram_total_mb=VRAM_16_GB, seconds_per_step=None)
+    assert (fits[0], exceeds[0]) == (CalibrationStatus.RUNS, CalibrationStatus.SLOW)
+
+
+def test_without_measurements_a_completed_benchmark_runs_unless_the_file_alone_exceeds_vram():
+    assert classify_completed(largest_file_bytes=6 * GB, peak_vram_mb=None, vram_total_mb=VRAM_16_GB, seconds_per_step=None) == (
+        CalibrationStatus.RUNS,
+        "completed; nothing measured",
+    )
+    status, _ = classify_completed(largest_file_bytes=20 * GB, peak_vram_mb=None, vram_total_mb=VRAM_16_GB, seconds_per_step=None)
+    assert status == CalibrationStatus.SLOW
+    # No GPU in the profile, or no file size in the registry: the fit cannot be checked.
+    assert (
+        classify_completed(largest_file_bytes=20 * GB, peak_vram_mb=500, vram_total_mb=None, seconds_per_step=2.0)[0]
+        == CalibrationStatus.RUNS
+    )
+    assert (
+        classify_completed(largest_file_bytes=None, peak_vram_mb=500, vram_total_mb=1000, seconds_per_step=2.0)[0] == CalibrationStatus.RUNS
+    )
+
+
+def test_a_benchmark_that_ran_out_of_memory_wont_run():
+    assert classify_failure("oom", resolution="1280x704", vram_total_mb=VRAM_16_GB, time_limit_s=BENCHMARK_TIME_LIMIT_S) == (
+        CalibrationStatus.WONT_RUN,
+        "ran out of the GPU's memory of 15.9 GB at 1280x704",
+    )
+
+
+def test_a_benchmark_that_reached_the_time_limit_wont_run_and_the_reason_names_the_limit():
+    status, detail = classify_failure(TIME_LIMIT_CODE, resolution="832x480", vram_total_mb=None, time_limit_s=BENCHMARK_TIME_LIMIT_S)
+    assert status == CalibrationStatus.WONT_RUN
+    assert detail == "stopped at the time limit of 20 min at 832x480"
+    assert classify_failure(TIME_LIMIT_CODE, resolution="832x480", vram_total_mb=None, time_limit_s=90)[1].startswith(
+        "stopped at the time limit of 90 s"
+    )
+
+
+def test_other_failures_say_nothing_about_the_model():
+    for code in ("engine_failed", "model_unavailable", "cancelled"):
+        assert classify_failure(code, resolution="512x512", vram_total_mb=VRAM_16_GB, time_limit_s=BENCHMARK_TIME_LIMIT_S) is None
+
+
+def test_the_bounds_are_small_named_constants():
+    assert BENCHMARK_STEPS == 4
+    assert BENCHMARK_TIME_LIMIT_S == 1200.0
+
+
+# ---------------------------------------------------------------------- planning with the real registry
+
+
+def test_benchmarks_run_the_fixed_steps_or_the_model_s_locked_schedule():
+    registry = Registry.load()
+    steps = {model.id: benchmark_steps(model) for model in registry.all()}
+    assert steps == {
+        "ltx-2.3-distilled-22b": 8,  # the distilled pipeline locks 8 steps
+        "wan-2.2-i2v-14b": BENCHMARK_STEPS,
+        "wan-2.2-t2v-14b": BENCHMARK_STEPS,
+        "z-image-turbo": BENCHMARK_STEPS,
+    }
+    z_image = registry.get("z-image-turbo").model_copy(update={"defaults": {"steps": 2}})
+    assert benchmark_steps(z_image) == 2  # a model whose default is smaller keeps it
+
+
+def test_a_run_plans_each_installed_quantization_at_its_default_resolution():
+    registry = Registry.load()
+    installed = {("ltx-2.3-distilled-22b", "int8"), ("wan-2.2-i2v-14b", "int8"), ("z-image-turbo", "bf16"), ("z-image-turbo", "int8")}
+    served = {("wan2gp", "ltx2_22B_distilled"), ("wan2gp", "i2v_2_2"), ("wan2gp", "z_image")}
+    planned, skipped = plan_benchmarks(registry, installed, served)
+    summary = [(b.model.id, b.quant, b.capability, b.resolution, b.steps, b.needs_image) for b in planned]
+    assert summary == [
+        ("ltx-2.3-distilled-22b", "int8", Capability.T2V, "1280x704", 8, False),
+        ("wan-2.2-i2v-14b", "int8", Capability.I2V, "832x480", BENCHMARK_STEPS, True),
+        ("z-image-turbo", "bf16", Capability.T2I, "1024x1024", BENCHMARK_STEPS, False),
+        ("z-image-turbo", "int8", Capability.T2I, "1024x1024", BENCHMARK_STEPS, False),
+    ]
+    assert skipped == []
+    i2v = planned[1].request("f" * 64)
+    assert (i2v.inputs, i2v.model, i2v.quant, i2v.params.resolution, i2v.params.steps) == (
+        ["f" * 64],
+        "wan-2.2-i2v-14b",
+        "int8",
+        "832x480",
+        4,
+    )
+
+    planned, skipped = plan_benchmarks(registry, installed, {("wan2gp", "z_image")})
+    assert [b.model.id for b in planned] == ["z-image-turbo", "z-image-turbo"]
+    assert skipped == [
+        "No worker on this computer serves LTX-2 2.3 Distilled 1.0 22B int8 yet, so it was not benchmarked.",
+        "No worker on this computer serves Wan2.2 Image2video 14B int8 yet, so it was not benchmarked.",
+    ]
+
+
+def test_the_start_image_has_the_benchmark_resolution():
+    image = calibration.start_image("832x480")
+    assert image[:8] == b"\x89PNG\r\n\x1a\n"
+    assert (int.from_bytes(image[16:20], "big"), int.from_bytes(image[20:24], "big")) == (832, 480)
+
+
+# ---------------------------------------------------------------------- runs in the core
+
+
+def register(core, models=TEST_WORKER_MODELS) -> str:
+    registration = WorkerRegistration(host_id="local", engine="wan2gp", engine_version="test-1", models=models, health={"state": "ready"})
+    return core.register_worker(registration, core.enrollment_token).worker_id
+
+
+def lease(core, worker_id):
+    granted = asyncio.run(core.lease(worker_id, LeaseRequest(wait_seconds=0)))
+    assert granted is not None
+    return granted.job
+
+
+def measured(lease_id: str, seconds_per_step: float | None = 2.5, peak_vram_mb: int | None = 900, ram: int | None = 4096) -> JobCompletion:
+    measurements = {"seconds_per_step": seconds_per_step, "peak_vram_mb": peak_vram_mb, "ram_offload_mb": ram}
+    return JobCompletion(lease_id=lease_id, measurements=measurements, engine_version="test-2")
+
+
+def rows(core) -> dict[str, tuple]:
+    return {
+        r.quant: (r.status, r.resolution, r.seconds_per_step, r.peak_vram_mb, r.ram_offload_mb, r.detail, r.measured_at, r.engine_version)
+        for r in core.calibration().items
+    }
+
+
+@pytest.fixture
+def calibrating(core):
+    core.ensure_hardware()  # as the app's lifespan does at start: the fake RTX 5080 with 16 GB
+    mark_installed(core, ("test-image", "Q8_0"))
+    return core, register(core)
+
+
+def test_a_run_queues_one_benchmark_job_per_installed_quantization_with_a_fixed_route(calibrating):
+    core, worker_id = calibrating
+    run = core.start_calibration()
+    assert len(run.jobs) == 2 and run.skipped == []
+    jobs = [core.get_job(job_id) for job_id in run.jobs]
+    assert [(j.kind, j.state, j.route.model_id, j.route.quant, j.route.host_id) for j in jobs] == [
+        (JobKind.BENCHMARK, JobState.QUEUED, "test-image", "bf16", "local"),
+        (JobKind.BENCHMARK, JobState.QUEUED, "test-image", "Q8_0", "local"),
+    ]
+    assert jobs[0].request.params.resolution == "512x512" and jobs[0].request.params.steps == 4
+    assert jobs[0].route.reasons == ["calibration: benchmark of Test Image 1B bf16 at 512x512 with 4 steps on local"]
+    assert core.calibration().running == run.jobs
+
+    leased = lease(core, worker_id)
+    assert (leased.job_id, leased.kind, leased.time_limit_s, leased.params.steps) == (
+        run.jobs[0],
+        JobKind.BENCHMARK,
+        BENCHMARK_TIME_LIMIT_S,
+        4,
+    )
+
+
+def test_an_earlier_wont_run_row_does_not_block_a_new_measurement(calibrating):
+    core, worker_id = calibrating
+    first = core.start_calibration()
+    for _ in first.jobs:
+        job = lease(core, worker_id)
+        core.fail_job(worker_id, job.job_id, JobFailure(lease_id=job.lease_id, error={"code": "oom", "message": "CUDA out of memory"}))
+    assert {quant: row[0] for quant, row in rows(core).items()} == {"bf16": CalibrationStatus.WONT_RUN, "Q8_0": CalibrationStatus.WONT_RUN}
+    # The router now refuses the model; a benchmark is queued anyway.
+    assert not core.estimate(JobRequest(capability=Capability.T2I, prompt="x")).feasible
+    second = core.start_calibration()
+    assert len(second.jobs) == 2
+
+
+def test_completed_benchmarks_store_their_results_and_a_second_run_replaces_them(calibrating, clock):
+    core, worker_id = calibrating
+    for job_id in core.start_calibration().jobs:
+        job = lease(core, worker_id)
+        assert job.job_id == job_id
+        core.complete_job(worker_id, job.job_id, measured(job.lease_id))
+    first = rows(core)
+    assert first["bf16"][:6] == (CalibrationStatus.RUNS, "512x512", 2.5, 900, 4096, "2.50 s per step, peak VRAM 0.9 GB")
+    assert first["bf16"][7] == "test-2"
+    assert core.calibration().running == []
+    done = core.get_job(core.list_jobs(None, None, 10).items[0].id)
+    assert (done.state, done.outputs) == (JobState.SUCCEEDED, [])
+    assert core.list_assets(None, 10).items == []  # benchmarks create no assets
+
+    clock.advance(60)
+    for _ in core.start_calibration().jobs:
+        job = lease(core, worker_id)
+        core.complete_job(worker_id, job.job_id, measured(job.lease_id, seconds_per_step=3.0, peak_vram_mb=None))
+    second = rows(core)
+    assert len(core.calibration().items) == 2  # replaced, not added
+    assert second["bf16"][:5] == (CalibrationStatus.RUNS, "512x512", 3.0, None, 4096)
+    assert second["bf16"][6] > first["bf16"][6]
+
+
+def test_a_calibrated_model_gets_an_eta_and_an_uncalibrated_one_none(calibrating, client):
+    core, worker_id = calibrating
+    body = {"capability": "t2i", "prompt": "a lighthouse", "quant": "bf16"}
+    uncalibrated = client.post(f"{API}/estimate", json=body).json()
+    assert uncalibrated["feasible"] and uncalibrated["eta_seconds"] is None
+
+    core.start_calibration()
+    job = lease(core, worker_id)  # bf16 first
+    core.complete_job(worker_id, job.job_id, measured(job.lease_id, seconds_per_step=2.5))
+    calibrated = client.post(f"{API}/estimate", json=body).json()
+    assert calibrated["eta_seconds"] == 2.5 * 4  # seconds per step x the default 4 steps
+    assert client.post(f"{API}/estimate", json={**body, "quant": "Q8_0"}).json()["eta_seconds"] is None  # still running
+
+
+def test_a_cancelled_benchmark_stores_nothing_and_finished_results_stay(calibrating):
+    core, worker_id = calibrating
+    for _ in core.start_calibration().jobs:
+        job = lease(core, worker_id)
+        core.complete_job(worker_id, job.job_id, measured(job.lease_id))
+    before = rows(core)
+
+    run = core.start_calibration()
+    running = lease(core, worker_id)
+    assert core.cancel_job(run.jobs[1]).state == JobState.CANCELLED  # still queued
+    core.cancel_job(running.job_id)  # leased: the worker stops it and reports it cancelled
+    core.fail_job(worker_id, running.job_id, JobFailure(lease_id=running.lease_id, error={"code": "cancelled", "message": "Cancelled."}))
+    assert core.get_job(running.job_id).state == JobState.CANCELLED
+    assert rows(core) == before
+    assert core.calibration().running == []
+
+
+def test_out_of_memory_and_the_time_limit_store_wont_run(calibrating):
+    core, worker_id = calibrating
+    run = core.start_calibration()
+    oom = lease(core, worker_id)
+    peak = {"kind": "log", "data": {"message": "Peak VRAM of the job in the worker process: 15800 MB.", "peak_vram_mb": 15800}}
+    core.worker_events(worker_id, oom.job_id, WorkerEvents(lease_id=oom.lease_id, events=[peak]))
+    error = {"code": "oom", "message": "Out of VRAM at step 2 of 4."}
+    core.fail_job(worker_id, oom.job_id, JobFailure(lease_id=oom.lease_id, error=error))
+    limited = lease(core, worker_id)
+    error = {"code": TIME_LIMIT_CODE, "message": "The benchmark reached its time limit of 1200 s, so the worker stopped it."}
+    core.fail_job(worker_id, limited.job_id, JobFailure(lease_id=limited.lease_id, error=error))
+
+    assert [core.get_job(job_id).state for job_id in run.jobs] == [JobState.FAILED, JobState.CANCELLED]
+    stored = rows(core)
+    assert stored["bf16"][:6] == (
+        CalibrationStatus.WONT_RUN,
+        "512x512",
+        None,
+        15800,
+        None,
+        "ran out of the GPU's memory of 15.9 GB at 512x512",
+    )
+    assert stored["Q8_0"][0] == CalibrationStatus.WONT_RUN and stored["Q8_0"][5] == "stopped at the time limit of 20 min at 512x512"
+    assert stored["Q8_0"][3] is None
+    # The router names the reason.
+    reasons = core.estimate(JobRequest(capability=Capability.T2I, prompt="x")).reasons
+    assert "feasibility: test-image bf16 does not run on local (ran out of the GPU's memory of 15.9 GB at 512x512)" in reasons
+
+
+def test_other_failures_and_retries_store_nothing(calibrating):
+    core, worker_id = calibrating
+    run = core.start_calibration()
+    failed = lease(core, worker_id)
+    core.fail_job(worker_id, failed.job_id, JobFailure(lease_id=failed.lease_id, error={"code": "engine_failed", "message": "Broken."}))
+    retried = lease(core, worker_id)
+    error = {"code": "engine_busy", "message": "Busy.", "retryable": True}
+    core.fail_job(worker_id, retried.job_id, JobFailure(lease_id=retried.lease_id, error=error))
+    assert [core.get_job(job_id).state for job_id in run.jobs] == [JobState.FAILED, JobState.QUEUED]
+    assert core.calibration().items == []
+
+
+def test_runs_are_refused_while_one_is_going_without_installs_or_without_a_worker(core):
+    with pytest.raises(Conflict) as refused:
+        core.start_calibration()
+    assert refused.value.extensions["code"] == "no_worker"  # test-image bf16 is installed, but no worker serves it
+
+    worker_id = register(core)
+    run = core.start_calibration()
+    assert len(run.jobs) == 1
+    with pytest.raises(Conflict) as refused:
+        core.start_calibration()
+    assert refused.value.extensions["code"] == "calibration_running"
+
+    job = lease(core, worker_id)
+    core.complete_job(worker_id, job.job_id, measured(job.lease_id))
+    core.remove_model("test-image", "bf16")
+    with pytest.raises(Conflict) as refused:
+        core.start_calibration()
+    assert refused.value.extensions["code"] == "nothing_installed"
+
+
+def test_installed_quantizations_no_worker_serves_are_skipped_with_a_reason(core):
+    mark_installed(core, ("test-image", "Q8_0"))
+    register(core, models=["test_image"])
+    run = core.start_calibration()
+    assert len(run.jobs) == 1
+    assert run.skipped == ["No worker on this computer serves Test Image 1B Q8_0 yet, so it was not benchmarked."]
+
+
+def test_a_benchmark_completes_with_measurements_only_and_a_generation_job_with_outputs_only(calibrating):
+    core, worker_id = calibrating
+    with pytest.raises(ValidationError):
+        JobCompletion(lease_id="l", outputs=[], measurements=None)
+    with pytest.raises(ValidationError):
+        JobCompletion(lease_id="l", outputs=[{"sha256": "a" * 64, "media_type": "image/png", "name": "x.png"}], measurements={})
+
+    core.start_calibration()
+    job = lease(core, worker_id)
+    with pytest.raises(Conflict):
+        core.check_output(worker_id, job.job_id)  # a benchmark uploads nothing
+    with pytest.raises(Conflict):
+        core.store_output(worker_id, job.job_id, "image.png", "image/png", stage(core, PNG))
+
+    generation = core.submit_job(JobRequest(capability=Capability.T2I, prompt="a lighthouse", quant="bf16"), ClientKind.UI, None)
+    leased = lease(core, worker_id)  # interactive before the benchmarks' batch priority; releases the abandoned benchmark
+    assert leased.job_id == generation.id and leased.kind == JobKind.GENERATION and leased.time_limit_s is None
+    with pytest.raises(Invalid):
+        core.complete_job(worker_id, generation.id, measured(leased.lease_id))

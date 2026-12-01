@@ -90,12 +90,16 @@ class WorkerClient:
         outputs: list[dict[str, Any]],
         engine_version: str | None,
         accepted_extra: list[str] | None = None,
+        *,
+        measurements: dict[str, Any] | None = None,
     ) -> None:
         """`POST /worker/jobs/{id}/complete`; `accepted_extra` (the `params.extra` keys passed on to the engine) is sent only
-        when the adapter reported them."""
+        when the adapter reported them, `measurements` only for a benchmark job (which has no `outputs`)."""
         body: dict[str, Any] = {"lease_id": lease_id, "outputs": outputs, "engine_version": engine_version}
         if accepted_extra is not None:
             body["accepted_extra"] = accepted_extra
+        if measurements is not None:
+            body["measurements"] = measurements
         self._json("POST", f"/jobs/{_quote(job_id)}/complete", body)
 
     def fail(self, job_id: str, lease_id: str, code: str, message: str, retryable: bool) -> None:

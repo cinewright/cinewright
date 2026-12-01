@@ -1,0 +1,187 @@
+"""Benchmark jobs in the worker (calibration, #4): measurements taken in the worker process, no uploads, the time limit.
+
+The engine is the mock adapter; a fake `torch` in `sys.modules` stands in for the one Wan2GP imports, as in
+`test_worker_peak_vram.py`. The fake core validates every request against the contract.
+"""
+
+from __future__ import annotations
+
+import sys
+import threading
+import time
+import types
+
+import pytest
+from test_worker_loop import FakeCore, make_job, start_loop, wait_closed
+from test_worker_peak_vram import MIB, FakeCuda
+
+from cinewright.api.schemas import JobKind
+from cinewright_worker.adapter import EngineStatus
+from cinewright_worker.benchmark import MIN_TIMED_SPAN_S, TIME_LIMIT_CODE, BenchmarkProbe, resident_bytes
+from cinewright_worker.engines.mock import MockAdapter
+
+
+class MeasuringCuda(FakeCuda):
+    """Also has `mem_get_info`, which counts every process on the GPU: the benchmark must not read it."""
+
+    def __init__(self, **options) -> None:
+        super().__init__(**options)
+        self.order: list[str] = []
+        self.mem_get_info_calls = 0
+
+    def reset_peak_memory_stats(self) -> None:
+        super().reset_peak_memory_stats()
+        self.order.append("reset")
+
+    def max_memory_allocated(self) -> int:
+        self.order.append("read")
+        return super().max_memory_allocated()
+
+    def mem_get_info(self) -> tuple[int, int]:
+        self.mem_get_info_calls += 1
+        return 1 * 1024 * MIB, 16 * 1024 * MIB  # 15 GB used by all processes: not the model's peak
+
+
+@pytest.fixture
+def core():
+    fake = FakeCore()
+    yield fake
+    fake.shutdown()
+    assert fake.violations == []
+
+
+def benchmark_job(**options):
+    time_limit = options.pop("time_limit_s", 600.0)
+    return make_job(engine_model="mock-video", **options).model_copy(update={"kind": JobKind.BENCHMARK, "time_limit_s": time_limit})
+
+
+def run_benchmark(core: FakeCore, tmp_path, adapter: MockAdapter | None = None, **job) -> None:
+    core.queue.append(benchmark_job(**job))
+    _, thread, result = start_loop(core, tmp_path, adapter=adapter, once=True)
+    wait_closed(core, thread)
+    assert result == [0]
+
+
+def test_a_benchmark_completes_with_its_measurements_and_uploads_nothing(core, tmp_path, monkeypatch):
+    cuda = MeasuringCuda(peak_bytes=9_876 * MIB)
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda=cuda))
+
+    run_benchmark(core, tmp_path, params={"steps": 3})
+
+    [completion] = core.completed
+    assert completion.outputs == [] and core.uploads == {}
+    assert completion.measurements is not None
+    assert completion.measurements.peak_vram_mb == 9_876  # max_memory_allocated() after reset_peak_memory_stats()
+    assert cuda.order == ["reset", "read"] and cuda.mem_get_info_calls == 0  # not mem_get_info()
+    assert completion.measurements.ram_offload_mb is None or completion.measurements.ram_offload_mb > 0
+    # The same single reading went out as the job's log event, before the completion.
+    assert [event.data["peak_vram_mb"] for event in core.events if "peak_vram_mb" in event.data] == [9_876]
+
+
+def test_a_benchmark_without_torch_completes_with_null_vram(core, tmp_path, monkeypatch):
+    monkeypatch.delitem(sys.modules, "torch", raising=False)
+
+    run_benchmark(core, tmp_path, params={"steps": 3})
+
+    [completion] = core.completed
+    assert completion.measurements.peak_vram_mb is None
+    assert "torch" not in sys.modules
+
+
+def test_a_benchmark_is_stopped_and_failed_at_its_time_limit(core, tmp_path):
+    adapter = MockAdapter(models=("mock-video",), step_seconds=0.1)
+
+    started = time.monotonic()
+    run_benchmark(core, tmp_path, adapter=adapter, params={"steps": 200}, time_limit_s=0.3)
+
+    assert time.monotonic() - started < 10  # 200 steps of 0.1 s would take 20 s
+    [failure] = core.failed
+    assert failure.error.code == TIME_LIMIT_CODE and not failure.error.retryable
+    assert "time limit of 0.3 s" in failure.error.message
+    assert core.completed == []
+
+
+def test_a_generation_job_has_no_time_limit_and_uploads_its_outputs(core, tmp_path):
+    core.queue.append(make_job(params={"steps": 3}))
+    _, thread, _ = start_loop(core, tmp_path, once=True)
+    wait_closed(core, thread)
+    [completion] = core.completed
+    assert completion.measurements is None and len(completion.outputs) == 1
+
+
+# ---------------------------------------------------------------------- the probe
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def status(phase: str, step: int | None, total: int | None = None) -> EngineStatus:
+    return EngineStatus(state="running", phase=phase, step=step, total_steps=total)
+
+
+def test_seconds_per_step_count_only_denoising_steps_of_one_pass():
+    clock = Clock()
+    probe = BenchmarkProbe(clock=clock, resident=lambda: None)
+    timeline = [
+        (0.0, status("loading", 1, 40)),  # loading counts blocks as steps of another phase
+        (5.0, status("loading", 40, 40)),
+        (6.0, status("inference_stage_1", 0, 4)),
+        (7.0, status("inference_stage_1", 1, 4)),
+        (7.4, status("inference_stage_1", 1, 4)),  # the same step at the next poll: its first sighting counts
+        (9.0, status("inference_stage_1", 2, 4)),
+        (11.0, status("inference_stage_1", 4, 4)),  # two steps between polls
+        (30.0, status("inference_stage_2", 0, 4)),  # the gap between the passes is no step
+        (31.0, status("inference_stage_2", 2, 4)),
+        (40.0, status("decoding", 4, 4)),
+    ]
+    for at, observed in timeline:
+        clock.now = 100.0 + at
+        probe.observe(observed)
+    # Pass 1: 5 s for 4 steps, pass 2: 1 s for 2 steps.
+    assert probe.seconds_per_step() == pytest.approx(6.0 / 6)
+
+
+def test_seconds_per_step_need_a_timed_span_longer_than_the_poll_interval():
+    clock = Clock()
+    probe = BenchmarkProbe(clock=clock, resident=lambda: None)
+    for at, step in ((0.0, 1), (0.2, 2), (0.4, 3)):
+        clock.now = 100.0 + at
+        probe.observe(status("inference", step, 8))
+    assert probe.seconds_per_step() is None  # 0.4 s < MIN_TIMED_SPAN_S
+    clock.now = 100.0 + MIN_TIMED_SPAN_S
+    probe.observe(status("inference", 5, 8))
+    assert probe.seconds_per_step() == pytest.approx(MIN_TIMED_SPAN_S / 4)
+
+
+def test_the_probe_keeps_the_peak_resident_memory_of_its_samples():
+    readings = iter([2_000 * MIB, None, 6_000 * MIB, 3_000 * MIB])
+    probe = BenchmarkProbe(resident=lambda: next(readings))
+    for _ in range(3):
+        probe.observe(status("inference", None))
+    assert probe.measurements(peak_vram_mb=None) == {"seconds_per_step": None, "peak_vram_mb": None, "ram_offload_mb": 6_000}
+
+
+def test_a_failing_memory_reading_never_breaks_the_job():
+    def broken() -> int:
+        raise OSError("access denied")
+
+    probe = BenchmarkProbe(resident=broken)
+    probe.observe(status("inference", 1, 4))
+    assert probe.measurements(peak_vram_mb=12)["ram_offload_mb"] is None
+
+
+def test_the_resident_memory_of_this_process_can_be_read():
+    value = resident_bytes()
+    if sys.platform in ("win32", "linux"):
+        assert isinstance(value, int) and value > 10 * MIB
+    # A reading from another thread works too (the worker polls from its job thread).
+    seen: list[int | None] = []
+    thread = threading.Thread(target=lambda: seen.append(resident_bytes()))
+    thread.start()
+    thread.join()
+    assert len(seen) == 1

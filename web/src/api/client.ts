@@ -8,6 +8,7 @@ export type ApiPath = keyof paths;
 
 export type Asset = Schemas['Asset'];
 export type CalibrationResult = Schemas['CalibrationResult'];
+export type CalibrationRun = Schemas['CalibrationRun'];
 export type CalibrationStatus = Schemas['CalibrationStatus'];
 export type Capability = Schemas['Capability'];
 export type CapabilityEntry = Schemas['CapabilityEntry'];
@@ -213,6 +214,11 @@ export const api = {
 
   capabilities: (signal?: AbortSignal) => request<Schemas['CapabilityList']>('GET', '/api/v1/capabilities', { signal }),
   calibration: (signal?: AbortSignal) => request<Schemas['CalibrationReport']>('GET', '/api/v1/calibration', { signal }),
+  /**
+   * Queues one benchmark job per installed quantization (202) and names them; each ends like any job (job events) and
+   * stores its result in GET /calibration. 409 while a run is going, or when nothing installed can run.
+   */
+  startCalibration: () => request<CalibrationRun>('POST', '/api/v1/calibration/runs'),
   models: (signal?: AbortSignal) => request<Schemas['ModelList']>('GET', '/api/v1/models', { signal }),
   /**
    * Starts the install in the background (202); progress follows as `model` events. `evict` confirms the removals an

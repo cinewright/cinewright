@@ -142,7 +142,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Calibration */
+        /**
+         * Get Calibration
+         * @description Calibration results per host, model, quantization and resolution, and the benchmark jobs of a run still going.
+         */
         get: operations["getCalibration"];
         put?: never;
         post?: never;
@@ -161,7 +164,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Start Calibration */
+        /**
+         * Start Calibration
+         * @description Benchmark each installed quantization on this computer at its model's default resolution.
+         *
+         *     Queues one benchmark job per installed quantization a local worker serves; they run like other jobs (queue, events,
+         *     cancel) and each stores its result in `GET /calibration` when it ends. Refused with 409 while a run is still going
+         *     (`calibration_running`), when nothing is installed (`nothing_installed`) or no local worker serves an installed
+         *     quantization (`no_worker`).
+         */
         post: operations["startCalibration"];
         delete?: never;
         options?: never;
@@ -801,10 +812,36 @@ export interface components {
             /** Next Cursor */
             next_cursor?: string | null;
         };
+        /**
+         * BenchmarkMeasurements
+         * @description What the worker measured in its own process during a benchmark job; null when it could not measure it.
+         */
+        BenchmarkMeasurements: {
+            /**
+             * Peak Vram Mb
+             * @description torch's `max_memory_allocated` after `reset_peak_memory_stats` at the job's start, in MiB
+             */
+            peak_vram_mb?: number | null;
+            /**
+             * Ram Offload Mb
+             * @description Peak resident memory of the worker process during the job, in MiB
+             */
+            ram_offload_mb?: number | null;
+            /**
+             * Seconds Per Step
+             * @description Mean duration of a denoising step from the engine's progress, model loading excluded
+             */
+            seconds_per_step?: number | null;
+        };
         /** CalibrationReport */
         CalibrationReport: {
             /** Items */
             items: components["schemas"]["CalibrationResult"][];
+            /**
+             * Running
+             * @description Ids of the benchmark jobs of a calibration run that have not ended; empty when none runs
+             */
+            running?: string[];
         };
         /** CalibrationResult */
         CalibrationResult: {
@@ -837,6 +874,22 @@ export interface components {
             /** Seconds Per Step */
             seconds_per_step?: number | null;
             status: components["schemas"]["CalibrationStatus"];
+        };
+        /**
+         * CalibrationRun
+         * @description A calibration run the core queued: one benchmark job per installed quantization a local worker serves.
+         */
+        CalibrationRun: {
+            /**
+             * Jobs
+             * @description Ids of the queued benchmark jobs, in registry order
+             */
+            jobs: string[];
+            /**
+             * Skipped
+             * @description Installed quantizations not benchmarked, and why, one sentence each
+             */
+            skipped?: string[];
         };
         /**
          * CalibrationStatus
@@ -1162,6 +1215,11 @@ export interface components {
             finished_at?: string | null;
             /** Id */
             id: string;
+            /**
+             * @description `benchmark` for the jobs of a calibration run; they make no outputs
+             * @default generation
+             */
+            kind: components["schemas"]["JobKind"];
             /** Outputs */
             outputs?: string[];
             progress?: components["schemas"]["Progress"] | null;
@@ -1182,8 +1240,13 @@ export interface components {
             engine_version?: string | null;
             /** Lease Id */
             lease_id: string;
-            /** Outputs */
-            outputs: components["schemas"]["CompletedOutput"][];
+            /** @description Benchmarks only; null for a generation job */
+            measurements?: components["schemas"]["BenchmarkMeasurements"] | null;
+            /**
+             * Outputs
+             * @description The uploaded outputs; at least one for a generation job, none for a benchmark
+             */
+            outputs?: components["schemas"]["CompletedOutput"][];
         };
         /** JobError */
         JobError: {
@@ -1241,6 +1304,12 @@ export interface components {
             /** Lease Id */
             lease_id: string;
         };
+        /**
+         * JobKind
+         * @description What a job does: `generation` makes outputs; `benchmark` measures a model on the local host for calibration.
+         * @enum {string}
+         */
+        JobKind: "generation" | "benchmark";
         /** JobList */
         JobList: {
             /** Items */
@@ -2024,6 +2093,11 @@ export interface components {
             /** Job Id */
             job_id: string;
             /**
+             * @description A `benchmark` completes with `measurements` instead of outputs and uploads none
+             * @default generation
+             */
+            kind: components["schemas"]["JobKind"];
+            /**
              * Lease Expires At
              * Format: date-time
              */
@@ -2047,6 +2121,11 @@ export interface components {
              * @description Resolved seed; recorded in provenance
              */
             seed: number;
+            /**
+             * Time Limit S
+             * @description Benchmarks only: the worker stops the job this many seconds after it started it and fails it with code `time_limit`
+             */
+            time_limit_s?: number | null;
         };
         /** WorkerRegistered */
         WorkerRegistered: {
@@ -2582,11 +2661,21 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["CalibrationRun"];
                 };
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

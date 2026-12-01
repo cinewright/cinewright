@@ -1172,7 +1172,7 @@ def test_migration_0003_keeps_existing_hosts_without_a_variant(tmp_path):
             "INSERT INTO hosts (id, name, kind, allowed_data_classes, created_at) VALUES ('local', 'Local', 'local', '[]', ?)",
             ("2026-11-20T00:00:00.000000+00:00",),
         )
-        assert db.migrate() == ["0003_model_store"]
+        assert db.migrate()[0] == "0003_model_store"
         assert db.query_one("SELECT text_encoder_variant FROM hosts WHERE id = 'local'")["text_encoder_variant"] is None
         db.execute("UPDATE hosts SET text_encoder_variant = 'bf16'")
         with pytest.raises(sqlite3.IntegrityError):

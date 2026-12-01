@@ -9,7 +9,15 @@ from pydantic import Field
 
 from cinewright.api.deps import Core
 from cinewright.api.problems import PROBLEM_MEDIA_TYPE, PROBLEM_RESPONSE
-from cinewright.api.schemas import CalibrationReport, CapabilityList, HardwareProfile, InstallRefusal, ModelDetail, ModelList
+from cinewright.api.schemas import (
+    CalibrationReport,
+    CalibrationRun,
+    CapabilityList,
+    HardwareProfile,
+    InstallRefusal,
+    ModelDetail,
+    ModelList,
+)
 
 router = APIRouter(responses={404: PROBLEM_RESPONSE, 422: PROBLEM_RESPONSE, 501: PROBLEM_RESPONSE})
 
@@ -86,10 +94,24 @@ def remove_model(
 
 @router.get("/calibration", response_model=CalibrationReport, tags=["calibration"], operation_id="getCalibration")
 def get_calibration(core: Core) -> CalibrationReport:
+    """Calibration results per host, model, quantization and resolution, and the benchmark jobs of a run still going."""
     return core.calibration()
 
 
-@router.post("/calibration/runs", status_code=202, tags=["calibration"], operation_id="startCalibration")
-def start_calibration(core: Core) -> Response:
-    core.start_calibration()
-    return Response(status_code=202)
+@router.post(
+    "/calibration/runs",
+    status_code=202,
+    response_model=CalibrationRun,
+    tags=["calibration"],
+    operation_id="startCalibration",
+    responses={409: PROBLEM_RESPONSE},
+)
+def start_calibration(core: Core) -> CalibrationRun:
+    """Benchmark each installed quantization on this computer at its model's default resolution.
+
+    Queues one benchmark job per installed quantization a local worker serves; they run like other jobs (queue, events,
+    cancel) and each stores its result in `GET /calibration` when it ends. Refused with 409 while a run is still going
+    (`calibration_running`), when nothing is installed (`nothing_installed`) or no local worker serves an installed
+    quantization (`no_worker`).
+    """
+    return core.start_calibration()
