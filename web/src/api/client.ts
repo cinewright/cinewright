@@ -200,6 +200,8 @@ const PAGE = '50';
 
 export const api = {
   system: (signal?: AbortSignal) => request<Schemas['SystemInfo']>('GET', '/api/v1/system', { signal }),
+  /** Quit Cinewright: running jobs return to the queue; the core answers (202), then stops. */
+  shutdown: () => request<Schemas['ShutdownStarted']>('POST', '/api/v1/system/shutdown', { body: {} }),
   provisionEngine: (engineId: string) =>
     request<EngineInfo>('POST', '/api/v1/engines/{engine_id}/provision', { params: { engine_id: engineId } }),
   licenses: (signal?: AbortSignal) => request<Schemas['LicenseNotices']>('GET', '/api/v1/licenses', { signal }),
@@ -227,6 +229,9 @@ export const api = {
 
   estimate: (job: JobRequest, signal?: AbortSignal) => request<Estimate>('POST', '/api/v1/estimate', { body: job, signal }),
   submitJob: (job: JobRequest) => request<Job>('POST', '/api/v1/jobs', { body: job }),
+  /** The first page of jobs in one state, e.g. the running ones before quitting. */
+  jobsInState: (state: JobState, signal?: AbortSignal) =>
+    request<Schemas['JobList']>('GET', '/api/v1/jobs', { query: { state, limit: PAGE }, signal }),
   jobs: (cursor?: string, signal?: AbortSignal) =>
     request<Schemas['JobList']>('GET', '/api/v1/jobs', { query: { cursor, limit: PAGE }, signal }),
   job: (jobId: string, signal?: AbortSignal) => request<Job>('GET', '/api/v1/jobs/{job_id}', { params: { job_id: jobId }, signal }),

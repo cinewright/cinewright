@@ -108,6 +108,19 @@ a.cw-btn {
   gap: var(--space-2);
 }
 
+/* Quit: a refusal shows below the header; after quitting only the stopped page remains. */
+.shell__notice {
+  position: fixed;
+  top: calc(var(--space-8) * 2);
+  right: var(--space-4);
+  z-index: 10;
+  max-width: 480px;
+}
+
+.stopped {
+  padding: var(--space-8);
+}
+
 .theme-select {
   display: flex;
   align-items: center;

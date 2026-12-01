@@ -85,6 +85,21 @@ BrandingText "Cinewright ${VERSION}"
   RMDir /r "\\?\${DIR}"
   RMDir /r "${DIR}"
 !macroend
+; Asks a running Cinewright to quit (#42) before STOP_RUNNING_CINEWRIGHT closes what is left by force, so running
+; jobs return to the queue and the database closes cleanly. Runs the installed runtime's `python -m cinewright --quit`,
+; which waits until the core has ended and never starts one; it stops only a core that runs from this installation.
+; Its result is only logged: a runtime of 0.2.0 or older has no --quit, and any failure leaves the force step to act.
+; Uses $0.
+!macro QUIT_CINEWRIGHT
+  ${If} ${FileExists} "$INSTDIR\runtime\Scripts\python.exe"
+    DetailPrint "Asking Cinewright to quit if it is running"
+    nsExec::ExecToLog /TIMEOUT=60000 '"$INSTDIR\runtime\Scripts\python.exe" -m cinewright --quit'
+    Pop $0
+    ${If} $0 != 0
+      DetailPrint "Cinewright did not quit on request (result: $0); closing it instead"
+    ${EndIf}
+  ${EndIf}
+!macroend
 ; Closes a running Cinewright before setup or the uninstaller touches a file: stops every process whose program
 ; lies under $INSTDIR (the runtime's launcher shim and the core's interpreter under python\), except setup itself,
 ; then checks every half second, at most 80 times, until none is left. The worker runs from the data folder and
@@ -186,6 +201,7 @@ Section "Cinewright" SecMain
   ${EndIf}
 
   ; A Cinewright that keeps running through an update would serve the new web UI with its old code.
+  !insertmacro QUIT_CINEWRIGHT
   !insertmacro STOP_RUNNING_CINEWRIGHT "Cinewright is still running and setup could not close it. Restart the computer, then run setup again."
 
   SetOutPath "$INSTDIR"
@@ -273,6 +289,7 @@ Section "Uninstall"
     Abort "Uninstall cancelled: not the registered installation folder."
   ${EndIf}
 
+  !insertmacro QUIT_CINEWRIGHT
   !insertmacro STOP_RUNNING_CINEWRIGHT "Cinewright is still running and could not be closed, so nothing was removed. Restart the computer, then run the uninstaller again."
 
   !insertmacro RMDIR_TREE "$INSTDIR\runtime.old"

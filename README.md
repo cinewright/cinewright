@@ -27,7 +27,6 @@ Cinewright is a platform for generating images, video and audio on your own comp
 - **Real generation.** Models can be installed, and each job runs the installed quantization it is routed to. On the reference PC (RTX 5080), image-to-video, text-to-video and text-to-image on LTX-2 2.3 Distilled int8 and text-to-image on Z-Image Turbo bf16 were checked with the GPU smoke tool and in the Generate view; an image-to-image test on LTX-2 led to its removal (see [Images from video models](#images-from-video-models)). Wan 2.2 has not been run on real hardware yet. Calibration is not implemented yet (issue #4). Until a model is installed, the worker on WanGP has no model files to serve, so the Generate view reports that no model can run the request.
 - **Image-to-image.** No model in the registry offers it for now, so the Generate view does not list `i2i` (see [Images from video models](#images-from-video-models)). A model made for editing images will add it.
 - **Later phases.** Recipes, cast and presets arrive in phase 2, remote hosts and approvals in phase 3. Their API routes return empty lists or `501 Not Implemented`.
-- **Stopping Cinewright.** There is no quit command yet. The core runs until you sign out, or until you end the `pythonw.exe` process in Task Manager. A worker the core started ends with it.
 - **Code signing.** The installer is not code-signed yet, so Windows SmartScreen warns before it runs.
 
 ## Tutorial: run the walking skeleton
@@ -79,7 +78,15 @@ This tutorial takes about ten minutes. You run a job through Cinewright on the m
 
 For a silent installation, run `CinewrightSetup-<version>.exe /S /D=<folder>`. `/D=` must come last and must not be quoted.
 
-To update, run the setup of the new version. You can do this while Cinewright runs: setup closes the running Cinewright first, also in a silent installation. Running jobs and model installs stop then. A model install that was cut off shows as failed in the **Models** view, and **Try again** continues it. If Cinewright still runs after setup tried to close it, setup stops before changing anything and asks you to restart the computer, then run setup again. If setup cannot check whether Cinewright runs, it continues, and the first start of the new version closes the old one.
+To update, run the setup of the new version. You can do this while Cinewright runs: setup asks the running Cinewright to quit first, as **Quit** does, also in a silent installation. Running jobs return to the queue, and model installs stop. A model install that was cut off shows as failed in the **Models** view, and **Try again** continues it. If Cinewright still runs after setup tried to close it, setup stops before changing anything and asks you to restart the computer, then run setup again. If setup cannot check whether Cinewright runs, it continues, and the first start of the new version closes the old one.
+
+### Stop Cinewright
+
+Choose **Quit** at the top right of the web UI. If jobs are running, a dialog asks first: quitting stops them and returns them to the queue, and they start again from the beginning after the next start. Cinewright then stops its worker and closes, and the page says "Cinewright has stopped." Start it again from the Start menu.
+
+Setup and the uninstaller quit a running Cinewright the same way before they change files. If it does not stop within a minute, they close it by force.
+
+From a command prompt, `"%LOCALAPPDATA%\Programs\Cinewright\runtime\Scripts\python.exe" -m cinewright --quit` does the same and waits until Cinewright has ended. It never starts Cinewright.
 
 ### Retry the WanGP setup
 
@@ -314,6 +321,7 @@ End users never need these. They exist for CI and development.
 | --- | --- |
 | `python -m cinewright` | Starts the core and opens the web UI in the browser |
 | `python -m cinewright --version` | Prints `cinewright <version>` |
+| `python -m cinewright --quit` | Asks the running core to stop (`POST /api/v1/system/shutdown`) and waits until its process has ended; starts none. Run from an installation, it stops only a core of that installation. Exit code 0: stopped or none running, 1: it did not stop, 3: that core has no quit command (0.2.0 and older), 4: that core is not from this installation |
 | `python -m cinewright_worker --engine mock\|wan2gp [--wan2gp-root PATH] [--once] [--stop-on-stdin-eof]` | Runs a worker. It needs `CINEWRIGHT_ENROLLMENT_TOKEN` from the core; the installed app starts one on WanGP once WanGP is set up. `mock` stands in for WanGP and serves its model types; the core routes jobs only to quantizations recorded as installed, so a hand-started mock worker gets jobs only for those. With `--stop-on-stdin-eof` the worker stops when its standard input closes; the core starts its worker this way |
 | `python -m cinewright.devtools openapi [PATH]` | Writes the OpenAPI document |
 | `python -m cinewright.devtools surface` | Prints the public surface: routes, schemas and MCP tools |

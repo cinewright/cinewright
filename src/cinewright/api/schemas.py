@@ -157,6 +157,14 @@ class EngineInfo(Contract):
     )
 
 
+class ShutdownRequest(Contract):
+    """Body of `POST /system/shutdown`. Empty, but required as JSON, so a browser cannot send it without a preflight."""
+
+
+class ShutdownStarted(Contract):
+    requeued: int = Field(ge=0, description="Running jobs returned to the queue; they run again after the next start")
+
+
 class SystemInfo(Contract):
     name: Literal["Cinewright"] = "Cinewright"
     version: str

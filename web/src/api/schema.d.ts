@@ -554,6 +554,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/shutdown": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Shutdown System
+         * @description Quit Cinewright: grant no more leases, return running jobs to the queue, then stop the server.
+         *
+         *     Answers before the server stops. The worker stops and the database closes as the server ends; the launcher then
+         *     exits with code 0. The browser protection applies as everywhere: only the web UI's own origin or a local client
+         *     without browser headers can call it, and only with a JSON body. 409 when this core was not started by the launcher,
+         *     which is the only one that can end it.
+         */
+        post: operations["shutdownSystem"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/worker/heartbeat": {
         parameters: {
             query?: never;
@@ -1814,6 +1839,19 @@ export interface components {
              * @description Cause and consequence in one sentence
              */
             message: string;
+        };
+        /**
+         * ShutdownRequest
+         * @description Body of `POST /system/shutdown`. Empty, but required as JSON, so a browser cannot send it without a preflight.
+         */
+        ShutdownRequest: Record<string, never>;
+        /** ShutdownStarted */
+        ShutdownStarted: {
+            /**
+             * Requeued
+             * @description Running jobs returned to the queue; they run again after the next start
+             */
+            requeued: number;
         };
         /**
          * SystemEvent
@@ -3801,6 +3839,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SystemInfo"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    shutdownSystem: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ShutdownRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShutdownStarted"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
                 };
             };
             /** @description Unprocessable Entity */

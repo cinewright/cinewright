@@ -6,6 +6,9 @@ start and starts the local worker on it once it is ready. A second start of the 
 When a core of another version answers, for example one that kept running through an update, the launcher stops it
 if its process runs from this installation's folder, then starts as usual. A core from anywhere else, such as a
 development checkout, keeps running, and the launcher only opens the browser. `--version` exists for CI.
+
+`--quit` asks a running core to stop (`POST /api/v1/system/shutdown`) and waits until it no longer answers. It never
+starts a core. Setup and the uninstaller run it before they close what is left by force (installer/cinewright.nsi).
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import httpx
 import psutil
@@ -33,12 +36,16 @@ from cinewright import __version__
 from cinewright.api.schemas import API_PREFIX
 from cinewright.config import Config, load_config
 
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+
 log = logging.getLogger("cinewright.launcher")
 
 READY_TIMEOUT_S = 60.0
 LOG_MAX_BYTES = 5 * 1024 * 1024
 STOP_TIMEOUT_S = 5.0  # per step: terminate, then kill what is left
 PORT_FREE_TIMEOUT_S = 10.0
+QUIT_TIMEOUT_S = 30.0  # the core's graceful shutdown (5 s) plus stopping its worker (5 s grace, then kill), with room
 POLL_S = 0.25
 # Setup creates the core runtime as <folder>\runtime next to these files (installer/cinewright.nsi); uv keeps the
 # interpreter the runtime runs on in <folder>\python, so the core's process runs from there.
@@ -113,6 +120,10 @@ class Processes(Protocol):
         """Terminate the processes, kill those left after `timeout`; returns those still running after another `timeout`."""
         ...
 
+    def wait(self, processes: Sequence[ProcessInfo], timeout: float) -> list[ProcessInfo]:
+        """Wait up to `timeout` for the processes to end by themselves; returns those still running."""
+        ...
+
 
 class SystemProcesses:
     """`Processes` on this computer's process table, through psutil."""
@@ -167,6 +178,33 @@ class SystemProcesses:
                 process.kill()
         _, alive = psutil.wait_procs(alive, timeout=timeout)
         return left + [info for info, process in stopping if process in alive]
+
+    def wait(self, processes: Sequence[ProcessInfo], timeout: float) -> list[ProcessInfo]:
+        waiting: list[tuple[ProcessInfo, psutil.Process]] = []
+        for info in processes:
+            if info.pid is None:
+                continue
+            try:
+                process = psutil.Process(info.pid)
+                if process.exe() != info.exe:
+                    continue  # it ended, and another program got its id
+            except psutil.Error:
+                continue
+            waiting.append((info, process))
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            alive = [(info, process) for info, process in waiting if _running(process)]
+            if not alive or time.monotonic() >= deadline:
+                return [info for info, _ in alive]
+            time.sleep(POLL_S)
+
+
+def _running(process: psutil.Process) -> bool:
+    """Whether the process still runs; a zombie (ended, not yet reaped by its parent) does not."""
+    try:
+        return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
+    except psutil.Error:
+        return False
 
 
 def installation_dir(prefix: str | None = None) -> Path | None:
@@ -268,13 +306,75 @@ def stop_other_version(
     return Replacement.STOPPED
 
 
-def serve(config: Config) -> bool:
-    """Run the core until it stops; False when it never finished starting (e.g. an invalid registry)."""
-    from cinewright.app import create_app
+class QuitResult(enum.IntEnum):
+    """Exit codes of `--quit`."""
 
+    STOPPED = 0  # the core stopped, or none was running
+    FAILED = 1  # it refused, or still answers after the time limit
+    UNSUPPORTED = 3  # it answers but has no shutdown route (release 0.2.0 and older)
+    NOT_THIS_INSTALLATION = 4  # its process does not run from the installation this launcher belongs to
+
+
+QUIT_MESSAGES = {
+    QuitResult.STOPPED: "Cinewright is not running.",
+    QuitResult.FAILED: "Cinewright did not stop; the log in its data directory names the cause.",
+    QuitResult.UNSUPPORTED: "This Cinewright has no quit command; close it by other means.",
+    QuitResult.NOT_THIS_INSTALLATION: "The Cinewright that runs is not from this installation, so it keeps running.",
+}
+
+
+def quit_running(config: Config, processes: Processes, folder: Path | None, timeout: float = QUIT_TIMEOUT_S) -> QuitResult:
+    """Ask the core on the port to stop, then wait until it no longer answers and its process has ended. Starts nothing.
+
+    The process matters: the core stops its worker and closes its database after its server stopped answering, and
+    setup closes whatever is left by force right after this. Run from an installation (`folder`), it stops only a core
+    whose process runs from that folder, as `stop_other_version` does; from a development checkout, any core.
+    """
+    version = running_version(config)
+    if version is None:
+        log.info("No Cinewright answers on %s; nothing to stop.", config.bind)
+        return QuitResult.STOPPED
+    listeners = processes.listening(config.port)
+    if folder is not None and (not listeners or not all(lies_in(p.exe, folder) for p in listeners)):
+        log.warning(
+            "Cinewright %s on %s runs as %s, not from this installation in %s, so it keeps running.",
+            version or "(no version)",
+            config.bind,
+            _describe(listeners),
+            folder,
+        )
+        return QuitResult.NOT_THIS_INSTALLATION
+    try:
+        response = httpx.post(f"{config.base_url}{API_PREFIX}/system/shutdown", json={}, timeout=10.0)
+    except httpx.HTTPError as exc:
+        if running_version(config) is None:  # it stopped before it could answer
+            return QuitResult.STOPPED
+        log.error("Could not ask Cinewright %s to stop: %s", version or "(no version)", exc)
+        return QuitResult.FAILED
+    if response.status_code == 404:
+        log.warning("Cinewright %s on %s cannot be stopped this way; it has no shutdown route.", version or "(no version)", config.bind)
+        return QuitResult.UNSUPPORTED
+    if response.status_code != 202:
+        log.error("Cinewright %s refused to stop (HTTP %d): %s", version or "(no version)", response.status_code, response.text[:500])
+        return QuitResult.FAILED
+    deadline = time.monotonic() + timeout
+    while running_version(config) is not None:
+        if time.monotonic() >= deadline:
+            log.error("Cinewright %s still answers %.0f s after it was asked to stop.", version or "(no version)", timeout)
+            return QuitResult.FAILED
+        time.sleep(POLL_S)
+    if left := processes.wait(listeners, deadline - time.monotonic()):
+        log.error("Cinewright %s stopped answering, but %s still runs.", version or "(no version)", _describe(left))
+        return QuitResult.FAILED
+    log.info("Stopped Cinewright %s on %s.", version or "(no version)", config.bind)
+    return QuitResult.STOPPED
+
+
+def build_server(config: Config, app: FastAPI) -> uvicorn.Server:
+    """The uvicorn server for `app`, with `app.state.request_exit`, which `POST /system/shutdown` calls to end it."""
     server = uvicorn.Server(
         uvicorn.Config(
-            create_app(config=config, provision=True),
+            app,
             host=config.host,
             port=config.port,
             log_config=None,  # no console: our file handler on the root logger takes uvicorn's records
@@ -282,6 +382,19 @@ def serve(config: Config) -> bool:
             timeout_graceful_shutdown=5,  # open event streams must not block the exit
         )
     )
+
+    def request_exit() -> None:
+        server.should_exit = True  # uvicorn finishes the requests in flight, so the shutdown request gets its answer
+
+    app.state.request_exit = request_exit
+    return server
+
+
+def serve(config: Config) -> bool:
+    """Run the core until it stops; False when it never finished starting (e.g. an invalid registry)."""
+    from cinewright.app import create_app
+
+    server = build_server(config, create_app(config=config, provision=True))
     threading.Thread(target=open_when_ready, args=(config,), name="open-browser", daemon=True).start()
     server.run()
     return server.started
@@ -290,6 +403,7 @@ def serve(config: Config) -> bool:
 def main(argv: list[str] | None = None, processes: Processes | None = None) -> int:
     parser = argparse.ArgumentParser(prog="cinewright", description="Start Cinewright and open its web UI in the browser.")
     parser.add_argument("--version", action="store_true", help="print the version and exit")
+    parser.add_argument("--quit", action="store_true", help="stop a running Cinewright and exit; starts none")
     args = parser.parse_args(argv)
     if args.version:
         print(f"cinewright {__version__}")
@@ -297,6 +411,10 @@ def main(argv: list[str] | None = None, processes: Processes | None = None) -> i
 
     config = load_config()
     setup_logging(config.paths.logs_dir)
+    if args.quit:
+        result = quit_running(config, processes or SystemProcesses(), installation_dir())
+        print(QUIT_MESSAGES[result])
+        return int(result)
     if not config.loopback:
         log.error("CINEWRIGHT_HOST=%s is refused: binding beyond 127.0.0.1 needs an access token, which arrives in phase 1.", config.host)
         return 2

@@ -3092,6 +3092,29 @@
         "title": "SetupError",
         "type": "object"
       },
+      "ShutdownRequest": {
+        "additionalProperties": false,
+        "description": "Body of `POST /system/shutdown`. Empty, but required as JSON, so a browser cannot send it without a preflight.",
+        "properties": {},
+        "title": "ShutdownRequest",
+        "type": "object"
+      },
+      "ShutdownStarted": {
+        "additionalProperties": false,
+        "properties": {
+          "requeued": {
+            "description": "Running jobs returned to the queue; they run again after the next start",
+            "minimum": 0.0,
+            "title": "Requeued",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "requeued"
+        ],
+        "title": "ShutdownStarted",
+        "type": "object"
+      },
       "SystemEvent": {
         "additionalProperties": false,
         "description": "A non-job event of `GET /events`: the SSE event name is `kind`, the `data:` line is this object.\n\nOnly a stream without `job_id` carries them. They have no id, are not stored and never replayed, so a stream\ngets only those published while it is open; reload `GET /system` or `GET /models` whenever the stream opens.\n`engine`: progress or a state change of engine provisioning, with the engine as `GET /system` reports it.\n`model`: progress or a state change of a model install, also a removal or an eviction (`absent`).",
@@ -5809,6 +5832,60 @@
           }
         },
         "summary": "Get System",
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/api/v1/system/shutdown": {
+      "post": {
+        "description": "Quit Cinewright: grant no more leases, return running jobs to the queue, then stop the server.\n\nAnswers before the server stops. The worker stops and the database closes as the server ends; the launcher then\nexits with code 0. The browser protection applies as everywhere: only the web UI's own origin or a local client\nwithout browser headers can call it, and only with a JSON body. 409 when this core was not started by the launcher,\nwhich is the only one that can end it.",
+        "operationId": "shutdownSystem",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShutdownRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShutdownStarted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Shutdown System",
         "tags": [
           "system"
         ]

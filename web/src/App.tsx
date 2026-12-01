@@ -1,4 +1,4 @@
-// App shell: header with logo, theme and About; left navigation; hash routing (#/queue), so the
+// App shell: header with logo, theme, About and Quit; left navigation; hash routing (#/queue), so the
 // core needs no history fallback to serve the UI.
 
 import {
@@ -19,6 +19,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 
 import { EventsProvider } from './api/events';
 import { AboutDialog } from './components/AboutDialog';
+import { QuitControl, StoppedPage } from './components/QuitControl';
 import { hashSegments } from './lib/route';
 import { THEME_CHOICES, applyTheme, readTheme, storeTheme, type ThemeChoice } from './lib/theme';
 import { GenerateView } from './views/GenerateView';
@@ -94,7 +95,9 @@ export function ThemeSelect() {
 export function App() {
   const route = useRoute();
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [stopped, setStopped] = useState(false);
 
+  if (stopped) return <StoppedPage />;  // no EventsProvider: nothing reconnects to the stopped core
   return (
     <EventsProvider>
       <div className="shell">
@@ -109,6 +112,7 @@ export function App() {
               <Info strokeWidth={1.5} aria-hidden="true" />
               About
             </button>
+            <QuitControl onStopped={() => setStopped(true)} />
           </div>
         </header>
         <nav className="shell__nav" aria-label="Main">

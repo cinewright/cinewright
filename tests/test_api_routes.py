@@ -158,6 +158,12 @@ def test_every_route_returns_its_declared_model_or_a_problem(client):
         assert "event: state" in "".join(stream.iter_text())
     call.seen.add(("GET", f"{API}/events"))
 
+    call("POST", "/system/shutdown", 409, json={})  # not started by the launcher
+    exits: list[bool] = []
+    client.app.state.request_exit = lambda: exits.append(True)
+    call("POST", "/system/shutdown", 202, schemas.ShutdownStarted, json={})
+    assert exits == [True]
+
     routes = {(method, route.path) for route in client.app.routes if isinstance(route, APIRoute) for method in route.methods}
     assert routes - call.seen == set(), "routes without a check"
 

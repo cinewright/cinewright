@@ -186,6 +186,23 @@ class Scheduler:
             self.release(tx, row, "lease_abandoned", error)
         return len(rows)
 
+    def requeue_for_shutdown(self, tx: Tx) -> int:
+        """Return every leased or running job to the queue because the core stops; returns how many.
+
+        The attempt does not count, since the job did not fail: it runs again after the next start. A job whose
+        cancellation was requested is cancelled instead.
+        """
+        rows = tx.conn.execute("SELECT * FROM jobs WHERE state IN (?, ?)", ACTIVE_STATES).fetchall()
+        cleared = {"worker_id": None, "lease_id": None, "lease_expires_at": None}
+        for row in rows:
+            if row["cancel_requested"]:
+                transition(tx, row["id"], JobState.CANCELLED, {"reason": "shutdown"}, finished_at=to_iso(tx.now), **cleared)
+                continue
+            transition(
+                tx, row["id"], JobState.QUEUED, {"reason": "shutdown"}, progress=None, attempts=max(0, row["attempts"] - 1), **cleared
+            )
+        return len(rows)
+
     def expire(self, tx: Tx) -> int:
         rows = tx.conn.execute(
             "SELECT * FROM jobs WHERE state IN (?, ?) AND lease_expires_at < ?", (*ACTIVE_STATES, to_iso(tx.now))
