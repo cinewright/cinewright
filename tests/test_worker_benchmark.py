@@ -176,6 +176,23 @@ def test_steps_that_count_tiles_or_loading_blocks_are_not_timed():
     assert probe.seconds_per_step() == pytest.approx(1.0)
 
 
+def test_a_model_load_in_the_middle_of_a_pass_is_not_timed_as_a_step():
+    # A two-expert model loads its second expert mid-pass under the stale `inference` phase, counting blocks.
+    clock = Clock()
+    probe = BenchmarkProbe(clock=clock, resident=lambda: None)
+    timeline = [
+        (0.0, status("inference", 1, 4)),
+        (0.1, replace(status("inference", 1, 40), unit="blocks")),
+        (30.0, replace(status("inference", 40, 40), unit="blocks")),
+        (31.0, status("inference", 2, 4)),
+        (33.0, status("inference", 4, 4)),
+    ]
+    for at, observed in timeline:
+        clock.now = 100.0 + at
+        probe.observe(observed)
+    assert probe.seconds_per_step() == pytest.approx(1.0)  # only 2/4 -> 4/4; the 31 s around the load count for nothing
+
+
 def test_seconds_per_step_need_a_timed_span_of_several_poll_intervals():
     assert MIN_TIMED_SPAN_S == pytest.approx(5 * POLL_INTERVAL_S)  # the two are coupled: a step is seen at most a poll late
     clock = Clock()

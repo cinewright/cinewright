@@ -7,7 +7,8 @@ The worker loop feeds every engine status it polls into a `BenchmarkProbe`, whic
   (same phase and number of steps, step went up), the rule of the GPU smoke tool, so model loading (another phase),
   decoding, saving and the time between two passes are not part of it. A status whose step carries a `unit` (Wan2GP's
   loading blocks and the tiles of LTX-2's tiled second pass, the adapter's own denoising-step rule) is not a denoising
-  step and is skipped, even in an `inference` phase. The worker polls a benchmark every
+  step, even in an `inference` phase, and ends the timed stretch, so a model load in the middle of a pass is not
+  timed. The worker polls a benchmark every
   `POLL_INTERVAL_S` (a generation job twice a second), so each step is seen at most one poll late; spans shorter than
   `MIN_TIMED_SPAN_S`, five poll intervals, give no value. A fast model's 4 benchmark steps (Z-Image Turbo, about 0.3 s
   each on the reference PC) then still give seconds per step; only a pass of steps faster than about 0.1 s stays
@@ -64,9 +65,12 @@ class BenchmarkProbe:
         """Record a polled status: a memory sample, and the time a new step was first seen."""
         self.sample()
         step = status.step
-        if not isinstance(step, int) or isinstance(step, bool) or status.unit is not None:
-            return  # no step, or one that counts loading blocks or tiles, not denoising steps
-        point = (self._clock(), str(status.phase or ""), status.total_steps, step)
+        if not isinstance(step, int) or isinstance(step, bool):
+            return
+        # A step that counts loading blocks or tiles is no denoising step; it is kept under a phase of its own, so it
+        # ends the timed stretch and a model load in the middle of a pass is not timed as a step.
+        phase = f"unit:{status.unit}" if status.unit is not None else str(status.phase or "")
+        point = (self._clock(), phase, status.total_steps, step)
         if self._points and self._points[-1][1:] == point[1:]:
             return  # the same step as at the last poll: its first sighting is its time
         self._points.append(point)

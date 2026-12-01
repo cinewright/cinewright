@@ -151,18 +151,16 @@ def test_a_calibration_run_benchmarks_every_installed_quantization_with_the_mock
     # A benchmark cancelled while the worker runs it: the worker stops the engine and reports `cancelled`, and the core
     # keeps the earlier row of that quantization; the other benchmarks of the run replace theirs.
     cancelled_run = start(live_core)
+    # The LTX benchmark, whose 8 locked steps (about 2 s) leave the most time for the cancel to arrive.
+    [target_id] = [
+        job_id
+        for job_id in cancelled_run.jobs
+        if Job.model_validate(live_core.http.get(f"{API}/jobs/{job_id}").json()).route.model_id == "ltx-2.3-distilled-22b"
+    ]
     deadline = time.monotonic() + TIMEOUT_S
-    while True:
-        running = [
-            job
-            for job in (Job.model_validate(live_core.http.get(f"{API}/jobs/{i}").json()) for i in cancelled_run.jobs)
-            if job.state == JobState.RUNNING
-        ]
-        if running:
-            break
-        assert time.monotonic() < deadline, "no benchmark started running"
+    while (target := Job.model_validate(live_core.http.get(f"{API}/jobs/{target_id}").json())).state != JobState.RUNNING:
+        assert target.state in (JobState.QUEUED, JobState.LEASED) and time.monotonic() < deadline, target.state
         time.sleep(0.02)
-    target = running[0]
     assert live_core.http.post(f"{API}/jobs/{target.id}/cancel").status_code == 200
     ended = {job.id: job for job in wait_for_end(live_core, cancelled_run.jobs)}
     assert ended[target.id].state == JobState.CANCELLED
