@@ -8,7 +8,8 @@ failure with code `cancelled`; a job interrupted by the worker's own shutdown as
 (retryable). A benchmark job (calibration, `kind` `benchmark`) runs the same way, but uploads nothing: it
 completes with the measurements of `benchmark.BenchmarkProbe` and its peak VRAM, is polled at least every
 `benchmark.POLL_INTERVAL_S` so the probe times fast steps, and is stopped and failed with code
-`time_limit` once it ran longer than its `time_limit_s`. Completing or failing a job is retried with backoff
+`time_limit` once it ran longer than its `time_limit_s`, counted from `submit` (the blocking `prepare` and `submit`
+calls are not timed, as a deadline could not stop them). Completing or failing a job is retried with backoff
 on connection errors and 5xx answers until the core accepts it, answers 404/409 (it already closed the job), or `close_timeout` (about the
 lease time) has passed; only then does the worker ask for the next lease. Tokens never appear in log
 lines.

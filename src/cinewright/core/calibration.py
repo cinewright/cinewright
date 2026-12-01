@@ -3,8 +3,8 @@
 A calibration run queues one benchmark job per installed quantization (`installed_models.state = 'installed'`) of every
 registry model that a worker on the local host serves. Each benchmark has a fixed route (model, quantization, local
 host), so an earlier `wont_run` row does not keep the router from measuring it again, and runs at the model's registry
-default resolution (`defaults.resolution`), the resolution of a default job, which the router's calibration lookup
-matches exactly. It runs `BENCHMARK_STEPS` denoising steps, or the model's own count where its pipeline locks the schedule
+default resolution (`defaults.resolution`), the only resolution the router's calibration lookup matches for a default
+job. It runs `BENCHMARK_STEPS` denoising steps, or the model's own count where its pipeline locks the schedule
 (`locked_steps`, the distilled LTX-2.3: 8), and the worker stops it after `BENCHMARK_TIME_LIMIT_S`. A model that offers
 only image-to-video gets a fixed test image at the benchmark resolution (`start_image`).
 
@@ -15,12 +15,6 @@ Status, a function of the recorded measurements (`classify_completed`, `classify
   peak VRAM fits into the GPU's total VRAM (`vram_total_mb` of the hardware profile);
 - `slow`: it completed, but that sum is larger than the total VRAM, so the weights cannot stay in VRAM and Wan2GP
   streams them from RAM (offloading).
-
-A result records what was measured: the capability and, for a clip, the number of frames (the model's default clip
-length, as the benchmark request leaves frames open). The router and the capability list apply it only to jobs of that
-capability, resolution and clip length (`router.measurement_applies`): a 241-frame text-to-video run of LTX-2.3 decides
-neither its text-to-image jobs nor its shorter clips, which stay uncalibrated (unknown status, no ETA) like other
-resolutions. Benchmarking further capabilities and clip lengths is a later change.
 
 Cinewright sets neither Wan2GP's memory profile nor its VRAM preload, so Wan2GP runs with profile 4 (`LowRAM_LowVRAM`)
 and no preload: it moves the weights to the GPU part by part, and the measured peak is mostly working memory. A result
@@ -51,7 +45,10 @@ from cinewright_worker.benchmark import TIME_LIMIT_CODE
 from cinewright_worker.engines.mock import render_png
 
 BENCHMARK_STEPS = 4  # denoising steps of a benchmark, unless the model locks its own count (`locked_steps`)
-BENCHMARK_TIME_LIMIT_S = 1200.0  # wall-clock limit of one benchmark in the worker, model loading included (20 min)
+# Wall-clock limit of one benchmark in the worker (20 min), counted from the engine's acceptance of the job (`submit`), so
+# the model loading inside the job counts; downloading inputs, waiting for a model download in `prepare` and starting
+# Wan2GP's session do not, as those calls block and a deadline could not stop them.
+BENCHMARK_TIME_LIMIT_S = 1200.0
 BENCHMARK_SEED = 4040
 BENCHMARK_PROMPT = "A sailing boat crosses a calm bay at sunset, the camera slowly pans along the shore."
 # The capability a model is benchmarked with: the first of these it offers. Image-to-video needs the start image.
@@ -199,11 +196,9 @@ def classify_failure(code: str, *, resolution: str, vram_total_mb: int | None, t
 def store_result(conn: sqlite3.Connection, result: CalibrationResult) -> None:
     """Insert the result, replacing the row of the same host, model, quantization and resolution."""
     conn.execute(
-        "INSERT INTO calibration_results (host_id, model_id, quant, resolution, capability, frames, status, peak_vram_mb, "
-        "seconds_per_step, ram_offload_mb, detail, engine, engine_version, measured_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-        "ON CONFLICT (host_id, model_id, quant, resolution) DO UPDATE SET capability = excluded.capability, "
-        "frames = excluded.frames, status = excluded.status, "
+        "INSERT INTO calibration_results (host_id, model_id, quant, resolution, status, peak_vram_mb, seconds_per_step, "
+        "ram_offload_mb, detail, engine, engine_version, measured_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT (host_id, model_id, quant, resolution) DO UPDATE SET status = excluded.status, "
         "peak_vram_mb = excluded.peak_vram_mb, seconds_per_step = excluded.seconds_per_step, "
         "ram_offload_mb = excluded.ram_offload_mb, detail = excluded.detail, engine = excluded.engine, "
         "engine_version = excluded.engine_version, measured_at = excluded.measured_at",
@@ -212,8 +207,6 @@ def store_result(conn: sqlite3.Connection, result: CalibrationResult) -> None:
             result.model_id,
             result.quant,
             result.resolution,
-            result.capability.value if result.capability is not None else None,
-            result.frames,
             result.status.value,
             result.peak_vram_mb,
             result.seconds_per_step,

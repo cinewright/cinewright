@@ -231,14 +231,12 @@ def test_calibration_wont_run_is_infeasible_and_runtime_comes_from_calibration()
 
 
 def ltx_benchmark_row(status: CalibrationStatus, seconds_per_step: float | None = None, detail: str | None = None) -> CalibrationResult:
-    """The row a calibration run stores for LTX-2.3 int8: text-to-video, the default 241 frames at 1280x704."""
+    """The row a calibration run stores for LTX-2.3 int8 at its default resolution 1280x704."""
     return CalibrationResult(
         host_id="local",
         model_id="ltx-2.3-distilled-22b",
         quant="int8",
         resolution="1280x704",
-        capability="t2v",
-        frames=241,
         status=status,
         seconds_per_step=seconds_per_step,
         detail=detail,
@@ -255,30 +253,19 @@ def ltx_plan(row: CalibrationResult, capability: str, **params):
     return run(req, workers=[worker(models=served)], calib=[row], installed=frozenset({(ltx.id, "int8")}), models=models)
 
 
-def test_a_benchmark_row_applies_only_to_jobs_of_its_capability_and_clip_length():
-    # A 241-frame t2v benchmark that ran out of memory decides the 241-frame t2v clip only.
-    oom = ltx_benchmark_row(CalibrationStatus.WONT_RUN, detail="ran out of the GPU's memory of 15.9 GB at 1280x704")
-    assert ltx_plan(oom, "t2v").reasons == [
-        "feasibility: ltx-2.3-distilled-22b int8 does not run on local (ran out of the GPU's memory of 15.9 GB at 1280x704)"
-    ]
-    for capability, params in (("t2i", {}), ("t2v", {"frames": 121}), ("i2v", {})):
-        other = ltx_plan(oom, capability, **params)
-        assert other.feasible, (capability, params)
-        assert other.eta_seconds is None
-        assert "feasibility: calibration on local: not measured" in other.reasons
-
-    # A measured 241-frame t2v clip gives that clip an ETA, not a still image or a shorter clip.
+def test_a_benchmark_row_applies_to_every_job_of_its_quantization_at_its_resolution():
+    # One row per host, model, quantization and resolution (#4): a measured LTX row gives every capability and clip
+    # length at 1280x704 an ETA (the locked 8 steps), and other resolutions stay uncalibrated.
     runs = ltx_benchmark_row(CalibrationStatus.RUNS, seconds_per_step=12.5)
-    assert ltx_plan(runs, "t2v").eta_seconds == 12.5 * 8  # the locked 8 steps
-    assert ltx_plan(runs, "t2v", frames=241).eta_seconds == 100.0
-    assert ltx_plan(runs, "t2i").eta_seconds is None
-    assert ltx_plan(runs, "t2v", frames=121).eta_seconds is None
+    for capability, params in (("t2v", {}), ("t2v", {"frames": 241}), ("t2v", {"frames": 121}), ("t2i", {}), ("i2v", {})):
+        assert ltx_plan(runs, capability, **params).eta_seconds == 12.5 * 8, (capability, params)
 
-
-def test_a_row_that_names_no_capability_or_clip_length_applies_to_every_job():
-    legacy = ltx_benchmark_row(CalibrationStatus.RUNS, seconds_per_step=2.0).model_copy(update={"capability": None, "frames": None})
-    assert ltx_plan(legacy, "t2i").eta_seconds == 16.0
-    assert ltx_plan(legacy, "t2v", frames=121).eta_seconds == 16.0
+    # The known limit of one benchmark per quantization: a `wont_run` row blocks every job at that resolution.
+    oom = ltx_benchmark_row(CalibrationStatus.WONT_RUN, detail="ran out of the GPU's memory of 15.9 GB at 1280x704")
+    for capability, params in (("t2v", {}), ("t2v", {"frames": 121}), ("t2i", {})):
+        assert ltx_plan(oom, capability, **params).reasons == [
+            "feasibility: ltx-2.3-distilled-22b int8 does not run on local (ran out of the GPU's memory of 15.9 GB at 1280x704)"
+        ], (capability, params)
 
 
 def test_ranking_prefers_measured_runs_over_uncalibrated():

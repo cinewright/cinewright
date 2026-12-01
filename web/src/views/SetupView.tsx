@@ -212,7 +212,12 @@ function useCalibrationRun(running: string[] | undefined, reloadReport: () => vo
   useEffect(() => {
     if (running === undefined) return;
     if (jobs.length === 0) {
-      if (running.length > 0) setJobs(running);
+      if (running.length > 0) {
+        setJobs(running);
+        // A benchmark that ended between this report and following its jobs sent an event the view dropped; the next
+        // report no longer lists it, so this effect ends it then, as after the calibrate button.
+        reloadReport();
+      }
       return;
     }
     endJobs(jobs.filter((id) => !running.includes(id)));

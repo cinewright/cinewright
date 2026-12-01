@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import types
+from dataclasses import replace
 
 import pytest
 from test_worker_loop import ENROLLMENT_TOKEN, FakeCore, make_job, start_loop, wait_closed
@@ -154,6 +155,25 @@ def test_seconds_per_step_count_only_denoising_steps_of_one_pass():
         probe.observe(observed)
     # Pass 1: 5 s for 4 steps, pass 2: 1 s for 2 steps.
     assert probe.seconds_per_step() == pytest.approx(6.0 / 6)
+
+
+def test_steps_that_count_tiles_or_loading_blocks_are_not_timed():
+    # LTX-2's tiled second pass and a model reload report an `inference` phase with a unit; the adapter's denoising-step
+    # rule skips them, and so does the probe, or 9 tiles in 1 s would count as nine fast steps.
+    clock = Clock()
+    probe = BenchmarkProbe(clock=clock, resident=lambda: None)
+    timeline = [
+        (0.0, status("inference", 0, 3)),
+        (3.0, status("inference", 3, 3)),  # 3 s for 3 denoising steps
+        (3.1, replace(status("inference", 0, 9), unit="tiles")),
+        (4.1, replace(status("inference", 9, 9), unit="tiles")),
+        (4.2, replace(status("inference", 1, 40), unit="blocks")),
+        (4.3, replace(status("inference", 40, 40), unit="blocks")),
+    ]
+    for at, observed in timeline:
+        clock.now = 100.0 + at
+        probe.observe(observed)
+    assert probe.seconds_per_step() == pytest.approx(1.0)
 
 
 def test_seconds_per_step_need_a_timed_span_of_several_poll_intervals():

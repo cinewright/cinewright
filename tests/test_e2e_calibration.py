@@ -4,7 +4,8 @@ The real app runs on uvicorn with the real registry (`live_core` of `test_e2e_mo
 drives the mock adapter as a stand-in for Wan2GP, with steps slow enough to time and a fake `torch` for the peak VRAM
 (as in `test_worker_peak_vram`). The hardware profile is the conftest's fake RTX 5080 with 16 GB. Three quantizations
 are installed; a run benchmarks each through the scheduler and worker protocol and writes their `calibration_results`
-rows with the worker's measurements, a second run replaces them, and benchmark jobs cancelled before they ran write none.
+rows with the worker's measurements, a second run replaces them, a benchmark cancelled while it runs keeps the earlier
+row, and benchmark jobs cancelled before they ran write none.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from test_e2e_mock import LiveCore
 from test_e2e_mock import live_core as live_core  # noqa: PLC0414 - the fixture, used by name
 from test_worker_peak_vram import MIB, FakeCuda
 
-from cinewright.api.schemas import CalibrationReport, CalibrationRun, CalibrationStatus, Capability, Job, JobKind, JobState
+from cinewright.api.schemas import CalibrationReport, CalibrationRun, CalibrationStatus, Job, JobKind, JobState
 from cinewright_worker.__main__ import MOCK_STAND_IN_MODELS
 from cinewright_worker.client import WorkerClient
 from cinewright_worker.engines.mock import MockAdapter
@@ -115,12 +116,7 @@ def test_a_calibration_run_benchmarks_every_installed_quantization_with_the_mock
         ("z-image-turbo", "int8"): "1024x1024",
     }
     assert all(row.host_id == "local" and row.engine == "wan2gp" and row.engine_version == "mock-1" for row in first.items)
-    # The worker's measurements reached the rows: what was measured, seconds per step, peak VRAM and resident memory.
-    assert {key: (row.capability, row.frames) for key, row in by_quant.items()} == {
-        ("ltx-2.3-distilled-22b", "int8"): (Capability.T2V, 241),
-        ("wan-2.2-i2v-14b", "int8"): (Capability.I2V, 81),
-        ("z-image-turbo", "int8"): (Capability.T2I, None),
-    }
+    # The worker's measurements reached the rows: seconds per step, peak VRAM and resident memory.
     for row in first.items:
         assert row.seconds_per_step is not None and 0.2 <= row.seconds_per_step < 0.6, row  # a slow machine only adds time
         assert row.peak_vram_mb == PEAK_VRAM_MB
@@ -132,12 +128,16 @@ def test_a_calibration_run_benchmarks_every_installed_quantization_with_the_mock
         ("wan-2.2-i2v-14b", "int8"): CalibrationStatus.RUNS,
         ("z-image-turbo", "int8"): CalibrationStatus.RUNS,
     }
-    # A t2v estimate on LTX gets an ETA from the measurement (the locked 8 steps); a t2i one, not measured, gets none.
+    # Every capability light of an installed quantization shows the measurement (one row per quantization and resolution).
+    lights = live_core.http.get(f"{API}/capabilities").json()["items"]
+    for entry in (e for e in lights if (e["model_id"], e["quant"]) in by_quant):
+        assert entry["status"] == by_quant[(entry["model_id"], entry["quant"])].status, entry
+    # Estimates on LTX at its default resolution get an ETA from the measurement (the locked 8 steps), whatever the
+    # capability or clip length.
     ltx = by_quant[("ltx-2.3-distilled-22b", "int8")]
-    t2v = live_core.http.post(f"{API}/estimate", json={"capability": "t2v", "prompt": "a bay", "model": ltx.model_id}).json()
-    assert t2v["feasible"] and t2v["eta_seconds"] == pytest.approx(ltx.seconds_per_step * 8)
-    t2i = live_core.http.post(f"{API}/estimate", json={"capability": "t2i", "prompt": "a bay", "model": ltx.model_id}).json()
-    assert t2i["feasible"] and t2i["eta_seconds"] is None
+    for body in ({"capability": "t2v"}, {"capability": "t2v", "params": {"frames": 121}}, {"capability": "t2i"}):
+        estimate = live_core.http.post(f"{API}/estimate", json={**body, "prompt": "a bay", "model": ltx.model_id}).json()
+        assert estimate["feasible"] and estimate["eta_seconds"] == pytest.approx(ltx.seconds_per_step * 8), (body, estimate)
     assets = live_core.http.get(f"{API}/assets").json()["items"]
     assert [asset["sha256"] for asset in assets] == i2v.request.inputs  # benchmarks create no assets
 
@@ -147,6 +147,35 @@ def test_a_calibration_run_benchmarks_every_installed_quantization_with_the_mock
     assert len(replaced.items) == 3
     before = {(row.model_id, row.quant): row.measured_at for row in first.items}
     assert all(row.measured_at > before[(row.model_id, row.quant)] for row in replaced.items)
+
+    # A benchmark cancelled while the worker runs it: the worker stops the engine and reports `cancelled`, and the core
+    # keeps the earlier row of that quantization; the other benchmarks of the run replace theirs.
+    cancelled_run = start(live_core)
+    deadline = time.monotonic() + TIMEOUT_S
+    while True:
+        running = [
+            job
+            for job in (Job.model_validate(live_core.http.get(f"{API}/jobs/{i}").json()) for i in cancelled_run.jobs)
+            if job.state == JobState.RUNNING
+        ]
+        if running:
+            break
+        assert time.monotonic() < deadline, "no benchmark started running"
+        time.sleep(0.02)
+    target = running[0]
+    assert live_core.http.post(f"{API}/jobs/{target.id}/cancel").status_code == 200
+    ended = {job.id: job for job in wait_for_end(live_core, cancelled_run.jobs)}
+    assert ended[target.id].state == JobState.CANCELLED
+    assert all(job.state == JobState.SUCCEEDED for job_id, job in ended.items() if job_id != target.id)
+    latest = report(live_core)
+    replaced_by_quant = {(row.model_id, row.quant): row for row in replaced.items}
+    kept = (target.route.model_id, target.route.quant)
+    for row in latest.items:
+        if (row.model_id, row.quant) == kept:
+            assert row == replaced_by_quant[kept]  # unchanged, measured_at included
+        else:
+            assert row.measured_at > replaced_by_quant[(row.model_id, row.quant)].measured_at
+    replaced = latest
 
     # Without a worker taking jobs, a third run waits in the queue; its cancelled jobs write nothing.
     stop, thread = worker

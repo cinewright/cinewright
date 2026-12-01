@@ -260,6 +260,31 @@ describe('SetupView calibration', () => {
     expect(count('GET', '/api/v1/capabilities')).toBe(2);
   });
 
+  it('ends a benchmark of an adopted run that finished before the view followed it', async () => {
+    // The first report names both benchmarks, but bench-1 ends right after the core built it: its end event arrives
+    // before the view follows the run's jobs, and the next report no longer lists it.
+    let first = true;
+    let later = ['bench-2'];
+    const state = {
+      calibrated: false,
+      get running() {
+        if (!first) return later;
+        first = false;
+        return ['bench-1', 'bench-2'];
+      },
+    };
+    const { source } = renderSetup(state, () => new ProblemAnswer(409, 'Conflict', 'A calibration run is still going.'));
+    act(() => source.emit('state', jobEvent('bench-1', 5, 'state', { state: 'succeeded' })));
+    await screen.findByRole('progressbar', { name: 'Calibrating: benchmark 2 of 2' });
+
+    later = [];
+    state.calibrated = true;
+    act(() => source.emit('state', jobEvent('bench-2', 5, 'state', { state: 'succeeded' })));
+    await screen.findByText('Runs');
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect((screen.getByRole('button', { name: 'Calibrate' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it('shows why a run did not start', async () => {
     const detail = 'No model is installed, so there is nothing to calibrate; install one in the Models view first.';
     renderSetup({ running: [], calibrated: false }, () => new ProblemAnswer(409, 'Conflict', detail, { code: 'nothing_installed' }));

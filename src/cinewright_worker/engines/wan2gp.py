@@ -284,6 +284,12 @@ class DenoisingStep(NamedTuple):
     completed: bool = False
 
 
+def _unit(update: Any) -> str | None:
+    """What a progress update's step counts when it is not a denoising step (loading blocks, tiles); None otherwise."""
+    unit = getattr(update, "unit", None)
+    return None if unit is None else str(unit)
+
+
 def _denoising_step(update: Any, previous: DenoisingStep | None) -> DenoisingStep | None:
     """The denoising step reached once a progress update arrived; `previous` if the update reports none.
 
@@ -294,7 +300,7 @@ def _denoising_step(update: Any, previous: DenoisingStep | None) -> DenoisingSte
     """
     step, total = getattr(update, "current_step", None), getattr(update, "total_steps", None)
     phase = str(getattr(update, "phase", "") or "")
-    if step is None or getattr(update, "unit", None) is not None:
+    if step is None or _unit(update) is not None:
         return previous
     if phase == "decoding":
         if not total or step != total:
@@ -617,6 +623,7 @@ class Wan2GPAdapter:
                     step=data.current_step,
                     total_steps=data.total_steps,
                     percent=float(data.progress or 0),
+                    unit=_unit(data),  # set on every update, so a loading or tile unit does not stick to later steps
                 )
                 record.step = _denoising_step(data, record.step)
             elif kind == "preview" and getattr(data, "image", None) is not None:

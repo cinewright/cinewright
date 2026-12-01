@@ -268,32 +268,20 @@ def test_a_calibrated_model_gets_an_eta_and_an_uncalibrated_one_none(calibrating
     assert client.post(f"{API}/estimate", json={**body, "quant": "Q8_0"}).json()["eta_seconds"] is None  # still running
 
 
-def test_a_result_records_what_was_measured_and_counts_only_for_that_capability(calibrating, client):
+def test_a_result_counts_for_every_capability_of_its_quantization_at_that_resolution(calibrating, client):
+    # One benchmark per quantization, one row per host, model, quantization and resolution (the issue's table): the row
+    # lights every capability of that quantization, so after a run no installed model is left without a light.
     core, worker_id = calibrating
     core.start_calibration()
-    job = lease(core, worker_id)  # test-image bf16, benchmarked as text-to-image (it also offers i2i)
+    job = lease(core, worker_id)  # test-image bf16, which offers t2i and i2i
     core.complete_job(worker_id, job.job_id, measured(job.lease_id, seconds_per_step=2.5))
-    (row,) = core.calibration().items
-    assert (row.quant, row.capability, row.frames) == ("bf16", Capability.T2I, None)  # a still image has no clip length
 
     lights = {(e.capability, e.quant): e.status for e in core.capabilities().items if e.model_id == "test-image"}
     assert lights[(Capability.T2I, "bf16")] == CalibrationStatus.RUNS
-    assert lights[(Capability.I2I, "bf16")] is None  # not measured: the t2i benchmark says nothing about editing
+    assert lights[(Capability.I2I, "bf16")] == CalibrationStatus.RUNS
     assert client.post(f"{API}/estimate", json={"capability": "t2i", "prompt": "x", "quant": "bf16"}).json()["eta_seconds"] == 10.0
     edit = client.post(f"{API}/estimate", json={"capability": "i2i", "prompt": "x", "quant": "bf16", "inputs": []}).json()
-    assert edit["feasible"] and edit["eta_seconds"] is None
-
-
-def test_a_clip_benchmark_records_the_default_clip_length(core, clock):
-    core.ensure_hardware()
-    mark_installed(core, ("test-video", "bf16"))
-    worker_id = register(core, models=["test_video"])
-    (job_id,) = core.start_calibration().jobs
-    job = lease(core, worker_id)
-    assert job.job_id == job_id
-    core.complete_job(worker_id, job.job_id, measured(job.lease_id))
-    (row,) = core.calibration().items
-    assert (row.model_id, row.capability, row.frames, row.resolution) == ("test-video", Capability.T2V, 81, "832x480")
+    assert edit["feasible"] and edit["eta_seconds"] == 10.0
 
 
 def test_a_cancelled_benchmark_stores_nothing_and_finished_results_stay(calibrating):
