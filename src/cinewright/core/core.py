@@ -536,8 +536,8 @@ class Core:
     def start_provisioning(self) -> None:
         """Provision the engine in the background unless it is ready; the app's lifespan calls this at start.
 
-        A ready engine whose optional wheels could not be downloaded earlier tries them again first, unless a
-        local worker already runs on its environment.
+        A ready engine whose optional wheels could not be downloaded earlier tries them again first, or probes
+        SageAttention again when it failed on another driver, unless a local worker already runs on its environment.
         """
         if not self.provisioner.start() and self.supervisor is None:
             self.provisioner.retry_optional()
