@@ -1,10 +1,13 @@
 # Input for the Wan2GP engine lock (pylock.win_amd64.toml next to this file). Not a Cinewright package.
 #
-# `dependencies` is upstream requirements.txt at the commit pinned in ../engines.yaml, line by line, with two changes:
+# `dependencies` is upstream requirements.txt at the commit pinned in ../engines.yaml, line by line, with three changes:
 # - upstream's global `--extra-index-url` (the onnxruntime CUDA 13 nightly feed) is dropped; onnxruntime-gpu alone
 #   comes from that feed, through the explicit index and the source below;
 # - torch, torchvision and torchaudio are added at the versions of `torch` in engines.yaml, from `torch_index` only.
-#   Upstream installs them in a separate step; requirements.txt only pulls torch in transitively.
+#   Upstream installs them in a separate step; requirements.txt only pulls torch in transitively;
+# - security floors: a pin upstream names is raised where a patched release is a drop-in for the pinned commit
+#   (gitpython 3.1.45 -> 3.2.1, Dependabot alerts on GitPython). README, "Engine pins", lists them; keep them when
+#   the pin changes, unless upstream already requires as much.
 # An explicit index serves only the packages that name it in [tool.uv.sources]; everything else comes from PyPI.
 # [tool.uv] holds the 7-day quarantine. uv reads it only when it runs in this directory without --no-config.
 # How to regenerate the lock: src/cinewright/registry/README.md, section "Engine pins".
@@ -128,7 +131,7 @@ dependencies = [
     'nvidia-ml-py',
     'misaki',
     'gitdb==4.0.12',
-    'gitpython==3.1.45',
+    'gitpython==3.2.1',
     'stringzilla==4.0.14',
     'xxhash',
     'munch',

@@ -154,6 +154,8 @@ GLOBAL_INDEX_OPTIONS = ("--index-url", "--extra-index-url", "--find-links")
 # The lock follows the same supply-chain quarantine as the engine commit (ARCHITECTURE.md, "Wan2GP pin").
 QUARANTINE = dt.timedelta(days=7)
 FIXED_UTC_TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+# Minimum versions the lock input keeps above upstream's pins (registry README, "Security floors").
+SECURITY_FLOORS = {"gitpython": (3, 2, 1)}
 
 
 def wan2gp_pin():
@@ -285,6 +287,14 @@ def test_engine_lock_respects_the_quarantine():
             uploaded = file.get("upload-time")
             assert isinstance(uploaded, dt.datetime), (package["name"], file["url"])
             assert uploaded < cutoff, (package["name"], file["url"], uploaded.isoformat())
+
+
+def test_engine_lock_keeps_the_security_floors():
+    """A regeneration from upstream's requirements must not bring back a version below a security floor."""
+    versions = {package["name"]: package["version"] for package in engine_lock()["packages"]}
+    for name, floor in SECURITY_FLOORS.items():
+        version = tuple(int(part) for part in versions[name].split("+", 1)[0].split(".")[:3])
+        assert version >= floor, (name, versions[name])
 
 
 def test_optional_wheels_are_pinned_with_hashes():
