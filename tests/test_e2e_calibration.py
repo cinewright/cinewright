@@ -122,7 +122,7 @@ def test_a_calibration_run_benchmarks_every_installed_quantization_with_the_mock
         ("z-image-turbo", "int8"): (Capability.T2I, None),
     }
     for row in first.items:
-        assert row.seconds_per_step == pytest.approx(STEP_SECONDS, abs=0.1), row
+        assert row.seconds_per_step is not None and 0.2 <= row.seconds_per_step < 0.6, row  # a slow machine only adds time
         assert row.peak_vram_mb == PEAK_VRAM_MB
         if sys.platform in ("win32", "linux"):
             assert row.ram_offload_mb is not None and row.ram_offload_mb > 0

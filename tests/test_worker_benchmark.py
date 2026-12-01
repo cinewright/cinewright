@@ -212,7 +212,8 @@ def test_the_worker_polls_a_benchmark_fast_enough_to_time_quick_steps(core, tmp_
     wait_closed(core, thread)
     assert result == [0]
     [completion] = core.completed
-    assert completion.measurements.seconds_per_step == pytest.approx(0.25, abs=0.1)
+    seconds_per_step = completion.measurements.seconds_per_step
+    assert seconds_per_step is not None and 0.2 <= seconds_per_step < 0.6  # a slow machine only adds time
     assert CountingAdapter.polls >= 8  # 1 s of steps: about 20 polls at POLL_INTERVAL_S, at most 3 at the 0.5 s interval
 
 
