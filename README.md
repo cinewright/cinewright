@@ -24,11 +24,10 @@ Cinewright is a platform for generating images, video and audio on your own comp
 
 ## What does not work yet
 
-- **Real generation.** Models can be installed, and each job runs the installed quantization it is routed to. On the reference PC (RTX 5080), image-to-video, text-to-video and text-to-image on LTX-2 2.3 Distilled int8 and text-to-image on Z-Image Turbo bf16 were checked with the GPU smoke tool and in the Generate view; an image-to-image test on LTX-2 led to its removal (see [Images from video models](#images-from-video-models)). Wan 2.2 has not been run on real hardware yet. Calibration arrives with phase 1. Until a model is installed, the worker on WanGP has no model files to serve, so the Generate view reports that no model can run the request.
+- **Real generation.** Models can be installed, and each job runs the installed quantization it is routed to. On the reference PC (RTX 5080), image-to-video, text-to-video and text-to-image on LTX-2 2.3 Distilled int8 and text-to-image on Z-Image Turbo bf16 were checked with the GPU smoke tool and in the Generate view; an image-to-image test on LTX-2 led to its removal (see [Images from video models](#images-from-video-models)). Wan 2.2 has not been run on real hardware yet. Calibration is not implemented yet (issue #4). Until a model is installed, the worker on WanGP has no model files to serve, so the Generate view reports that no model can run the request.
 - **Image-to-image.** No model in the registry offers it for now, so the Generate view does not list `i2i` (see [Images from video models](#images-from-video-models)). A model made for editing images will add it.
 - **Later phases.** Recipes, cast and presets arrive in phase 2, remote hosts and approvals in phase 3. Their API routes return empty lists or `501 Not Implemented`.
 - **Stopping Cinewright.** There is no quit command yet. The core runs until you sign out, or until you end the `pythonw.exe` process in Task Manager. A worker the core started ends with it.
-- **Releases.** There is no release yet, so no installer can be downloaded.
 - **Code signing.** The installer is not code-signed yet, so Windows SmartScreen warns before it runs.
 
 ## Tutorial: run the walking skeleton
@@ -71,7 +70,8 @@ This tutorial takes about ten minutes. You run a job through Cinewright on the m
 
 ### Install Cinewright on Windows
 
-1. Download `CinewrightSetup-<version>.exe` from the [GitHub releases](https://github.com/cinewright/cinewright/releases). No release exists yet.
+1. Download `CinewrightSetup-<version>.exe` from the [GitHub releases](https://github.com/cinewright/cinewright/releases).
+   Optionally, check its build provenance attestation with the GitHub CLI: `gh attestation verify CinewrightSetup-<version>.exe --repo cinewright/cinewright`. It reports that the installer was built by this repository's release workflow.
 2. Run it. Setup installs Cinewright for your user account, into `%LOCALAPPDATA%\Programs\Cinewright`, and needs no administrator rights. It downloads Python 3.12 and Cinewright's Python packages during installation, so it needs an internet connection.
 3. Start Cinewright from the Start menu. The web UI opens in your browser. If Cinewright already runs, starting it again only opens the browser. If another version from the same installation folder still runs, starting this one closes it first.
 4. On the first start, Cinewright sets up its engine WanGP in the background. It downloads several gigabytes, so this takes a while; open **Setup** to watch the progress. Once the Engine panel shows **Ready**, Cinewright starts its worker on WanGP, and the **Hosts** view shows the local worker as ready. Later starts skip the setup.
@@ -221,7 +221,7 @@ While Cinewright runs, with at least one model installed:
 
 If a change makes the router pick another model, for example a different data class, the fields switch to that model's choices. A resolution or frame rate it does not offer goes back to the model default, and the frame count moves to its grid. Any link of the form `http://127.0.0.1:8737/#/library/<sha256>` opens the Library with that asset selected. Selecting another asset changes the address to that asset's link, so you can copy it.
 
-Hashes and ids are shown shortened, with the full value in the tooltip. The copy icon next to each one copies the full value: in the Library and its provenance (asset, model files, parents, job), in the Job panel, and the engine version in Setup and About. Where the model hash row shows `+2`, its icon copies all the model's file hashes, one per line.
+Hashes and ids are shown shortened, with the full value in the tooltip. The copy icon next to each one copies the full value, a hash as the bare 64 hex characters the API and the MCP tools take, without the `sha256:` prefix: in the Library and its provenance (asset, model files, parents, job), in the Job panel, and the engine version in Setup and About. Where the model hash row shows `+2`, its icon copies all the model's file hashes, one per line.
 
 ### Delete an image or clip from the Library
 
@@ -339,7 +339,7 @@ All routes live under `/api/v1`. [`openapi.json`](openapi.json) is the contract,
 | `list_recipes` | Lists recipes (phase 2) |
 | `list_cast` | Lists cast entries (phase 2) |
 
-The core records jobs submitted over MCP as `ui` jobs until issue #7 adds MCP client attribution.
+Jobs submitted over MCP carry the client `mcp` and an agent name: the `clientInfo.name` the MCP client sends, reduced to `[A-Za-z0-9 ._-]` and 64 characters, or `mcp` if nothing is left. The MCP server sends both as the headers `X-Cinewright-Client` and `X-Cinewright-Agent` on `POST /api/v1/jobs`. The agent name is self-declared until per-agent tokens arrive (issue #7).
 
 ### Models in the registry
 

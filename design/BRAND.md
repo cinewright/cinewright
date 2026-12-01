@@ -33,7 +33,7 @@ At most one primary button per view. Never use violet or amber as fill for large
 
 ## Typography
 
-Two families, both openly licensed (SIL OFL) and loaded from Google Fonts: Geist for the interface, Geist Mono for anything that is a value. On Windows they fall back to Segoe UI and Cascadia Mono.
+Two families, both openly licensed (SIL OFL): Geist for the interface, Geist Mono for anything that is a value. The app ships both with the UI (`@fontsource-variable` packages, `web/src/styles/fonts.css`) and requests no fonts from Google. On Windows they fall back to Segoe UI and Cascadia Mono.
 
 - `display` once per view, only in setup steps and empty states.
 - `title` for the view title, `heading` for card titles and model names.
@@ -50,7 +50,7 @@ Two families, both openly licensed (SIL OFL) and loaded from Google Fonts: Geist
 
 ## Components
 
-Components are CSS classes prefixed `cw-` in `components/bundle.css`, independent of the UI framework. Each component's README describes the markup the consumer provides.
+Components are CSS classes prefixed `cw-` in `components.css`, independent of the UI framework. Each component's README describes the markup the consumer provides.
 
 - **Button** for actions, **Field** for inputs.
 - **StatusLight** for the calibration status, **DataClassTag** for data classes and capabilities.
