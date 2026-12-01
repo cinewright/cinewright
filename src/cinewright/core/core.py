@@ -69,6 +69,7 @@ from cinewright.api.schemas import (
     JobEvent,
     JobFailure,
     JobList,
+    JobPreview,
     JobRequest,
     JobState,
     Lease,
@@ -1091,6 +1092,15 @@ class Core:
                 raise Conflict(f"Job {job_id} already {state.value}, so it cannot be cancelled.")
         return self.get_job(job_id)
 
+    def job_preview(self, job_id: str) -> JobPreview:
+        kept = self.event_log.kept_previews(job_id)
+        data = kept[-1].data if kept else {}
+        if not isinstance(data.get("media_type"), str) or not isinstance(data.get("data_base64"), str):
+            if self.db.query_one("SELECT 1 FROM jobs WHERE id = ?", (job_id,)) is None:
+                raise NotFound(f"Job {job_id} does not exist.")
+            raise NotFound(f"Job {job_id} has no preview: it is not running or has not sent one yet.")
+        return JobPreview(media_type=data["media_type"], data_base64=data["data_base64"])
+
     def events(self, job_id: str | None, after: str | None) -> AsyncGenerator[JobEvent | SystemEvent, None]:
         return self.event_log.stream(job_id, after)
 
@@ -1099,12 +1109,15 @@ class Core:
     def stage_upload(self) -> BlobWriter:
         return self.blobs.writer()
 
-    def add_asset(self, upload: StagedBlob, media_type: str, data_class: DataClass) -> Asset:
+    def add_asset(
+        self, upload: StagedBlob, media_type: str, data_class: DataClass, client: ClientKind | None = None, agent: str | None = None
+    ) -> Asset:
         now = self.clock()
         with self.db.transaction() as conn:
             # Placed under the database's lock, so a deletion of the same bytes cannot remove the file before it is recorded.
             sha256 = self.blobs.place(upload)
-            row = record_asset(conn, input_provenance(sha256, media_type, upload.size_bytes, now), data_class, None, now)
+            provenance = input_provenance(sha256, media_type, upload.size_bytes, now, client, agent)
+            row = record_asset(conn, provenance, data_class, None, now)
         return asset_from_row(row)
 
     def list_assets(self, cursor: str | None, limit: int) -> AssetList:

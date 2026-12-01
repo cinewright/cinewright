@@ -21,6 +21,7 @@ from cinewright.api.schemas import (
     Job,
     JobEvent,
     JobList,
+    JobPreview,
     JobRequest,
     JobState,
     SystemEvent,
@@ -105,6 +106,12 @@ def list_jobs(
 @router.get("/jobs/{job_id}", response_model=Job, operation_id="getJob")
 def get_job(job_id: str, core: Core) -> Job:
     return core.get_job(job_id)
+
+
+@router.get("/jobs/{job_id}/preview", response_model=JobPreview, operation_id="getJobPreview")
+def get_job_preview(job_id: str, core: Core) -> JobPreview:
+    """The latest preview frame the core keeps for a running job; 404 when the job is not running or sent none yet."""
+    return core.job_preview(job_id)
 
 
 @router.post("/jobs/{job_id}/cancel", response_model=Job, operation_id="cancelJob")

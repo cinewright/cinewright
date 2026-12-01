@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Path, Query, Request, Response
+from fastapi import APIRouter, Header, Path, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from cinewright.api.deps import UPLOAD_MEDIA_TYPES, Core, binary_body, receive_upload, upload_media_type
 from cinewright.api.problems import PROBLEM_RESPONSE
-from cinewright.api.schemas import Asset, AssetList, DataClass, Provenance
+from cinewright.api.routes.jobs import AGENT_HEADER, AGENT_PATTERN, CLIENT_HEADER
+from cinewright.api.schemas import Asset, AssetList, ClientKind, DataClass, Provenance
 
 router = APIRouter(tags=["assets"], responses={404: PROBLEM_RESPONSE, 422: PROBLEM_RESPONSE})
 
@@ -26,11 +27,26 @@ CONTENT_SECURITY_POLICY = "sandbox; default-src 'none'"
     operation_id="uploadAsset",
     openapi_extra=binary_body("Input file (image, clip or audio) as raw bytes; Content-Type names the media type."),
 )
-async def upload_asset(request: Request, core: Core, data_class: DataClass = Query(default=DataClass.PRIVATE)) -> Asset:
+async def upload_asset(
+    request: Request,
+    core: Core,
+    data_class: DataClass = Query(default=DataClass.PRIVATE),
+    client: ClientKind | None = Header(
+        default=None, alias=CLIENT_HEADER, description="Client that uploads the input; without it (the web UI) the provenance names none"
+    ),
+    agent: str | None = Header(
+        default=None,
+        alias=AGENT_HEADER,
+        pattern=AGENT_PATTERN,
+        description="Name of the agent behind an MCP client; self-declared, recorded only for client `mcp`",
+    ),
+) -> Asset:
+    """Store an input file. Identical bytes are one asset: uploading them again keeps the first provenance."""
     media_type = upload_media_type(request)
+    agent = agent if client == ClientKind.MCP else None
     async with receive_upload(request, core) as upload:
         # Placing the file and recording it must not block the event loop (SSE, leases, heartbeats).
-        return await run_in_threadpool(core.add_asset, upload, media_type, data_class)
+        return await run_in_threadpool(core.add_asset, upload, media_type, data_class, client, agent)
 
 
 @router.get("/assets", response_model=AssetList, operation_id="listAssets")

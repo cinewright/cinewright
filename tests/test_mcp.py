@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import re
@@ -14,10 +15,14 @@ from fastapi import FastAPI
 from mcp.server.mcpserver.exceptions import ToolError
 
 from cinewright.api import schemas
-from cinewright.mcp.server import AGENT_HEADER, CLIENT_HEADER, agent_name, build_mcp_app, tool_surface
+from cinewright.api.deps import UPLOAD_MEDIA_TYPES
+from cinewright.mcp.server import AGENT_HEADER, CLIENT_HEADER, MAX_UPLOAD_BYTES, agent_name, build_mcp_app, tool_surface
+from cinewright_worker.engines.mock import encode_png
 
-TOOLS = ["estimate", "fetch_asset", "job_status", "list_capabilities", "list_cast", "list_recipes", "submit"]
-SHA = hashlib.sha256(b"output").hexdigest()
+TOOLS = ["estimate", "fetch_asset", "job_status", "list_capabilities", "list_cast", "list_recipes", "submit", "upload_asset"]
+PNG = encode_png(2, 2, bytes(range(12)))
+SHA = hashlib.sha256(PNG).hexdigest()
+PREVIEW = {"media_type": "image/png", "data_base64": base64.b64encode(PNG).decode("ascii")}
 NOW = datetime(2026, 11, 22, 12, 0, tzinfo=UTC)
 REQUEST = {"capability": "t2i", "prompt": "A lighthouse at dusk", "params": {"resolution": "1024x1024", "seed": 7}}
 PROTOCOL = "2025-11-25"
@@ -42,10 +47,18 @@ def job(state: str = "queued") -> dict:
     ).model_dump(mode="json")
 
 
-def asset() -> dict:
-    provenance = schemas.Provenance(asset=schemas.ProvenanceAsset(sha256=SHA, media_type="image/png", size_bytes=6), created_at=NOW, seed=7)
+def asset(sha256: str = SHA, media_type: str = "image/png", size_bytes: int = len(PNG), data_class: str = "private") -> dict:
+    provenance = schemas.Provenance(
+        asset=schemas.ProvenanceAsset(sha256=sha256, media_type=media_type, size_bytes=size_bytes), created_at=NOW, seed=7
+    )
     return schemas.Asset(
-        sha256=SHA, media_type="image/png", size_bytes=6, data_class="private", job_id="job-1", created_at=NOW, provenance=provenance
+        sha256=sha256,
+        media_type=media_type,
+        size_bytes=size_bytes,
+        data_class=data_class,
+        job_id="job-1",
+        created_at=NOW,
+        provenance=provenance,
     ).model_dump(mode="json", by_alias=True)
 
 
@@ -54,6 +67,9 @@ class FakeAPI:
 
     def __init__(self) -> None:
         self.requests: list[httpx.Request] = []
+        self.job_state = "running"
+        self.preview: dict | None = PREVIEW  # None: the core keeps no preview (404)
+        self.asset = asset()
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -66,9 +82,17 @@ class FakeAPI:
             schemas.JobRequest.model_validate_json(request.content)
             return httpx.Response(202, json=job())
         if route == ("GET", "/api/v1/jobs/job-1"):
-            return httpx.Response(200, json=job("running"))
+            return httpx.Response(200, json=job(self.job_state))
+        if route == ("GET", "/api/v1/jobs/job-1/preview") and self.preview is not None:
+            return httpx.Response(200, json=self.preview)
         if route == ("GET", f"/api/v1/assets/{SHA}"):
-            return httpx.Response(200, json=asset())
+            return httpx.Response(200, json=self.asset)
+        if route == ("GET", f"/api/v1/assets/{SHA}/content"):
+            return httpx.Response(200, content=PNG, headers={"Content-Type": "image/png"})
+        if route == ("POST", "/api/v1/assets"):
+            media_type = request.headers["content-type"]
+            sha256 = hashlib.sha256(request.content).hexdigest()
+            return httpx.Response(201, json=asset(sha256, media_type, len(request.content), request.url.params["data_class"]))
         if route == ("GET", "/api/v1/recipes"):
             body = {
                 "type": schemas.PROBLEM_NOT_IMPLEMENTED,
@@ -92,9 +116,18 @@ def make_app(api: FakeAPI):
 
 
 async def call(app, name: str, arguments: dict | None = None) -> dict:
+    return (await call_result(app, name, arguments)).structured_content
+
+
+async def call_result(app, name: str, arguments: dict | None = None):
     result = await app.server.call_tool(name, arguments or {})
     assert not result.is_error, result.content
-    return result.structured_content
+    assert json.loads(result.content[0].text) == result.structured_content  # the JSON also comes as the first text block
+    return result
+
+
+def images(result) -> list:
+    return [block for block in result.content if block.type == "image"]
 
 
 @pytest.mark.anyio
@@ -128,7 +161,9 @@ async def test_each_tool_calls_its_api_route(api):
         ("POST", "/api/v1/estimate"),
         ("POST", "/api/v1/jobs"),
         ("GET", "/api/v1/jobs/job-1"),
+        ("GET", "/api/v1/jobs/job-1/preview"),
         ("GET", f"/api/v1/assets/{SHA}"),
+        ("GET", f"/api/v1/assets/{SHA}/content"),
         ("GET", "/api/v1/cast"),
     ]
     submitted = api.requests[2]
@@ -157,6 +192,97 @@ async def test_problems_become_tool_errors(api):
     with pytest.raises(ToolError, match="HTTP 404"):
         await app.server.call_tool("job_status", {"job_id": "a/../../assets"})
     assert api.requests[-1].url.raw_path == b"/api/v1/jobs/a%2F..%2F..%2Fassets"
+
+
+@pytest.mark.anyio
+async def test_job_status_adds_the_running_jobs_preview_as_image_content(api):
+    app = make_app(api)
+    result = await call_result(app, "job_status", {"job_id": "job-1"})
+    [image] = images(result)
+    assert (image.mime_type, image.data) == ("image/png", PREVIEW["data_base64"])
+    assert result.structured_content["state"] == "running"
+
+    api.preview = None  # the core keeps none yet: 404, which is no error
+    assert images(await call_result(app, "job_status", {"job_id": "job-1"})) == []
+    for bad in (
+        {"media_type": "text/html", "data_base64": PREVIEW["data_base64"]},
+        {"media_type": "image/png", "data_base64": "D:\\clips\\start.png"},
+        {"media_type": "image/png", "data_base64": base64.b64encode(b"x" * (256 * 1024 + 1)).decode()},
+        {"media_type": "image/png"},
+    ):
+        api.preview = bad  # the core passes on what the worker sent unchecked
+        assert images(await call_result(app, "job_status", {"job_id": "job-1"})) == []
+
+    api.job_state, api.preview = "succeeded", PREVIEW
+    before = len(api.requests)
+    assert images(await call_result(app, "job_status", {"job_id": "job-1"})) == []
+    assert [r.url.path for r in api.requests[before:]] == ["/api/v1/jobs/job-1"]  # only a running job has a preview
+
+
+@pytest.mark.anyio
+async def test_fetch_asset_returns_small_images_as_image_content(api):
+    app = make_app(api)
+    result = await call_result(app, "fetch_asset", {"sha256": SHA})
+    [image] = images(result)
+    assert (image.mime_type, base64.b64decode(image.data)) == ("image/png", PNG)
+    assert result.structured_content["provenance"]["asset"]["sha256"] == SHA
+
+    for media_type, size in (("video/mp4", len(PNG)), ("image/png", 1024**2 + 1)):
+        api.asset = asset(media_type=media_type, size_bytes=size)
+        before = len(api.requests)
+        result = await call_result(app, "fetch_asset", {"sha256": SHA})
+        assert images(result) == [] and "content_url" in result.structured_content
+        assert [r.url.path for r in api.requests[before:]] == [f"/api/v1/assets/{SHA}"]  # the content is never fetched
+
+
+@pytest.mark.anyio
+async def test_tool_output_schemas_stay_json_objects(api):
+    tools = {tool.name: tool for tool in await make_app(api).server.list_tools()}
+    for name in ("job_status", "fetch_asset"):  # returning a CallToolResult keeps the structured output schema
+        assert tools[name].output_schema == {"additionalProperties": True, "title": f"{name}DictOutput", "type": "object"}
+
+
+@pytest.mark.anyio
+async def test_upload_asset_posts_the_decoded_bytes_attributed_to_the_agent(api):
+    app = make_app(api)
+    arguments = {"content_base64": base64.b64encode(PNG).decode(), "media_type": "image/png"}
+    uploaded = await call(app, "upload_asset", arguments)
+    assert uploaded == {"sha256": SHA, "media_type": "image/png", "size_bytes": len(PNG), "data_class": "private"}
+    posted = api.requests[-1]
+    assert (posted.method, posted.url.path, posted.url.params["data_class"]) == ("POST", "/api/v1/assets", "private")
+    assert posted.content == PNG and posted.headers["content-type"] == "image/png"
+    assert (posted.headers[CLIENT_HEADER], posted.headers[AGENT_HEADER]) == ("mcp", "mcp")
+
+    await call(app, "upload_asset", {**arguments, "data_class": "biometric"})
+    assert api.requests[-1].url.params["data_class"] == "biometric"
+
+
+def test_upload_asset_takes_no_file_name():
+    lines = {line.split("(", 1)[0]: json.loads(line.split("(", 1)[1][:-1]) for line in tool_surface()}
+    schema = lines["upload_asset"]
+    assert sorted(schema["properties"]) == ["content_base64", "data_class", "media_type"]
+    assert schema["required"] == ["content_base64", "media_type"]
+    assert schema["properties"]["media_type"]["enum"] == sorted(UPLOAD_MEDIA_TYPES)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        ({"content_base64": "D:\\clips\\start.png", "media_type": "image/png"}, "not strict base64"),
+        ({"content_base64": "file:///C:/Users/me/start.png", "media_type": "image/png"}, "not strict base64"),
+        ({"content_base64": "data:image/png;base64," + base64.b64encode(PNG).decode(), "media_type": "image/png"}, "not strict base64"),
+        ({"content_base64": base64.encodebytes(PNG * 20).decode(), "media_type": "image/png"}, "not strict base64"),  # line breaks
+        ({"content_base64": base64.b64encode(PNG).decode().rstrip("="), "media_type": "image/png"}, "not strict base64"),
+        ({"content_base64": base64.b64encode(b"\0" * (MAX_UPLOAD_BYTES + 1)).decode(), "media_type": "image/png"}, "exceeds 25 MiB"),
+        ({"content_base64": base64.b64encode(PNG).decode(), "media_type": "text/html"}, "media_type"),
+    ],
+    ids=["windows-path", "file-url", "data-url", "line-breaks", "unpadded", "too-large", "media-type"],
+)
+async def test_upload_asset_refuses_what_is_not_strict_base64_content(api, arguments, message):
+    with pytest.raises(ToolError, match=message):
+        await make_app(api).server.call_tool("upload_asset", arguments)
+    assert api.requests == []  # nothing reached the core, so nothing was stored
 
 
 def test_tool_surface_is_stable():

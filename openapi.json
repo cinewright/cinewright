@@ -1457,6 +1457,28 @@
         "title": "JobParams",
         "type": "object"
       },
+      "JobPreview": {
+        "additionalProperties": false,
+        "description": "The latest preview frame of a running job, as the worker sent it; the core does not check it.",
+        "properties": {
+          "data_base64": {
+            "description": "The frame as base64, at most 256 KiB decoded from the shipped worker",
+            "title": "Data Base64",
+            "type": "string"
+          },
+          "media_type": {
+            "description": "The frame's media type; the shipped worker sends `image/png`, `image/jpeg` or `image/webp`",
+            "title": "Media Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "media_type",
+          "data_base64"
+        ],
+        "title": "JobPreview",
+        "type": "object"
+      },
       "JobRequest": {
         "additionalProperties": false,
         "properties": {
@@ -3787,6 +3809,7 @@
         ]
       },
       "post": {
+        "description": "Store an input file. Identical bytes are one asset: uploading them again keeps the first provenance.",
         "operationId": "uploadAsset",
         "parameters": [
           {
@@ -3796,6 +3819,43 @@
             "schema": {
               "$ref": "#/components/schemas/DataClass",
               "default": "private"
+            }
+          },
+          {
+            "description": "Client that uploads the input; without it (the web UI) the provenance names none",
+            "in": "header",
+            "name": "X-Cinewright-Client",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ClientKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Client that uploads the input; without it (the web UI) the provenance names none",
+              "title": "X-Cinewright-Client"
+            }
+          },
+          {
+            "description": "Name of the agent behind an MCP client; self-declared, recorded only for client `mcp`",
+            "in": "header",
+            "name": "X-Cinewright-Agent",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Za-z0-9 ._-]{1,64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Name of the agent behind an MCP client; self-declared, recorded only for client `mcp`",
+              "title": "X-Cinewright-Agent"
             }
           }
         ],
@@ -5268,6 +5328,83 @@
           }
         },
         "summary": "Cancel Job",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
+    "/api/v1/jobs/{job_id}/preview": {
+      "get": {
+        "description": "The latest preview frame the core keeps for a running job; 404 when the job is not running or sent none yet.",
+        "operationId": "getJobPreview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Implemented"
+          }
+        },
+        "summary": "Get Job Preview",
         "tags": [
           "jobs"
         ]

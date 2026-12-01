@@ -14,7 +14,7 @@ Cinewright is a platform for generating images, video and audio on your own comp
 - **Hardware detection.** At start, and on request from the Setup view, the core reads the NVIDIA GPUs (through `nvidia-smi`), the driver, RAM and free disk space.
 - **Web UI shell.** It has Setup, Generate, Queue, Library, Hosts, Models and Settings views, plus placeholders for Cast, Recipes and Presets. Fonts and icons ship with the UI, so it makes no third-party requests.
 - **Generate view.** It uploads a start image for image-to-video jobs and offers the resolutions, frame counts and frame rates of the pinned model or of the model the router picks. After you submit, it shows the job's progress and preview frames, then the finished image or clip, and opens the result in the Library with its provenance record, where you can also delete images and clips you do not want. The owner has run it with LTX-2 on the reference PC; the finished image or clip in the Job panel has not been checked there yet.
-- **MCP server.** It runs over streamable HTTP at `/mcp` and offers seven tools.
+- **MCP server.** It runs over streamable HTTP at `/mcp` and offers eight tools. Agents can upload their own start image for image-to-video, see the latest preview frame while a job runs, and get small images back as image content. `tests/test_e2e_mock.py` runs an image-to-video job over MCP with the mock engine.
 - **Model registry.** It has descriptors for Z-Image Turbo 6B, LTX-2 2.3 Distilled 22B, and Wan 2.2 Image-to-Video and Text-to-Video 14B. Every model file is pinned by SHA-256, including the text encoders, VAEs, upscalers, tokenizer and config files WanGP needs next to the model.
 - **Windows installer.** `scripts/build.py` builds it.
 - **WanGP adapter.** The worker side exists. It runs each job in the quantization the router chose, after checking that this quantization's files are installed, makes still images with LTX-2 and Wan 2.2 Text-to-Video (see [Images from video models](#images-from-video-models)), and reports which model settings it passed on to WanGP unchanged. When a job runs out of video memory, the error names the step it reached. An earlier version was checked against a WanGP checkout without any downloaded models; the per-quantization file checks have not been run against a real checkout yet. `tests/test_wan2gp_generation.py` runs an image-to-video and a text-to-image job from the request to the provenance record on a stand-in for WanGP.
@@ -342,12 +342,22 @@ All routes live under `/api/v1`. [`openapi.json`](openapi.json) is the contract,
 | `list_capabilities` | Lists capabilities, models, quantizations, limits and calibration status |
 | `estimate` | Checks a job request without starting it: feasibility, route, runtime, cost |
 | `submit` | Starts a job and returns its id and state |
-| `job_status` | Reports state, progress, ETA, output hashes and error of a job |
-| `fetch_asset` | Returns an asset's metadata, provenance and content URL |
+| `upload_asset` | Stores an input file sent as base64 (at most 25 MiB) and returns its SHA-256 for `inputs` in `submit` |
+| `job_status` | Reports state, progress, ETA, output hashes and error of a job, and the latest preview frame as an image while it runs |
+| `fetch_asset` | Returns an asset's metadata, provenance and content URL, and an image of at most 1 MiB as an image |
 | `list_recipes` | Lists recipes (phase 2) |
 | `list_cast` | Lists cast entries (phase 2) |
 
-Jobs submitted over MCP carry the client `mcp` and an agent name: the `clientInfo.name` the MCP client sends, reduced to `[A-Za-z0-9 ._-]` and 64 characters, or `mcp` if nothing is left. The MCP server sends both as the headers `X-Cinewright-Client` and `X-Cinewright-Agent` on `POST /api/v1/jobs`. The agent name is self-declared until per-agent tokens arrive (issue #7).
+An image-to-video job over MCP takes four steps:
+
+1. `upload_asset` with the start image as base64 content and its media type, for example `image/png`. It returns the image's SHA-256.
+2. `submit` with `capability` `i2v` and that SHA-256 in `inputs`.
+3. `job_status` until the job has ended. While it runs, the answer also shows the latest preview frame.
+4. `fetch_asset` for each output hash: provenance, content URL and, for an image of at most 1 MiB, the image itself.
+
+`upload_asset` accepts only base64 content, never a file path, so an agent cannot make Cinewright read files on your computer. Content that is not strict base64 (for example a path such as `D:\clips\start.png`), content above 25 MiB and media types the upload does not accept are refused, and nothing is stored.
+
+Jobs submitted and inputs uploaded over MCP carry the client `mcp` and an agent name: the `clientInfo.name` the MCP client sends, reduced to `[A-Za-z0-9 ._-]` and 64 characters, or `mcp` if nothing is left. The MCP server sends both as the headers `X-Cinewright-Client` and `X-Cinewright-Agent` on `POST /api/v1/jobs` and `POST /api/v1/assets`, and the provenance records them. An upload from the web UI names no client. Identical bytes are one asset, so an upload of bytes that already exist keeps the first provenance. The agent name is self-declared until per-agent tokens arrive (issue #7).
 
 ### Models in the registry
 

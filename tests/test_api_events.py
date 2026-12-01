@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from conftest import finish_job, leased_job, preview_event, report
+from conftest import API, assert_problem, finish_job, leased_job, preview_event, report
 
 from cinewright.api.routes import jobs
 from cinewright.api.schemas import ClientKind, JobEvent, JobRequest, SystemEvent, SystemEventKind, WorkerRegistration
@@ -242,3 +242,17 @@ def test_a_job_filtered_stream_gets_no_system_events_but_keepalives(core):
     assert last["event"] == "state" and JobEvent.model_validate_json(last["data"]).data["state"] == "cancelled"
     assert last["id"].startswith(f"{job_id}:")
     assert left == 0
+
+
+def test_the_preview_route_returns_the_kept_preview_of_a_running_job(core, client):
+    worker, job_id, lease_id = leased_job(core)
+    assert_problem(client.get(f"{API}/jobs/{job_id}/preview"), 404)  # leased, no preview yet
+    assert_problem(client.get(f"{API}/jobs/no-such-job/preview"), 404)
+
+    report(core, worker, job_id, lease_id, preview_event(1), preview_event(2))
+    response = client.get(f"{API}/jobs/{job_id}/preview")
+    assert response.status_code == 200, response.text
+    assert response.json() == preview_event(2)["data"]  # the latest one
+
+    finish_job(core, worker, job_id, lease_id)
+    assert_problem(client.get(f"{API}/jobs/{job_id}/preview"), 404)  # no longer running: the core keeps none
