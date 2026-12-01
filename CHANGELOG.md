@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.0](https://github.com/cinewright/cinewright/compare/v0.2.0...v0.3.0) (2026-12-01)
+
+
+### Features
+
+* MCP input images and previews for agents ([#120](https://github.com/cinewright/cinewright/issues/120)) ([ad221a4](https://github.com/cinewright/cinewright/commit/ad221a4451785b3afcf27cb883f8bb0ed70fc269))
+* quit Cinewright from the web UI, and let setup and the uninstaller quit it ([#119](https://github.com/cinewright/cinewright/issues/119)) ([be5c193](https://github.com/cinewright/cinewright/commit/be5c1936c7d1e86f9019f19d2b46f7fce2c91a5e))
+
+
+### Bug Fixes
+
+* copy the bare hash that the API accepts, without the sha256: prefix ([#116](https://github.com/cinewright/cinewright/issues/116)) ([d6617a4](https://github.com/cinewright/cinewright/commit/d6617a44f35cf11e305dc1c5cf994c1ca2c8bc1f))
+* drop the release-candidate wording from the Settings view ([#121](https://github.com/cinewright/cinewright/issues/121)) ([6ac5f6b](https://github.com/cinewright/cinewright/commit/6ac5f6b89dd202358efd90a90f282cabe78e0575))
+
 ## [0.2.0](https://github.com/cinewright/cinewright/compare/v0.1.0...v0.2.0) (2026-11-26)
 
 
