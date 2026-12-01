@@ -78,6 +78,14 @@ def test_a_benchmark_completes_with_its_measurements_and_uploads_nothing(core, t
     assert [event.data["peak_vram_mb"] for event in core.events if "peak_vram_mb" in event.data] == [9_876]
 
 
+def test_a_benchmark_measures_seconds_per_step_from_the_engine_s_progress(core, tmp_path):
+    # Steps slower than the worker's poll interval, so each step is seen; the span exceeds MIN_TIMED_SPAN_S.
+    run_benchmark(core, tmp_path, adapter=MockAdapter(models=("mock-video",), step_seconds=0.4), params={"steps": 5})
+
+    [completion] = core.completed
+    assert 0.3 < completion.measurements.seconds_per_step < 0.6
+
+
 def test_a_benchmark_without_torch_completes_with_null_vram(core, tmp_path, monkeypatch):
     monkeypatch.delitem(sys.modules, "torch", raising=False)
 
