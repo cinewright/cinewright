@@ -1005,7 +1005,7 @@ export interface components {
             cpu?: string | null;
             /**
              * Cuda Driver Ok
-             * @description Driver new enough for the GPU (Blackwell needs CUDA 12.8+); null if no NVIDIA GPU
+             * @description Driver new enough for the GPU: at least `required_driver` for every NVIDIA GPU (nothing GPU-bound runs below it), and for Blackwell at least 570 (CUDA 12.8+); null if no NVIDIA GPU or on macOS
              */
             cuda_driver_ok: boolean | null;
             /**
@@ -1031,6 +1031,11 @@ export interface components {
             os: string;
             /** Ram Total Mb */
             ram_total_mb: number;
+            /**
+             * Required Driver
+             * @description Oldest NVIDIA driver the pinned engine build runs on (`min_driver` of its engine pin), e.g. `580`; null on macOS and in profiles detected before Cinewright reported it
+             */
+            required_driver?: string | null;
         };
         /** Health */
         Health: {

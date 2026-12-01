@@ -11,7 +11,7 @@ Cinewright is a platform for generating images, video and audio on your own comp
 
 - **Walking skeleton.** A text-to-image job goes from the internal API through the router and the queue to a worker running the mock engine. It comes back as a PNG asset with a provenance record, and its events stream over server-sent events. `tests/test_e2e_mock.py` runs this end to end over real HTTP.
 - **Core and internal API.** The core serves the API under `/api/v1` on `127.0.0.1:8737`. Its contract is [`openapi.json`](openapi.json). The core keeps jobs, events, asset records and settings in SQLite, and stores asset files by their SHA-256.
-- **Hardware detection.** At start, and on request from the Setup view, the core reads the NVIDIA GPUs (through `nvidia-smi`), the driver, RAM and free disk space.
+- **Hardware detection.** At start, and on request from the Setup view, the core reads the NVIDIA GPUs (through `nvidia-smi`), the driver, RAM and free disk space. If the driver is older than the pinned engine needs (580), the Setup view shows the detected and the required version, what to update, and what works until then. On macOS it says that macOS is not supported.
 - **Web UI shell.** It has Setup, Generate, Queue, Library, Hosts, Models and Settings views, plus placeholders for Cast, Recipes and Presets. Fonts and icons ship with the UI, so it makes no third-party requests.
 - **Generate view.** It uploads a start image for image-to-video jobs and offers the resolutions, frame counts and frame rates of the pinned model or of the model the router picks. After you submit, it shows the job's progress and preview frames, then the finished image or clip, and opens the result in the Library with its provenance record, where you can also delete images and clips you do not want. The owner has run it with LTX-2 on the reference PC; the finished image or clip in the Job panel has not been checked there yet.
 - **MCP server.** It runs over streamable HTTP at `/mcp` and offers eight tools. Agents can upload their own start image for image-to-video, see the latest preview frame while a job runs, and get small images back as image content. `tests/test_e2e_mock.py` runs an image-to-video job over MCP with the mock engine.
@@ -278,6 +278,7 @@ Set `CINEWRIGHT_PORT` or `CINEWRIGHT_HOME` before you run `python -m cinewright`
 | Use | Needs |
 | --- | --- |
 | Installed app | 64-bit Windows; an internet connection during setup |
+| Generation | An NVIDIA GPU with driver 580 or newer (`min_driver` in `src/cinewright/registry/engines.yaml`), which Cinewright does not install. macOS is not supported, since it has no CUDA |
 | Development | Python 3.12 or newer; Node.js `^20.19.0 \|\| >=22.12.0`; NSIS 3 to build the installer on Windows |
 | Worker package | Python 3.10 or newer, standard library only |
 

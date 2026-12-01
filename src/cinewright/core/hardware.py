@@ -1,11 +1,14 @@
 """Hardware detection: NVIDIA GPUs via nvidia-smi, RAM via psutil, free disk of the data directory.
 
-Never raises because a tool is missing: without nvidia-smi the profile simply lists no GPU.
+Never raises because a tool is missing: without nvidia-smi the profile simply lists no GPU. The minimum driver for
+every NVIDIA GPU is `min_driver` of the engine pin (`registry/engines.yaml`). macOS is not supported, since it has no
+CUDA.
 """
 
 from __future__ import annotations
 
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -15,14 +18,20 @@ import psutil
 
 from cinewright.api.schemas import GpuInfo, HardwareProfile
 from cinewright.core.clock import utcnow
+from cinewright.core.engines import load_engine_pins
 
 MIB = 1024 * 1024
 NVIDIA_SMI_TIMEOUT_S = 10.0
 NVIDIA_QUERY = "index,name,memory.total,driver_version,compute_cap,pcie.link.gen.current,pcie.link.width.current"
 # Blackwell (compute capability 12.x) needs CUDA 12.8, i.e. driver branch 570 or newer.
 BLACKWELL_MIN_DRIVER = 570
-# The pinned engine build uses CUDA 13.0, which needs driver branch 580 or newer.
-ENGINE_MIN_DRIVER = 580
+# The engine whose pin sets the minimum driver: its CUDA build runs on nothing older.
+ENGINE_ID = "wan2gp"
+NO_GPU_NOTE = "No NVIDIA GPU found, so no local engine can generate images or video."
+MACOS_NOTE = (
+    "macOS is not supported: Cinewright's local engines need an NVIDIA GPU with CUDA, which macOS does not offer, "
+    "so nothing can be generated on this computer."
+)
 
 
 def query_nvidia_smi(timeout: float = NVIDIA_SMI_TIMEOUT_S) -> str | None:
@@ -84,10 +93,33 @@ def _major(version: str | None) -> int | None:
         return None
 
 
-def driver_findings(gpus: list[GpuInfo]) -> tuple[bool | None, list[str]]:
-    """`cuda_driver_ok` and the notes about it. None without an NVIDIA GPU."""
+def _version(text: str | None) -> tuple[int, ...] | None:
+    """`580.97` as (580, 97); None if the text does not start with a number."""
+    match = re.match(r"\d+(\.\d+)*", text.strip()) if text else None
+    return tuple(int(part) for part in match.group(0).split(".")) if match else None
+
+
+def engine_min_driver(path: Path | None = None) -> str:
+    """`min_driver` of the engine pin: the oldest NVIDIA driver the pinned engine build runs on."""
+    return load_engine_pins(path)[ENGINE_ID].min_driver
+
+
+def is_macos(system: str | None = None) -> bool:
+    return (platform.system() if system is None else system) == "Darwin"
+
+
+def driver_findings(gpus: list[GpuInfo], min_driver: str | None = None, system: str | None = None) -> tuple[bool | None, list[str]]:
+    """`cuda_driver_ok` and the notes about it. None without an NVIDIA GPU, and on macOS.
+
+    A driver older than `min_driver` (default: from the engine pin) fails for every NVIDIA GPU, because nothing
+    GPU-bound runs below it. A Blackwell GPU also fails below `BLACKWELL_MIN_DRIVER`, with its own note. An unknown
+    driver version fails neither check.
+    """
+    if is_macos(system):
+        return None, [MACOS_NOTE]
     if not gpus:
-        return None, ["No NVIDIA GPU found, so no local engine can generate images or video."]
+        return None, [NO_GPU_NOTE]
+    required = engine_min_driver() if min_driver is None else min_driver
     ok = True
     notes = []
     for gpu in gpus:
@@ -98,9 +130,18 @@ def driver_findings(gpus: list[GpuInfo]) -> tuple[bool | None, list[str]]:
                 f"Driver {gpu.driver_version} is too old for {gpu.name}: compute capability {gpu.compute_capability} "
                 f"needs driver {BLACKWELL_MIN_DRIVER} or newer (CUDA 12.8)."
             )
-    drivers = {_major(gpu.driver_version) for gpu in gpus} - {None}
-    if drivers and min(drivers) < ENGINE_MIN_DRIVER:
-        notes.append(f"Driver branch {min(drivers)} is older than {ENGINE_MIN_DRIVER}, which the pinned engine build (CUDA 13.0) needs.")
+    required_version = _version(required)
+    old = sorted(
+        (version, gpu.driver_version)
+        for gpu in gpus
+        if required_version and (version := _version(gpu.driver_version)) is not None and version < required_version
+    )
+    if old:
+        ok = False
+        notes.append(
+            f"Driver {old[0][1]} is older than {required}, the oldest driver the pinned engine build runs on: nothing "
+            "GPU-bound, such as calibration and generation, works until the NVIDIA driver is updated."
+        )
     return ok, notes
 
 
@@ -126,7 +167,9 @@ def cpu_name() -> str | None:
 def detect(data_dir: Path, host_id: str = "local") -> HardwareProfile:
     output = query_nvidia_smi()
     gpus = parse_nvidia_smi(output) if output else []
-    driver_ok, notes = driver_findings(gpus)
+    system = platform.system()
+    required = None if is_macos(system) else engine_min_driver()
+    driver_ok, notes = driver_findings(gpus, required, system)
     disk_dir = data_dir if data_dir.exists() else Path(data_dir.anchor or ".")
     return HardwareProfile(
         host_id=host_id,
@@ -136,6 +179,7 @@ def detect(data_dir: Path, host_id: str = "local") -> HardwareProfile:
         disk_free_mb=shutil.disk_usage(disk_dir).free // MIB,
         gpus=gpus,
         cuda_driver_ok=driver_ok,
+        required_driver=required,
         notes=notes,
         detected_at=utcnow(),
     )
