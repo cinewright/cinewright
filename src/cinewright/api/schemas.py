@@ -595,6 +595,13 @@ class Job(Contract):
     finished_at: datetime | None = None
 
 
+class JobPreview(Contract):
+    """The latest preview frame of a running job, as the worker sent it; the core does not check it."""
+
+    media_type: str = Field(description="The frame's media type; the shipped worker sends `image/png`, `image/jpeg` or `image/webp`")
+    data_base64: str = Field(description="The frame as base64, at most 256 KiB decoded from the shipped worker")
+
+
 class JobList(Contract):
     items: list[Job]
     next_cursor: str | None = None

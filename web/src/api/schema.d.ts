@@ -65,7 +65,10 @@ export interface paths {
         /** List Assets */
         get: operations["listAssets"];
         put?: never;
-        /** Upload Asset */
+        /**
+         * Upload Asset
+         * @description Store an input file. Identical bytes are one asset: uploading them again keeps the first provenance.
+         */
         post: operations["uploadAsset"];
         delete?: never;
         options?: never;
@@ -395,6 +398,26 @@ export interface paths {
         put?: never;
         /** Cancel Job */
         post: operations["cancelJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{job_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Job Preview
+         * @description The latest preview frame the core keeps for a running job; 404 when the job is not running or sent none yet.
+         */
+        get: operations["getJobPreview"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1251,6 +1274,22 @@ export interface components {
             seed?: number | null;
             /** Steps */
             steps?: number | null;
+        };
+        /**
+         * JobPreview
+         * @description The latest preview frame of a running job, as the worker sent it; the core does not check it.
+         */
+        JobPreview: {
+            /**
+             * Data Base64
+             * @description The frame as base64, at most 256 KiB decoded from the shipped worker
+             */
+            data_base64: string;
+            /**
+             * Media Type
+             * @description The frame's media type; the shipped worker sends `image/png`, `image/jpeg` or `image/webp`
+             */
+            media_type: string;
         };
         /** JobRequest */
         JobRequest: {
@@ -2246,7 +2285,12 @@ export interface operations {
             query?: {
                 data_class?: components["schemas"]["DataClass"];
             };
-            header?: never;
+            header?: {
+                /** @description Client that uploads the input; without it (the web UI) the provenance names none */
+                "X-Cinewright-Client"?: components["schemas"]["ClientKind"] | null;
+                /** @description Name of the agent behind an MCP client; self-declared, recorded only for client `mcp` */
+                "X-Cinewright-Agent"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3353,6 +3397,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Job"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    getJobPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobPreview"];
                 };
             };
             /** @description Not Found */

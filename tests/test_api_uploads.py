@@ -202,3 +202,24 @@ def test_a_shutdown_while_the_thread_discards_never_discards_twice(client):
         time.sleep(0.01)
     assert on_main_thread == [False]
     assert not writer.path.exists()
+
+
+def test_an_upload_names_its_client_only_when_it_declares_one(client):
+    def upload(data: bytes, headers: dict[str, str]) -> dict:
+        response = client.post(f"{API}/assets", content=data, headers={"Content-Type": "image/png", **headers})
+        assert response.status_code == 201, response.text
+        return response.json()["provenance"]
+
+    assert upload(b"from the web UI", {})["client"] is None
+    agent = {"X-Cinewright-Client": "mcp", "X-Cinewright-Agent": "Claude Desktop"}
+    assert upload(b"from an agent", agent)["client"] == {"kind": "mcp", "agent": "Claude Desktop"}
+    ui = {"X-Cinewright-Client": "ui", "X-Cinewright-Agent": "x"}  # the agent counts only for client mcp
+    assert upload(b"from the UI header", ui)["client"] == {"kind": "ui", "agent": None}
+    # Identical bytes are one asset: the first provenance stays.
+    other = {"X-Cinewright-Client": "mcp", "X-Cinewright-Agent": "other"}
+    assert upload(b"from an agent", other)["client"]["agent"] == "Claude Desktop"
+    assert upload(b"from the web UI", agent)["client"] is None
+
+    bad = client.post(f"{API}/assets", content=b"x", headers={"Content-Type": "image/png", "X-Cinewright-Agent": "bad/agent"})
+    assert_problem(bad, 422)
+    assert_problem(client.post(f"{API}/assets", content=b"y", headers={"Content-Type": "image/png", "X-Cinewright-Client": "cli"}), 422)

@@ -3,11 +3,14 @@
 The real app runs on uvicorn with its own lifespan (real registry, real hardware detection) and the
 mock worker runs as a separate process (`python -m cinewright_worker --engine mock`), registering with
 the core's enrollment token. A t2i job goes from submission to a stored PNG asset with provenance,
-its events arrive over SSE, and the MCP server answers over streamable HTTP at `/mcp`.
+its events arrive over SSE, and the MCP server answers over streamable HTTP at `/mcp`. An MCP client
+also runs an I2V job with its own start image against an in-process mock worker with slower steps, so a
+preview is kept while the client polls.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
@@ -27,12 +30,17 @@ import uvicorn
 from conftest import mark_installed
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from mcp_types import Implementation
 from PIL import Image
 
 from cinewright.app import create_app
 from cinewright.config import Config
 from cinewright.core.modelstore import plan_files
 from cinewright.core.registry import Registry
+from cinewright_worker.__main__ import MOCK_STAND_IN_MODELS
+from cinewright_worker.client import WorkerClient
+from cinewright_worker.engines.mock import MockAdapter, render_png
+from cinewright_worker.loop import WorkerLoop
 
 API = "/api/v1"
 # z-image-turbo is bound to Wan2GP's z_image, which the mock worker serves as a stand-in for Wan2GP. Only its int8 is
@@ -40,7 +48,9 @@ API = "/api/v1"
 MODEL, QUANT = "z-image-turbo", "int8"
 SEED = 1234
 PROMPT = "A lighthouse on a cliff at dusk"
-TOOLS = ["estimate", "fetch_asset", "job_status", "list_capabilities", "list_cast", "list_recipes", "submit"]
+TOOLS = ["estimate", "fetch_asset", "job_status", "list_capabilities", "list_cast", "list_recipes", "submit", "upload_asset"]
+I2V_MODEL, I2V_QUANT = "wan-2.2-i2v-14b", "int8"
+AGENT = "e2e-agent"
 STARTUP_TIMEOUT_S = 60  # the lifespan runs hardware detection (nvidia-smi has a 10 s timeout)
 JOB_TIMEOUT_S = 60
 
@@ -213,3 +223,91 @@ def test_t2i_job_runs_end_to_end_with_the_mock_worker(live_core: LiveCore, mock_
     tools, capabilities = anyio.run(mcp_session, live_core.url)
     assert tools == TOOLS
     assert MODEL in {item["model_id"] for item in capabilities["items"]}
+
+
+@pytest.fixture
+def slow_mock_worker(live_core: LiveCore) -> Iterator[WorkerLoop]:
+    """The mock worker as `python -m cinewright_worker --engine mock` builds it, in-process and with slower steps."""
+    adapter = MockAdapter(models=MOCK_STAND_IN_MODELS, engine="wan2gp", step_seconds=0.25)
+    client = WorkerClient(live_core.url, timeout=10)
+    loop = WorkerLoop(
+        adapter, client, live_core.enrollment_token, lease_wait=1.0, poll_interval=0.05, event_interval=0.1, preview_interval=0.1
+    )
+    thread = threading.Thread(target=loop.run, daemon=True, name="slow-mock-worker")
+    thread.start()
+    try:
+        yield loop
+    finally:
+        loop.stop.set()
+        thread.join(timeout=20)
+        assert not thread.is_alive(), "the worker loop did not stop"
+
+
+async def mcp_i2v(url: str, image: bytes) -> dict:
+    """Upload a start image, submit I2V with it, poll job_status until it ends, fetch the output; returns what it saw."""
+    seen: dict = {"previews": []}
+    async with (
+        streamable_http_client(f"{url}/mcp") as (read, write),
+        ClientSession(read, write, client_info=Implementation(name=AGENT, version="1")) as session,
+    ):
+        await session.initialize()
+        content = base64.b64encode(image).decode("ascii")
+        uploaded = await session.call_tool("upload_asset", {"content_base64": content, "media_type": "image/png"})
+        assert not uploaded.is_error, uploaded.content
+        seen["upload"] = uploaded.structured_content
+        request = {
+            "capability": "i2v",
+            "prompt": "The lighthouse beam sweeps across the sea",
+            "model": I2V_MODEL,
+            "inputs": [seen["upload"]["sha256"]],
+            "params": {"seed": SEED, "steps": 10},
+        }
+        submitted = await session.call_tool("submit", {"request": request})
+        assert not submitted.is_error, submitted.content
+        job_id = submitted.structured_content["job_id"]
+        deadline = time.monotonic() + JOB_TIMEOUT_S
+        while True:
+            status = await session.call_tool("job_status", {"job_id": job_id})
+            assert not status.is_error, status.content
+            seen["previews"] += [block for block in status.content if block.type == "image"]
+            if status.structured_content["state"] in ("succeeded", "failed", "cancelled"):
+                break
+            assert time.monotonic() < deadline, f"the job did not end: {status.structured_content}"
+            await anyio.sleep(0.05)
+        seen["status"] = status.structured_content
+        seen["job_id"] = job_id
+        if seen["status"]["outputs"]:
+            seen["output"] = await session.call_tool("fetch_asset", {"sha256": seen["status"]["outputs"][0]})
+            seen["input"] = await session.call_tool("fetch_asset", {"sha256": seen["upload"]["sha256"]})
+    return seen
+
+
+def test_an_mcp_agent_runs_i2v_with_its_own_start_image(live_core: LiveCore, slow_mock_worker: WorkerLoop):
+    mark_installed(live_core.core, (I2V_MODEL, I2V_QUANT))
+    start_image = render_png(99, 64, 48)
+    seen = anyio.run(mcp_i2v, live_core.url, start_image)
+
+    assert seen["upload"] == {
+        "sha256": hashlib.sha256(start_image).hexdigest(),
+        "media_type": "image/png",
+        "size_bytes": len(start_image),
+        "data_class": "private",
+    }
+    assert seen["status"]["state"] == "succeeded", seen["status"]
+    assert seen["previews"], "job_status showed no preview while the job ran"
+    with Image.open(io.BytesIO(base64.b64decode(seen["previews"][0].data))) as preview:
+        assert preview.format == "PNG"
+
+    output = seen["output"]
+    assert not output.is_error, output.content
+    record = output.structured_content
+    assert record["provenance"]["parents"] == [seen["upload"]["sha256"]]
+    assert record["provenance"]["job_id"] == seen["job_id"]
+    assert record["provenance"]["client"] == {"kind": "mcp", "agent": AGENT}
+    assert record["provenance"]["model"]["id"] == I2V_MODEL
+    [image] = [block for block in output.content if block.type == "image"]
+    assert hashlib.sha256(base64.b64decode(image.data)).hexdigest() == record["sha256"]
+
+    uploaded = seen["input"].structured_content
+    assert uploaded["provenance"]["client"] == {"kind": "mcp", "agent": AGENT}
+    assert uploaded["job_id"] is None

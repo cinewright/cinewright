@@ -33,6 +33,7 @@ from cinewright.api.schemas import (
     JobEvent,
     JobFailure,
     JobList,
+    JobPreview,
     JobRequest,
     JobState,
     Lease,
@@ -92,6 +93,10 @@ class CoreService(Protocol):
     def list_jobs(self, state: JobState | None, cursor: str | None, limit: int) -> JobList: ...
     def get_job(self, job_id: str) -> Job: ...
     def cancel_job(self, job_id: str) -> Job: ...
+    def job_preview(self, job_id: str) -> JobPreview:
+        """The latest preview the core keeps for a running job; raises NotFound for an unknown job or without one."""
+        ...
+
     def events(self, job_id: str | None, after: str | None) -> AsyncGenerator[JobEvent | SystemEvent, None]:
         """Replay job events after `after` (`<job_id>:<seq>`, from Last-Event-ID), then the kept latest previews, then live ones.
 
@@ -106,7 +111,13 @@ class CoreService(Protocol):
         """A temporary file in the asset store for an upload's bytes; `add_asset` or `store_output` places it."""
         ...
 
-    def add_asset(self, upload: StagedBlob, media_type: str, data_class: DataClass) -> Asset: ...
+    def add_asset(
+        self, upload: StagedBlob, media_type: str, data_class: DataClass, client: ClientKind | None = None, agent: str | None = None
+    ) -> Asset:
+        """Place and record an uploaded input. `client` (and `agent`, for client `mcp`) go into a new asset's provenance;
+        bytes that already exist keep their first provenance."""
+        ...
+
     def list_assets(self, cursor: str | None, limit: int) -> AssetList: ...
     def get_asset(self, sha256: str) -> Asset: ...
     def asset_path(self, sha256: str) -> Path: ...

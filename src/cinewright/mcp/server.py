@@ -1,11 +1,15 @@
 """MCP server: thin tools over the internal API, served as streamable HTTP.
 
-Each tool is one call to the internal API through the `httpx.AsyncClient` the core passes in; the
-server has no logic of its own. `submit` sends the headers `X-Cinewright-Client: mcp` and
-`X-Cinewright-Agent: <name>`, so the core records the job and its provenance as an MCP job of that
-agent. The name is the `clientInfo.name` the MCP client sent in `initialize`, reduced to the
-characters of `^[A-Za-z0-9 ._-]{1,64}$`, else `mcp`. It is self-declared until per-agent tokens
-arrive (issue #7).
+Each tool calls the internal API through the `httpx.AsyncClient` the core passes in; the server has
+no logic of its own beyond checking what an agent uploads before it reaches the core. `submit` and
+`upload_asset` send the headers `X-Cinewright-Client: mcp` and `X-Cinewright-Agent: <name>`, so the
+core records the job, the uploaded input and their provenance as coming from that agent. The name is
+the `clientInfo.name` the MCP client sent in `initialize`, reduced to the characters of
+`^[A-Za-z0-9 ._-]{1,64}$`, else `mcp`. It is self-declared until per-agent tokens arrive (issue #7).
+
+`upload_asset` takes content only as base64, never a file path, so a prompt-injected agent cannot make
+Cinewright read local files. `job_status` and `fetch_asset` keep their JSON as structured content and add
+a small image (a running job's latest preview, an image asset of at most 1 MiB) as an extra content block.
 
 The core serves `MCPApp.asgi_app` at `/mcp` and enters `MCPApp.lifespan()` inside its own lifespan.
 `asgi_app` answers on any path, so either form works:
@@ -18,12 +22,14 @@ DNS-rebinding protection accepts only `Host` 127.0.0.1:* / localhost:* and origi
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import re
 import urllib.parse
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import httpx
 from mcp.server.mcpserver import Context, MCPServer
@@ -31,10 +37,12 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.tools import Tool
 from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp_types import CallToolResult, ContentBlock, ImageContent, TextContent
 from pydantic import Field
 
 from cinewright import __version__
-from cinewright.api.schemas import API_PREFIX, DEFAULT_PORT, JobRequest, Sha256
+from cinewright.api.deps import UPLOAD_MEDIA_TYPES
+from cinewright.api.schemas import API_PREFIX, DEFAULT_PORT, DataClass, JobRequest, JobState, Sha256
 
 DEFAULT_PUBLIC_URL = f"http://127.0.0.1:{DEFAULT_PORT}"
 CLIENT_HEADER = "X-Cinewright-Client"
@@ -46,13 +54,32 @@ TRANSPORT_SECURITY = TransportSecuritySettings(
     allowed_hosts=["127.0.0.1:*", "localhost:*"],
     allowed_origins=["http://127.0.0.1:*", "http://localhost:*"],
 )
+MAX_UPLOAD_BYTES = 25 * 1024**2  # decoded content of one upload_asset call
+MAX_PREVIEW_BYTES = 256 * 1024  # the worker's limit, `cinewright_worker.loop.MAX_PREVIEW_BYTES`
+MAX_INLINE_IMAGE_BYTES = 1024**2  # images that fetch_asset returns as content
+INLINE_IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
+# The streamable HTTP transport buffers a request body whole (4 MiB by default); one upload in base64
+# plus the JSON-RPC envelope must fit.
+MAX_REQUEST_BODY_BYTES = 4 * -(-MAX_UPLOAD_BYTES // 3) + 1024**2
 INSTRUCTIONS = (
     "Cinewright generates images and videos locally with open-weight models. Jobs run asynchronously: "
-    "submit returns a job id, job_status reports progress and output hashes, fetch_asset returns an output's "
-    "provenance and content URL."
+    "submit returns a job id; job_status reports progress and output hashes, and the latest preview frame while "
+    "the job runs; fetch_asset returns an asset's provenance and content URL, and small images as image content. "
+    "For image-to-video or image-to-image, send the start image with upload_asset first (base64 content, at most "
+    "25 MiB), then submit with the returned sha256 in request.inputs, poll job_status until the job has ended, "
+    "and fetch its outputs with fetch_asset."
 )
 
 JobId = Annotated[str, Field(min_length=1, max_length=128, description="Job id returned by submit")]
+UploadMediaType = Literal[tuple(sorted(UPLOAD_MEDIA_TYPES))]  # type: ignore[valid-type]
+ContentBase64 = Annotated[
+    str,
+    Field(
+        min_length=1,
+        description="The file's bytes as standard base64 (RFC 4648, padded, no line breaks, no data: prefix), "
+        "at most 25 MiB decoded. File paths are not accepted.",
+    ),
+]
 
 
 class MCPApp:
@@ -60,7 +87,8 @@ class MCPApp:
 
     def __init__(self, server: MCPServer) -> None:
         self.server = server
-        server.streamable_http_app(transport_security=TRANSPORT_SECURITY)  # creates the session manager
+        # Creates the session manager.
+        server.streamable_http_app(transport_security=TRANSPORT_SECURITY, max_request_body_size=MAX_REQUEST_BODY_BYTES)
         self.asgi_app = StreamableHTTPASGIApp(server.session_manager)
 
     def lifespan(self) -> AbstractAsyncContextManager[None]:
@@ -99,15 +127,23 @@ def agent_name(ctx: Context | None) -> str:
 
 
 def _tool_functions(api: httpx.AsyncClient | None, public_url: str) -> list[Callable[..., Any]]:
-    async def call(method: str, path: str, *, body: Any = None, headers: dict[str, str] | None = None) -> Any:
+    async def send(method: str, path: str, *, missing_ok: bool = False, **kwargs: Any) -> httpx.Response | None:
+        """One internal API request. A problem response becomes a ToolError; a 404 becomes None when `missing_ok`."""
         if api is None:
             raise ToolError("No internal API client is configured.")
         try:
-            response = await api.request(method, f"{API_PREFIX}{path}", json=body, headers=headers)
+            response = await api.request(method, f"{API_PREFIX}{path}", **kwargs)
         except httpx.HTTPError as exc:
             raise ToolError(f"The Cinewright core is not reachable: {exc}") from exc
+        if missing_ok and response.status_code == 404:
+            return None
         if response.is_error:
             raise ToolError(_problem_text(response))
+        return response
+
+    async def call(method: str, path: str, *, body: Any = None, headers: dict[str, str] | None = None) -> Any:
+        response = await send(method, path, json=body, headers=headers)
+        assert response is not None  # only `missing_ok` gives None
         return response.json()
 
     async def list_capabilities() -> dict[str, Any]:
@@ -120,21 +156,52 @@ def _tool_functions(api: httpx.AsyncClient | None, public_url: str) -> list[Call
 
     async def submit(request: JobRequest, ctx: Context) -> dict[str, Any]:
         """Start a job. Jobs run asynchronously; returns the job id and its state."""
-        headers = {CLIENT_HEADER: "mcp", AGENT_HEADER: agent_name(ctx)}
-        job = await call("POST", "/jobs", body=_body(request), headers=headers)
+        job = await call("POST", "/jobs", body=_body(request), headers=_attribution(ctx))
         return {"job_id": job["id"], "state": job["state"]}
 
-    async def job_status(job_id: JobId) -> dict[str, Any]:
-        """State, progress, ETA in seconds, output asset hashes and error of a job."""
+    async def upload_asset(
+        content_base64: ContentBase64,
+        media_type: Annotated[UploadMediaType, Field(description="Media type of the content")],
+        ctx: Context,
+        data_class: Annotated[DataClass, Field(description="Data class of the input: biometric for faces and voices")] = DataClass.PRIVATE,
+    ) -> dict[str, Any]:
+        """Store an input file sent as base64, e.g. an I2V start image; returns the sha256 to name in submit's request.inputs."""
+        if media_type not in UPLOAD_MEDIA_TYPES:  # the input schema refuses it already; this guards direct calls
+            raise ToolError(f"Unsupported media type {media_type}; use one of {', '.join(sorted(UPLOAD_MEDIA_TYPES))}.")
+        content = _decode_upload(content_base64)
+        params = {"data_class": DataClass(data_class).value}
+        headers = {**_attribution(ctx), "Content-Type": media_type}
+        response = await send("POST", "/assets", content=content, params=params, headers=headers)
+        assert response is not None
+        asset = response.json()
+        return {key: asset.get(key) for key in ("sha256", "media_type", "size_bytes", "data_class")}
+
+    async def job_status(job_id: JobId) -> Annotated[CallToolResult, dict[str, Any]]:
+        """State, progress, ETA in seconds, output hashes and error of a job; while it runs, its latest preview frame."""
         if job_id in (".", ".."):
             raise ToolError("Invalid job id.")
-        job = await call("GET", f"/jobs/{urllib.parse.quote(job_id, safe='')}")
-        return {key: job.get(key) for key in ("id", "state", "progress", "eta_seconds", "outputs", "error")}
+        path = f"/jobs/{urllib.parse.quote(job_id, safe='')}"
+        job = await call("GET", path)
+        status = {key: job.get(key) for key in ("id", "state", "progress", "eta_seconds", "outputs", "error")}
+        image = None
+        if job.get("state") == JobState.RUNNING:
+            response = await send("GET", f"{path}/preview", missing_ok=True)  # 404: no preview (yet), not an error
+            if response is not None:
+                preview = response.json()
+                image = _image(preview.get("media_type"), preview.get("data_base64"), MAX_PREVIEW_BYTES)
+        return _result(status, image)
 
-    async def fetch_asset(sha256: Sha256) -> dict[str, Any]:
-        """Metadata and provenance of an asset and the URL of its content (the bytes are not returned)."""
+    async def fetch_asset(sha256: Sha256) -> Annotated[CallToolResult, dict[str, Any]]:
+        """Metadata, provenance and content URL of an asset; an image of at most 1 MiB also comes back as image content."""
         asset = await call("GET", f"/assets/{sha256}")
-        return {**asset, "content_url": f"{public_url}{API_PREFIX}/assets/{sha256}/content"}
+        result = {**asset, "content_url": f"{public_url}{API_PREFIX}/assets/{sha256}/content"}
+        image = None
+        media_type = str(asset.get("media_type") or "").lower()
+        if media_type in INLINE_IMAGE_TYPES and int(asset.get("size_bytes") or 0) <= MAX_INLINE_IMAGE_BYTES:
+            response = await send("GET", f"/assets/{sha256}/content", missing_ok=True)  # deleted meanwhile: metadata only
+            if response is not None and 0 < len(response.content) <= MAX_INLINE_IMAGE_BYTES:
+                image = ImageContent(type="image", data=base64.b64encode(response.content).decode("ascii"), mime_type=media_type)
+        return _result(result, image)
 
     async def list_recipes() -> dict[str, Any]:
         """List the available recipes (multi-step workflows)."""
@@ -144,7 +211,53 @@ def _tool_functions(api: httpx.AsyncClient | None, public_url: str) -> list[Call
         """List the available cast entries (recurring characters)."""
         return await call("GET", "/cast")
 
-    return [list_capabilities, estimate, submit, job_status, fetch_asset, list_recipes, list_cast]
+    return [list_capabilities, estimate, submit, upload_asset, job_status, fetch_asset, list_recipes, list_cast]
+
+
+def _attribution(ctx: Context | None) -> dict[str, str]:
+    """The headers that make the core record a job or an upload as coming from this MCP client's agent."""
+    return {CLIENT_HEADER: "mcp", AGENT_HEADER: agent_name(ctx)}
+
+
+def _decode_upload(content_base64: str) -> bytes:
+    """Strict base64 to bytes; refuses anything else (a file path, a data: URL), empty content and content above 25 MiB."""
+    if len(content_base64) > 4 * -(-MAX_UPLOAD_BYTES // 3):
+        raise ToolError("The content exceeds 25 MiB; nothing was stored.")
+    try:
+        content = base64.b64decode(content_base64, validate=True)
+    except (binascii.Error, ValueError):
+        raise ToolError(
+            "content_base64 is not strict base64, so nothing was stored. Send the file's bytes base64-encoded "
+            "(no data: prefix, no line breaks); file paths are not accepted."
+        ) from None
+    if not content:
+        raise ToolError("The content is empty; nothing was stored.")
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise ToolError("The content exceeds 25 MiB; nothing was stored.")
+    return content
+
+
+def _image(media_type: Any, data_base64: Any, limit: int) -> ImageContent | None:
+    """An image content block from base64 data; None unless it is valid PNG, JPEG or WebP base64 of at most `limit` bytes."""
+    if not isinstance(media_type, str) or media_type.lower() not in INLINE_IMAGE_TYPES or not isinstance(data_base64, str):
+        return None
+    if len(data_base64) > 4 * -(-limit // 3):
+        return None
+    try:
+        data = base64.b64decode(data_base64, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    if not data or len(data) > limit:
+        return None
+    return ImageContent(type="image", data=data_base64, mime_type=media_type.lower())
+
+
+def _result(structured: dict[str, Any], image: ImageContent | None) -> CallToolResult:
+    """The JSON as structured content and as a text block, as the other tools return it, plus the image as a second block."""
+    content: list[ContentBlock] = [TextContent(type="text", text=json.dumps(structured, indent=2, ensure_ascii=False))]
+    if image is not None:
+        content.append(image)
+    return CallToolResult(content=content, structured_content=structured)
 
 
 def _body(request: JobRequest) -> dict[str, Any]:
