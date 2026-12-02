@@ -30,7 +30,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Ite
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 from uuid import uuid4
 
 import httpx
@@ -44,6 +44,7 @@ from cinewright.api.schemas import (
     AgentCreate,
     AgentCreated,
     AgentList,
+    Alternative,
     Approval,
     ApprovalList,
     Asset,
@@ -1225,10 +1226,67 @@ class Core:
             status=plan.status,
             params=plan.params,
             tiers=per_tier,
+            alternatives=[] if plan.feasible else self._alternatives(request),
             cost_eur=plan.cost_eur,
             requires_approval=plan.requires_approval,
             reasons=plan.reasons,
         )
+
+    def _alternatives(self, request: JobRequest, failed: Route | None = None) -> list[Alternative]:
+        """Local ways to run a request that did not fit (#142), in this order and at most `MAX_ALTERNATIVES`: each lower
+        quality tier, a clip of about half the frames, then each other model that offers the capability. Only patches
+        the router finds a route for count; remote hosts follow with phase 4. `failed` is the route that ran out of memory:
+        its model is not offered as "another model"."""
+        model_id = failed.model_id if failed is not None else request.model
+        candidates: list[tuple[str, dict[str, Any]]] = []
+        tiers = list(QualityTier)
+        if request.params.resolution is None:  # an explicit resolution wins over the tier, so a lower tier changes nothing
+            for tier in reversed(tiers[: tiers.index(request.quality)]):
+                candidates.append((f"Retry as {tier.value.capitalize()}", {"quality": tier.value}))
+        shorter = self._shorter_frames(request, model_id)
+        if shorter is not None:
+            candidates.append((f"Shorter clip: {shorter} frames", {"params": {"frames": shorter}}))
+        for model in self.registry.all():
+            if request.capability in model.capabilities and model.id != model_id:
+                candidates.append((f"Use {model.name}", {"model": model.id, "quant": None}))
+        found: list[Alternative] = []
+        for label, patch in candidates:
+            try:
+                patched = JobRequest.model_validate(_merge_patch(request.model_dump(mode="json"), patch))
+                plan, _ = self._plan(patched)
+            except (CoreError, ValidationError):
+                continue
+            if plan.route is None:
+                continue
+            found.append(
+                Alternative(
+                    label=label,
+                    patch=patch,
+                    route=plan.route,
+                    eta_seconds=plan.eta_seconds,
+                    peak_vram_mb=plan.peak_vram_mb,
+                    status=plan.status,
+                    params=plan.params,
+                )
+            )
+            if len(found) == MAX_ALTERNATIVES:
+                break
+        return found
+
+    def _shorter_frames(self, request: JobRequest, model_id: str | None) -> int | None:
+        """About half the clip's frames on the model's frame grid; None for a still image or a clip already at its minimum."""
+        if request.capability in router.IMAGE_CAPABILITIES:
+            return None
+        model = next((m for m in self.registry.all() if m.id == model_id), None) if model_id else None
+        model = model or next((m for m in self.registry.all() if request.capability in m.capabilities), None)
+        if model is None:
+            return None
+        frames = router.effective_params(request, model).frames
+        first, step = model.limits.min_frames, model.limits.frames_step
+        if not frames or first is None or step is None:
+            return None
+        half = max(first, first + ((frames // 2 - first) // step) * step)
+        return half if half < frames else None
 
     def submit_job(self, request: JobRequest, client: ClientKind, agent: str | None) -> Job:
         """Queue the request's jobs, one per variation (`count`), and return the first; the others share its generation."""
@@ -1935,9 +1993,11 @@ class Core:
         if self._job_kind(job_id) == JobKind.BENCHMARK:
             self._fail_benchmark(worker_id, job_id, failure)
             return
+        error = failure.error
+        if error.code == calibration.OOM_CODE and not error.retryable:  # computed before the transaction: planning reads the database
+            error = error.model_copy(update={"alternatives": self._failure_alternatives(job_id)})
         with self._tx() as tx:
             row = self._active_job(tx.conn, worker_id, job_id, failure.lease_id)
-            error = failure.error
             finished = {"finished_at": to_iso(tx.now), "lease_id": None, "lease_expires_at": None, "error": error.model_dump_json()}
             if row["cancel_requested"] or error.code == "cancelled":
                 transition(tx, job_id, JobState.CANCELLED, {"error": error.model_dump()}, **finished)
@@ -1946,6 +2006,17 @@ class Core:
             else:
                 transition(tx, job_id, JobState.FAILED, {"error": error.model_dump()}, **finished)
         self._restart_if_pending()
+
+    def _failure_alternatives(self, job_id: str) -> list[Alternative]:
+        """The alternatives of a job that ran out of memory; none when its record cannot be read (no reason to fail the report)."""
+        row = self.db.query_one("SELECT request, route FROM jobs WHERE id = ?", (job_id,))
+        if row is None or not row["route"]:
+            return []
+        try:
+            return self._alternatives(JobRequest.model_validate_json(row["request"]), Route.model_validate_json(row["route"]))
+        except (CoreError, ValidationError, sqlite3.Error):
+            log.exception("Alternatives of job %s could not be planned", job_id)
+            return []
 
     # ------------------------------------------------------------------ maintenance
 
@@ -1971,6 +2042,22 @@ class Core:
             except sqlite3.Error:
                 log.exception("Restarting the local worker after a model change failed")
             await asyncio.sleep(interval)
+
+
+MAX_ALTERNATIVES = 3
+
+
+def _merge_patch(target: Any, patch: Any) -> Any:
+    """RFC 7396 JSON merge patch: objects merge key by key, null removes a key, anything else replaces."""
+    if not isinstance(patch, dict):
+        return patch
+    result = dict(target) if isinstance(target, dict) else {}
+    for key, value in patch.items():
+        if value is None:
+            result.pop(key, None)
+        else:
+            result[key] = _merge_patch(result.get(key), value)
+    return result
 
 
 def _refuse_benchmark_output(row: sqlite3.Row) -> None:

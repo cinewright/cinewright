@@ -24,6 +24,7 @@ export type HostPatch = Schemas['HostPatch'];
 export type InstallRefusal = Schemas['InstallRefusal'];
 export type Job = Schemas['Job'];
 export type JobError = Schemas['JobError'];
+export type Alternative = Schemas['Alternative'];
 export type JobRequest = Schemas['JobRequest'];
 export type JobState = Schemas['JobState'];
 export type Limits = Schemas['Limits'];

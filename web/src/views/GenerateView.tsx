@@ -18,6 +18,7 @@ import {
   api,
   imageTypeProblem,
   isAbort,
+  type Alternative,
   type Asset,
   type Capability,
   type DataClass,
@@ -26,6 +27,7 @@ import {
   type Priority,
   type Schemas,
 } from '../api/client';
+import { Alternatives, applyPatch } from '../components/Alternatives';
 import { DATA_CLASSES, DataClassTag } from '../components/DataClassTag';
 import { ErrorBanner } from '../components/Feedback';
 import { ImageInputField } from '../components/ImageInputField';
@@ -110,6 +112,7 @@ export function GenerateView() {
   const [quality, setQuality] = useState<Schemas['QualityTier']>('balanced');
   const [aspect, setAspect] = useState<Schemas['Aspect'] | null>(null);
   const [startError, setStartError] = useState<unknown>();
+  const lastSubmitted = useRef<JobRequest | null>(null);
   const tracked = useTrackedJob();
   // True after a user edit; a snap caused by a route change clears it, so that snap cannot start another one.
   const snapArmed = useRef(true);
@@ -362,11 +365,21 @@ export function GenerateView() {
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!request || blocker) return;
+    submitRequest(request);
+  };
+
+  /** Run a local alternative (#142): the request with its patch, as a new job; for a failed job, the request it ran. */
+  const runAlternative = (base: JobRequest | null) => (alternative: Alternative) => {
+    if (base && !submitting) submitRequest(applyPatch(base, alternative.patch));
+  };
+
+  const submitRequest = (sent: JobRequest) => {
+    lastSubmitted.current = sent;
     setSubmitting(true);
     setSubmitError(undefined);
     tracked.begin();
     api
-      .submitJob(request)
+      .submitJob(sent)
       .then(tracked.track)
       .catch((error: unknown) => {
         tracked.abandon();
@@ -569,12 +582,12 @@ export function GenerateView() {
         </form>
 
         <div className="stack">
-          <EstimatePanel state={estimate} hasRequest={request !== null} hint={requestHint} />
+          <EstimatePanel state={estimate} hasRequest={request !== null} hint={requestHint} onAlternative={runAlternative(request)} />
           {/* Present before any job, so the first announcement ("Job queued") is read. */}
           <p className="sr-only" role="status">
             {tracked.job ? jobAnnouncement(tracked.job) : ''}
           </p>
-          {tracked.job ? <JobPanel job={tracked.job} /> : null}
+          {tracked.job ? <JobPanel job={tracked.job} onAlternative={runAlternative(lastSubmitted.current)} /> : null}
         </div>
       </div>
     </div>
@@ -582,7 +595,17 @@ export function GenerateView() {
 }
 
 /** Exported for the component tests. `hint` says what the estimate waits for while there is no request. */
-export function EstimatePanel({ state, hasRequest, hint = 'Enter a prompt to get an estimate.' }: { state: EstimateState; hasRequest: boolean; hint?: string }) {
+export function EstimatePanel({
+  state,
+  hasRequest,
+  hint = 'Enter a prompt to get an estimate.',
+  onAlternative,
+}: {
+  state: EstimateState;
+  hasRequest: boolean;
+  hint?: string;
+  onAlternative?: (alternative: Alternative) => void;
+}) {
   // The only live text: the outcome, not the whole panel (cost and ETA change with every keystroke).
   let outcome = '';
   if (state.status === 'error') outcome = 'Estimate unavailable';
@@ -599,6 +622,9 @@ export function EstimatePanel({ state, hasRequest, hint = 'Enter a prompt to get
       {hasRequest && state.status === 'loading' ? <p className="cw-muted">Estimating</p> : null}
       {state.status === 'error' ? <ErrorBanner title="Estimate unavailable" error={state.error} /> : null}
       {state.status === 'done' ? <EstimateDetails estimate={state.estimate} /> : null}
+      {state.status === 'done' && !state.estimate.feasible && onAlternative ? (
+        <Alternatives alternatives={state.estimate.alternatives ?? []} onPick={onAlternative} />
+      ) : null}
     </section>
   );
 }

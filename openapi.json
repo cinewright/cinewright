@@ -153,6 +153,75 @@
         "title": "AgentList",
         "type": "object"
       },
+      "Alternative": {
+        "additionalProperties": false,
+        "description": "A local way to run a request that did not fit: a patch to the request and the estimate of the patched request.",
+        "properties": {
+          "eta_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eta Seconds"
+          },
+          "label": {
+            "description": "What the patch does, as a button says it, e.g. `Retry as Balanced`",
+            "title": "Label",
+            "type": "string"
+          },
+          "params": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobParams"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "patch": {
+            "additionalProperties": true,
+            "description": "JSON merge patch (RFC 7396) to apply to the request, e.g. {\"quality\": \"balanced\"}",
+            "title": "Patch",
+            "type": "object"
+          },
+          "peak_vram_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peak Vram Mb"
+          },
+          "route": {
+            "$ref": "#/components/schemas/Route"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalibrationStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "patch",
+          "route"
+        ],
+        "title": "Alternative",
+        "type": "object"
+      },
       "Approval": {
         "additionalProperties": false,
         "properties": {
@@ -835,6 +904,14 @@
       "Estimate": {
         "additionalProperties": false,
         "properties": {
+          "alternatives": {
+            "description": "For an infeasible request: local ways to run it that fit, each with its estimate",
+            "items": {
+              "$ref": "#/components/schemas/Alternative"
+            },
+            "title": "Alternatives",
+            "type": "array"
+          },
           "cost_eur": {
             "anyOf": [
               {
@@ -1596,6 +1673,14 @@
       "JobError": {
         "additionalProperties": false,
         "properties": {
+          "alternatives": {
+            "description": "For `oom`: local ways to run the request that fit, each with its estimate",
+            "items": {
+              "$ref": "#/components/schemas/Alternative"
+            },
+            "title": "Alternatives",
+            "type": "array"
+          },
           "code": {
             "description": "Stable machine code, e.g. `oom`, `engine_failed`, `cancelled`",
             "title": "Code",
