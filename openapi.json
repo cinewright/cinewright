@@ -758,6 +758,37 @@
           "capability": {
             "$ref": "#/components/schemas/Capability"
           },
+          "limit": {
+            "anyOf": [
+              {
+                "enum": [
+                  "no_gpu",
+                  "vram",
+                  "ram",
+                  "licence",
+                  "no_model"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With no model: what keeps one away. `no_gpu`: no NVIDIA GPU; `vram`: too little VRAM; `ram`: too little RAM for the offloaded weights with the text encoder and the reserve; `licence`: every model that offers it excludes `settings.country`; `no_model`: no model in the registry offers it. null when a model is recommended",
+            "title": "Limit"
+          },
+          "missing_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With `limit` `vram` or `ram`: how much more of it the closest model (its smallest quantization) needs, the rule's reserve included; null otherwise",
+            "title": "Missing Bytes"
+          },
           "model_id": {
             "anyOf": [
               {
@@ -1545,6 +1576,17 @@
             ],
             "title": "Text Encoder Variant",
             "type": "string"
+          },
+          "video_notice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VideoNotice"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when no video model (t2v, i2v) can be offered on the host for lack of VRAM, RAM, free disk or quota; null when one can, or when nothing could help (no GPU, licences)"
           }
         },
         "required": [
@@ -3828,6 +3870,24 @@
             "title": "Country",
             "type": "string"
           },
+          "dismissed_video_notice": {
+            "anyOf": [
+              {
+                "enum": [
+                  "vram",
+                  "ram",
+                  "disk",
+                  "quota"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `limit` of the local host's `video_notice` the user dismissed in Setup; the notice shows again when its limit differs. null = none dismissed",
+            "title": "Dismissed Video Notice"
+          },
           "kwh_price_eur": {
             "anyOf": [
               {
@@ -3901,6 +3961,23 @@
               }
             ],
             "title": "Country"
+          },
+          "dismissed_video_notice": {
+            "anyOf": [
+              {
+                "enum": [
+                  "vram",
+                  "ram",
+                  "disk",
+                  "quota"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dismissed Video Notice"
           },
           "kwh_price_eur": {
             "anyOf": [
@@ -4221,6 +4298,40 @@
           "resolution"
         ],
         "title": "TierParams",
+        "type": "object"
+      },
+      "VideoNotice": {
+        "additionalProperties": false,
+        "description": "Why no video model can be offered on the host (#44): the rule found none that runs, or what it picked does not fit.",
+        "properties": {
+          "dismissed": {
+            "default": false,
+            "description": "The user dismissed the notice for this `limit` (`settings.dismissed_video_notice`); it shows again once `limit` changes",
+            "title": "Dismissed",
+            "type": "boolean"
+          },
+          "limit": {
+            "description": "`vram` / `ram`: no video model runs with this much VRAM or RAM; `disk` / `quota`: the recommended video model does not fit the free disk of the model store, or its quota",
+            "enum": [
+              "vram",
+              "ram",
+              "disk",
+              "quota"
+            ],
+            "title": "Limit",
+            "type": "string"
+          },
+          "missing_bytes": {
+            "description": "How much more of `limit` it needs, the rule's reserve included",
+            "title": "Missing Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "limit",
+          "missing_bytes"
+        ],
+        "title": "VideoNotice",
         "type": "object"
       },
       "WorkerEvent": {

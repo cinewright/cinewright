@@ -808,7 +808,8 @@ class Core:
         The local host's free disk is read now, on the drive of its model store, and files its store holds or has
         downloaded count as done; any other host's comes from its stored profile, as the core cannot measure its drive.
         """
-        country = self.get_settings().country
+        settings = self.get_settings()
+        country = settings.country
         variants = {row["id"]: row["text_encoder_variant"] for row in self.db.query("SELECT id, text_encoder_variant FROM hosts")}
         items = []
         for host in self._hosts():
@@ -817,7 +818,12 @@ class Core:
                 # The local store's installs in progress keep the variant they started with while none is stored, so
                 # the download is sized with theirs, not with a recommended variant that changed since.
                 variant = self.models.pinned_variant() if host.id == LOCAL_HOST_ID else variants.get(host.id)
-                items.append(self._recommend(host.id, host.name, profile, country, variant))
+                item = self._recommend(host.id, host.name, profile, country, variant)
+                notice = item.video_notice
+                # Setup shows the local host's notice; dismissing it stores its limit, so it shows again once that changes.
+                if host.id == LOCAL_HOST_ID and notice is not None and notice.limit == settings.dismissed_video_notice:
+                    item = item.model_copy(update={"video_notice": notice.model_copy(update={"dismissed": True})})
+                items.append(item)
         return RecommendationList(items=items)
 
     def _recommend(self, host_id: str, name: str, profile: HardwareProfile, country: str, variant: str | None) -> HostRecommendation:

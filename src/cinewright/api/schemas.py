@@ -1052,6 +1052,10 @@ class HostList(Contract):
 # --------------------------------------------------------------------------- model recommendations (#44)
 
 
+RecommendationLimit = Literal["no_gpu", "vram", "ram", "licence", "no_model"]
+VideoLimit = Literal["vram", "ram", "disk", "quota"]
+
+
 class CapabilityRecommendation(Contract):
     """The model and quantization recommended for one capability on one host, or none, with the reason."""
 
@@ -1062,6 +1066,32 @@ class CapabilityRecommendation(Contract):
         default=False, description="Expected to run only with offloading: the weights exceed the VRAM, so WanGP streams them from RAM"
     )
     reason: str = Field(description="Why this choice, or why none, in one or two sentences")
+    limit: RecommendationLimit | None = Field(
+        default=None,
+        description="With no model: what keeps one away. `no_gpu`: no NVIDIA GPU; `vram`: too little VRAM; `ram`: too little RAM "
+        "for the offloaded weights with the text encoder and the reserve; `licence`: every model that offers it excludes "
+        "`settings.country`; `no_model`: no model in the registry offers it. null when a model is recommended",
+    )
+    missing_bytes: int | None = Field(
+        default=None,
+        description="With `limit` `vram` or `ram`: how much more of it the closest model (its smallest quantization) needs, the "
+        "rule's reserve included; null otherwise",
+    )
+
+
+class VideoNotice(Contract):
+    """Why no video model can be offered on the host (#44): the rule found none that runs, or what it picked does not fit."""
+
+    limit: VideoLimit = Field(
+        description="`vram` / `ram`: no video model runs with this much VRAM or RAM; `disk` / `quota`: the recommended video "
+        "model does not fit the free disk of the model store, or its quota"
+    )
+    missing_bytes: int = Field(description="How much more of `limit` it needs, the rule's reserve included")
+    dismissed: bool = Field(
+        default=False,
+        description="The user dismissed the notice for this `limit` (`settings.dismissed_video_notice`); it shows again once "
+        "`limit` changes",
+    )
 
 
 class RecommendedInstall(Contract):
@@ -1125,6 +1155,11 @@ class HostRecommendation(Contract):
         description="What the recommended models, every file they need counted once at full size, exceed `quota_bytes` by; 0 when "
         "they fit or nothing is left to download. Nothing should be installed while it is above 0: one install's quota step "
         "would remove another",
+    )
+    video_notice: VideoNotice | None = Field(
+        default=None,
+        description="Set when no video model (t2v, i2v) can be offered on the host for lack of VRAM, RAM, free disk or quota; "
+        "null when one can, or when nothing could help (no GPU, licences)",
     )
 
 
@@ -1202,6 +1237,11 @@ class Settings(Contract):
     budget_eur_per_month: float | None = Field(default=None, ge=0)
     model_store_quota_gb: int | None = Field(default=None, ge=1)
     kwh_price_eur: float | None = Field(default=None, ge=0)
+    dismissed_video_notice: VideoLimit | None = Field(
+        default=None,
+        description="The `limit` of the local host's `video_notice` the user dismissed in Setup; the notice shows again when its "
+        "limit differs. null = none dismissed",
+    )
 
 
 class SettingsPatch(Contract):
@@ -1210,6 +1250,7 @@ class SettingsPatch(Contract):
     budget_eur_per_month: float | None = Field(default=None, ge=0)
     model_store_quota_gb: int | None = Field(default=None, ge=1)
     kwh_price_eur: float | None = Field(default=None, ge=0)
+    dismissed_video_notice: VideoLimit | None = None
 
 
 # --------------------------------------------------------------------------- agent tokens (MCP)

@@ -2,7 +2,9 @@
 // suits the hardware per capability and why, the total download and the free disk, and one primary button that installs
 // them all once the engine is set up. Too little free disk, or a model store quota too small for them, names the
 // shortfall and starts nothing. Install progress follows `model` events; once calibration measured a recommended model,
-// its result replaces "Recommended (not measured)".
+// its result replaces "Recommended (not measured)". When no video model can be offered for lack of memory, free disk or
+// quota, a notice says so in plain words with how much is missing; dismissing it is stored in the core's settings
+// (`dismissed_video_notice`), so it stays away across reloads and restarts until the reason changes.
 
 import { useEffect, useRef, useState } from 'react';
 
@@ -16,12 +18,83 @@ import { lightResult } from './ModelCard';
 import { Light, PendingLight, StatusLight } from './StatusLight';
 
 type Install = HostRecommendation['installs'][number];
+type Notice = NonNullable<HostRecommendation['video_notice']>;
 /** The latest `model` event of an install, or an install this view just started; `fresh` while the recommendation has not
  * loaded since. */
 type Live = { install: ModelInstall; fresh: boolean };
 
 const ENDED: ReadonlySet<Schemas['InstallState']> = new Set(['installed', 'failed', 'absent']);
 const keyOf = (modelId: string, quant: string) => `${modelId}/${quant}`;
+
+const GIB = 1024 ** 3;
+
+/** A shortfall in plain words: gigabytes with one decimal, never "0.0". */
+function aboutGb(bytes: number): string {
+  return `about ${Math.max(0.1, Math.round((bytes / GIB) * 10) / 10).toFixed(1)} GB`;
+}
+
+/** Why no video model is offered, and what would change that, without technical terms. */
+function noticeText(notice: Notice): string {
+  const amount = aboutGb(notice.missing_bytes);
+  switch (notice.limit) {
+    case 'ram':
+      return (
+        `Video needs more working memory (RAM) than this computer has: ${amount} is missing. Cinewright only offers ` +
+        'models that run here, so it recommends images for now. With more RAM, video can be offered.'
+      );
+    case 'vram':
+      return (
+        `Video needs more memory on the graphics card than this one has: ${amount} is missing. Cinewright only offers ` +
+        'models that run here. With a graphics card with more memory, video can be offered.'
+      );
+    case 'disk':
+      return (
+        `The video model needs ${amount} more free space on the drive where Cinewright keeps its models. Free up space ` +
+        'there, then video can be installed.'
+      );
+    case 'quota':
+      return (
+        `The video model does not fit into the storage limit for models set in Settings: ${amount} is missing. Raise or ` +
+        'remove the limit in Settings, then video can be installed.'
+      );
+  }
+}
+
+/** The notice that no video model is offered, until it is dismissed for this reason. */
+function VideoNotice({ notice, onDismissed }: { notice: Notice; onDismissed: () => void }) {
+  const [hidden, setHidden] = useState<Notice['limit']>();
+  const [error, setError] = useState<unknown>();
+  if (notice.dismissed || hidden === notice.limit) return null;
+  const dismiss = () => {
+    setError(undefined);
+    setHidden(notice.limit);
+    api
+      .updateSettings({ dismissed_video_notice: notice.limit })
+      .then(onDismissed)
+      .catch((reason: unknown) => {
+        setHidden(undefined);
+        setError(reason);
+      });
+  };
+  return (
+    <>
+      <div className="cw-banner" role="region" aria-labelledby="video-notice-title">
+        <div className="cw-banner__text stack">
+          <p id="video-notice-title" className="cw-banner__title">
+            No video model for this computer
+          </p>
+          <p className="cw-banner__body">{noticeText(notice)}</p>
+        </div>
+        <div className="cw-banner__actions">
+          <button type="button" className="cw-btn cw-btn--secondary cw-btn--sm" onClick={dismiss}>
+            Dismiss
+          </button>
+        </div>
+      </div>
+      {error ? <ErrorBanner title="Could not dismiss the notice" error={error} /> : null}
+    </>
+  );
+}
 
 /** Whether the host's recommended models still need installing: false once all are installed or nothing is recommended. */
 export function recommendationPending(recommendation: HostRecommendation | undefined): boolean {
@@ -136,6 +209,7 @@ export function RecommendedModels({
       ) : null}
       {recommendation ? (
         <div className="stack">
+          {recommendation.video_notice ? <VideoNotice notice={recommendation.video_notice} onDismissed={reload} /> : null}
           <div className="table-wrap">
             <table className="table" aria-label="Recommended model per capability">
               <thead>

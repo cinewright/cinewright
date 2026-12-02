@@ -369,6 +369,106 @@ def test_an_installed_quantization_that_does_not_run_leaves_the_pick_by_size():
     assert choices(rec)["t2v"] == (None, None, False) and LTX not in {i.model_id for i in rec.installs}
 
 
+# ---------------------------------------------------------------------- why no video model is offered (video notice)
+
+
+def test_8_gb_vram_with_32_gb_ram_gets_no_video_model_for_lack_of_about_half_a_gigabyte_of_ram():
+    registry = Registry.load()
+    q4 = next(q for q in registry.get(LTX).quantizations if q.id == "Q4_K_M")
+    weights = sum(f.size_bytes for f in q4.files) // MIB
+    encoder = max(f.size_bytes for c in registry.requirements(LTX) for f in c.files if f.variant == "int8") // MIB
+    host = profile("rtx-8gb-ram-32gb")
+    # The closest video model is LTX-2.3 Q4_K_M offloaded: its weights, its int8 text encoder and the 8 GB reserve.
+    short = (weights + encoder + 8 * 1024 - host.ram_total_mb) * MIB
+
+    rec = run("rtx-8gb-ram-32gb")
+
+    by_capability = {c.capability.value: c for c in rec.capabilities}
+    assert (by_capability["t2v"].limit, by_capability["t2v"].missing_bytes) == ("ram", short)
+    assert (by_capability["i2v"].limit, by_capability["i2v"].missing_bytes) == ("ram", short)
+    assert by_capability["t2i"].limit is None and by_capability["t2i"].missing_bytes is None
+    assert rec.video_notice is not None
+    assert (rec.video_notice.limit, rec.video_notice.missing_bytes, rec.video_notice.dismissed) == ("ram", short, False)
+    assert round(short / GB, 1) == 0.5  # about half a gigabyte, as Setup words it
+    # Images still get their model as before.
+    assert choices(rec)["t2i"] == (Z_IMAGE, "bf16", True)
+
+
+def test_too_little_vram_for_any_model_names_the_vram_shortfall():
+    host = profile("rtx-8gb-ram-32gb")
+    small = host.model_copy(update={"gpus": [host.gpus[0].model_copy(update={"vram_total_mb": 4096})]})
+
+    rec = recommend(small, Registry.load(), host_name="Local", country="DE", free_disk_bytes=PLENTY, free_disk_measured=True)
+
+    assert rec.video_notice is not None
+    assert (rec.video_notice.limit, rec.video_notice.missing_bytes) == ("vram", 2 * GB)
+
+
+def test_no_video_notice_where_a_video_model_fits_or_nothing_would_help():
+    assert run("rtx-16gb-ram-64gb").video_notice is None
+    assert run("rtx-32gb-ram-128gb").video_notice is None
+    # Without a GPU more RAM or disk would not help, and the hardware panel already says why.
+    no_gpu = run("no-gpu")
+    assert no_gpu.video_notice is None and {c.limit for c in no_gpu.capabilities} == {"no_gpu"}
+    # Nor does it when every video model's licence excludes the country.
+    bundled = Registry.load()
+    models = [
+        m.model_copy(update={"license": m.license.model_copy(update={"geo_exclusions": ["EU"]})})
+        if Capability.T2V in m.capabilities or Capability.I2V in m.capabilities
+        else m
+        for m in bundled.all()
+    ]
+    excluded = run("rtx-8gb-ram-32gb", Registry(models, bundled.components()))
+    assert excluded.video_notice is None and {c.limit for c in excluded.capabilities if c.model_id is None} == {"licence"}
+
+
+def test_a_video_model_that_does_not_fit_the_free_disk_or_the_quota_names_that_shortfall():
+    disk = run("rtx-16gb-ram-64gb", free=40 * GB)
+    assert disk.video_notice is not None
+    assert (disk.video_notice.limit, disk.video_notice.missing_bytes) == ("disk", disk.shortfall_bytes)
+
+    quota = run("rtx-16gb-ram-64gb", quota_bytes=30 * GB)
+    assert quota.video_notice is not None
+    assert (quota.video_notice.limit, quota.video_notice.missing_bytes) == ("quota", quota.quota_shortfall_bytes)
+
+    # An installed video model needs nothing more: a shortfall then concerns only the image model.
+    present = {f.key for f in plan_files(Registry.load(), LTX, "Q4_K_M", "int8")}
+
+    def missing(files):
+        return sum(f.size_bytes for f in files if f.key not in present)
+
+    states = {(LTX, "Q4_K_M"): InstallState.INSTALLED}
+    installed = run("rtx-16gb-ram-64gb", free=1 * GB, stored_variant="int8", missing_bytes=missing, install_states=states)
+    assert installed.shortfall_bytes > 0 and installed.video_notice is None
+
+
+def test_a_larger_quantization_is_suggested_only_when_it_fits_the_free_disk_and_the_quota():
+    registry = Registry.load()
+    reserve = DISK_RESERVE_MB * MIB
+    # LTX-2.3 Q8_0 and Z-Image bf16 are installed; LTX-2.3 bf16 would run too.
+    present = {f.key for model_id, quant in [(LTX, "Q8_0"), (Z_IMAGE, "bf16")] for f in plan_files(registry, model_id, quant, "int8")}
+
+    def missing(files):
+        return sum(f.size_bytes for f in files if f.key not in present)
+
+    states = {(LTX, "Q8_0"): InstallState.INSTALLED, (Z_IMAGE, "bf16"): InstallState.INSTALLED}
+    bf16 = missing(plan_files(registry, LTX, "bf16", "int8"))
+    suggestion = "The larger bf16 is expected to run too; install it in the Models view if you want it."
+
+    def t2v_reason(**kwargs) -> str:
+        rec = run("rtx-16gb-ram-64gb", stored_variant="int8", missing_bytes=missing, install_states=states, **kwargs)
+        assert choices(rec)["t2v"] == (LTX, "Q8_0", True)
+        return reasons(rec)["t2v"]
+
+    assert suggestion in t2v_reason(free=bf16 + reserve)
+    # A drive that does not hold LTX-2.3 bf16 with the reserve: the Models view would refuse it, so it is not suggested.
+    assert suggestion not in t2v_reason(free=bf16 + reserve - 1)
+    # Nor when the recommended set with LTX-2.3 bf16 exceeds the quota.
+    with_bf16 = download(registry, [(LTX, "bf16"), (Z_IMAGE, "bf16")], "int8")
+    assert suggestion in t2v_reason(quota_bytes=with_bf16)
+    assert suggestion not in t2v_reason(quota_bytes=with_bf16 - 1)
+
+
 # ---------------------------------------------------------------------- the core: one recommendation per host
 
 FREE_LOCAL = 900 * GB
@@ -588,3 +688,47 @@ def test_missing_bytes_counts_only_what_the_store_does_not_hold(tmp_path):
         assert env.store.missing_bytes(files) == 0
     finally:
         env.db.close()
+
+
+def test_a_dismissed_video_notice_stays_dismissed_after_a_restart_and_returns_when_its_reason_changes(config: Config):
+    def core_with(name: str, **changes) -> Core:
+        recorded = profile(name).model_copy(update=changes)
+        return Core(
+            config,
+            registry=Registry.load(),
+            detect=lambda data_dir, host_id="local": recorded.model_copy(update={"host_id": host_id}),
+            download_transport=httpx.MockTransport(no_network),
+            free_disk=lambda path: FREE_LOCAL,
+        )
+
+    def notice(core: Core):
+        return core.recommendations().items[0].video_notice
+
+    core = core_with("rtx-8gb-ram-32gb")
+    try:
+        core.detect_hardware()
+        assert notice(core).limit == "ram" and not notice(core).dismissed
+        client = TestClient(create_app(core), base_url=BASE_URL)
+        response = client.patch(f"{API}/settings", json={"dismissed_video_notice": "ram"})
+        assert response.status_code == 200, response.text
+        assert response.json()["dismissed_video_notice"] == "ram"
+        served = RecommendationList.model_validate(client.get(f"{API}/recommendations").json()).items[0]
+        assert served.video_notice is not None and served.video_notice.dismissed
+    finally:
+        core.close()
+
+    # A restart on the same data directory keeps the dismissal.
+    core = core_with("rtx-8gb-ram-32gb")
+    try:
+        assert notice(core).dismissed
+    finally:
+        core.close()
+
+    # A GPU with too little VRAM is another reason: the notice shows again.
+    host = profile("rtx-8gb-ram-32gb")
+    core = core_with("rtx-8gb-ram-32gb", gpus=[host.gpus[0].model_copy(update={"vram_total_mb": 4096})])
+    try:
+        core.detect_hardware()
+        assert notice(core).limit == "vram" and not notice(core).dismissed
+    finally:
+        core.close()

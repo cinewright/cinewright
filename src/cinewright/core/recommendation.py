@@ -23,7 +23,7 @@ The rule, with its thresholds below:
    picked for several capabilities is installed once, with one quantization. When the host's store has installed a
    quantization of the picked model that is expected to run (step 2), that one satisfies the model, the largest such
    one first, and nothing of the model is downloaded again: steps 4 and 5 only consider its installed quantizations,
-   and the reason names a larger one that would run as an upgrade the user can install in the Models view. Only while
+   and the reason names a larger one as an upgrade the user can install in the Models view (step 6). Only while
    none of them is installed does the model get the largest quantization expected to run.
 4. Text encoder variant, judged against the quantizations finally picked (after step 5): `bf16` only when the largest
    bf16 text encoder file of the picked models fits into the VRAM with `VRAM_RESERVE_MB` left (WanGP loads the text
@@ -45,6 +45,16 @@ The rule, with its thresholds below:
    other models are older than the ones just installed). A step down is taken when it takes something off what the
    download and the set exceed the two limits by; what the set still exceeds the quota by is the quota shortfall, and
    nothing should be installed while it is above 0 either. A set left with nothing to download fits here too.
+6. Upgrade, after steps 4 and 5: for a model an installed quantization satisfies (step 3), the reason suggests the
+   largest quantization that is expected to run, is larger and not installed, and in place of the installed one
+   keeps the recommended set within the free disk (with `DISK_RESERVE_MB`) and the quota, in the applied text encoder
+   variant. None is suggested when none does: the Models view could refuse it, or its quota step remove another model.
+7. Video notice: when no video capability (t2v, i2v) gets a model and at least one lacks it for VRAM or RAM, the
+   recommendation names the limit of the closest one and what it lacks: the smallest quantization of each offering
+   model is measured against both ways of step 2 (VRAM with its reserve, or RAM with its text encoder and its reserve,
+   below `MIN_VRAM_MB` the gap to it), and the smallest gap wins. When a video model is picked but not installed and
+   step 5 left a disk or quota shortfall, the notice names that shortfall. No GPU and licence exclusions get no
+   notice: more memory or disk would not help. The rule itself does not change: what does not run is not offered.
 """
 
 from __future__ import annotations
@@ -60,7 +70,9 @@ from cinewright.api.schemas import (
     InstallState,
     ModelDescriptor,
     Quantization,
+    RecommendationLimit,
     RecommendedInstall,
+    VideoNotice,
 )
 from cinewright.core.modelstore import DEFAULT_TEXT_ENCODER_VARIANT, TEXT_ENCODER_VARIANTS, PlannedFile, format_size, plan_files
 from cinewright.core.registry import Registry
@@ -68,6 +80,7 @@ from cinewright.core.router import geo_excluded
 
 MIB = 1024 * 1024
 CAPABILITIES = (Capability.T2I, Capability.T2V, Capability.I2V)
+VIDEO_CAPABILITIES = (Capability.T2V, Capability.I2V)
 # Below this much VRAM no local model is expected to run, offloading or not: the job's working memory needs it.
 MIN_VRAM_MB = 6 * 1024
 # VRAM a job needs besides the weights it keeps on the GPU (activations, attention, VAE decoding).
@@ -108,8 +121,9 @@ class _Pick:
     skipped: list[tuple[Quantization, int]]  # larger quantizations not expected to run, with their weights in MB
     index: int = 0  # the option in use; disk space or the quota can move it to a smaller one
     limits: set[str] = field(default_factory=set)  # what moved it: "disk", "quota"
+    runnable: list[_Option] = field(default_factory=list)  # every quantization expected to run, largest first
     installed: bool = False  # `options` are only the quantizations the host's store has installed (rule step 3)
-    larger: Quantization | None = None  # with `installed`: the largest quantization expected to run, when not installed
+    larger: Quantization | None = None  # with `installed`: a larger quantization that runs and fits (rule step 6)
 
     @property
     def option(self) -> _Option:
@@ -290,11 +304,10 @@ def recommend(
                     options, skipped = _options(model, vram_mb, ram_mb, encoder_mb)
                     if not options:
                         continue
-                    pick = _Pick(model, options, skipped)
+                    pick = _Pick(model, options, skipped, runnable=options)
                     # An installed quantization expected to run satisfies the model: nothing is downloaded again.
                     present = [option for option in options if states.get((model.id, option.quant.id)) == InstallState.INSTALLED]
                     if present:
-                        pick.larger = options[0].quant if present[0] is not options[0] else None
                         pick.options, pick.installed = present, True
                     picks[model.id] = pick
                 pick = picks[model.id]
@@ -340,6 +353,28 @@ def recommend(
     needed, store = measure() if used else (0, 0)
     shortfall, quota_shortfall = excess(needed, store)
 
+    def fitting_upgrade(pick: _Pick) -> Quantization | None:
+        """Step 6: the largest quantization of an installed pick that runs, is larger than the chosen one, is not installed,
+        and fits on the drive and within the quota in place of the chosen one, next to the other recommendations."""
+        chosen_option, options, index = pick.option, pick.options, pick.index
+        candidates = [
+            option
+            for option in pick.runnable
+            if option.weights_mb > chosen_option.weights_mb and states.get((pick.model.id, option.quant.id)) != InstallState.INSTALLED
+        ]
+        try:
+            for candidate in candidates:
+                pick.options, pick.index = [candidate], 0
+                if sum(excess(*measure())) == 0:
+                    return candidate.quant
+        finally:
+            pick.options, pick.index = options, index
+        return None
+
+    for pick in used.values():
+        if pick.installed:
+            pick.larger = fitting_upgrade(pick)
+
     capabilities = []
     for capability in CAPABILITIES:
         pick = chosen.get(capability)
@@ -354,8 +389,8 @@ def recommend(
                 )
             )
         else:
-            reason = _none_reason(capability, profile, registry, country)
-            capabilities.append(CapabilityRecommendation(capability=capability, reason=reason))
+            reason, limit, missing = _none_reason(capability, profile, registry, country, encoder_variant)
+            capabilities.append(CapabilityRecommendation(capability=capability, reason=reason, limit=limit, missing_bytes=missing))
 
     installs = []
     for model in registry.all():
@@ -389,25 +424,78 @@ def recommend(
         shortfall_bytes=shortfall,
         quota_bytes=quota_bytes,
         quota_shortfall_bytes=quota_shortfall,
+        video_notice=_video_notice(capabilities, installs, shortfall, quota_shortfall),
     )
 
 
-def _none_reason(capability: Capability, profile: HardwareProfile, registry: Registry, country: str) -> str:
+def _video_notice(
+    capabilities: Sequence[CapabilityRecommendation], installs: Sequence[RecommendedInstall], shortfall: int, quota_shortfall: int
+) -> VideoNotice | None:
+    """Why no video model can be offered, when more VRAM, RAM, free disk or quota would change that (rule step 7)."""
+    video = [choice for choice in capabilities if choice.capability in VIDEO_CAPABILITIES]
+    if all(choice.model_id is None for choice in video):
+        gaps = [choice for choice in video if choice.limit in ("vram", "ram") and choice.missing_bytes]
+        if not gaps:
+            return None
+        closest = min(gaps, key=lambda choice: choice.missing_bytes or 0)
+        assert closest.limit in ("vram", "ram") and closest.missing_bytes is not None
+        return VideoNotice(limit=closest.limit, missing_bytes=closest.missing_bytes)
+    pending = any(not install.installed and set(install.capabilities) & set(VIDEO_CAPABILITIES) for install in installs)
+    if pending and shortfall > 0:
+        return VideoNotice(limit="disk", missing_bytes=shortfall)
+    if pending and quota_shortfall > 0:
+        return VideoNotice(limit="quota", missing_bytes=quota_shortfall)
+    return None
+
+
+def _memory_gap(
+    capability: Capability, profile: HardwareProfile, registry: Registry, country: str, encoder_variant: str
+) -> tuple[RecommendationLimit, int] | None:
+    """What the closest model offering `capability` lacks to run (rule step 2): its smallest quantization's shortfall of VRAM
+    with `VRAM_RESERVE_MB`, or of RAM with its text encoder and `RAM_RESERVE_MB`, whichever is smaller, in bytes."""
+    vram_mb = max((gpu.vram_total_mb for gpu in profile.gpus), default=0)
+    gaps: list[tuple[int, RecommendationLimit]] = []
+    for model in registry.all():
+        if capability not in model.capabilities or geo_excluded(model.license.geo_exclusions, country):
+            continue
+        sized = [quant for quant in model.quantizations if all(file.size_bytes is not None for file in quant.files)]
+        if not sized:
+            continue
+        weights = min(_weights_mb(quant) for quant in sized)
+        encoder = _model_encoder_mb(registry, model.id, encoder_variant)
+        gaps.append((weights + VRAM_RESERVE_MB - vram_mb, "vram"))
+        gaps.append((weights + encoder + RAM_RESERVE_MB - profile.ram_total_mb, "ram"))
+    if not gaps:
+        return None
+    missing, limit = min(gaps, key=lambda gap: gap[0])
+    return (limit, missing * MIB) if missing > 0 else None
+
+
+def _none_reason(
+    capability: Capability, profile: HardwareProfile, registry: Registry, country: str, encoder_variant: str
+) -> tuple[str, RecommendationLimit, int | None]:
+    """Why no model is recommended for `capability`, what keeps one away and, for VRAM or RAM, how much more it needs."""
     vram_mb = max((gpu.vram_total_mb for gpu in profile.gpus), default=0)
     if not profile.gpus:
-        return "No NVIDIA GPU was found, so no local model is expected to run on this host."
+        return "No NVIDIA GPU was found, so no local model is expected to run on this host.", "no_gpu", None
     if vram_mb < MIN_VRAM_MB:
         return (
             f"The GPU has {_mb(vram_mb)} of VRAM, less than the {_mb(MIN_VRAM_MB)} a local model needs even with offloading, so none is "
-            "recommended."
+            "recommended.",
+            "vram",
+            (MIN_VRAM_MB - vram_mb) * MIB,
         )
     offering = [model for model in registry.all() if capability in model.capabilities]
     if not offering:
-        return f"No model in the registry offers {capability.value}."
+        return f"No model in the registry offers {capability.value}.", "no_model", None
     if all(geo_excluded(model.license.geo_exclusions, country) for model in offering):
-        return f"The licence of every model that offers {capability.value} excludes {country}."
-    return (
+        return f"The licence of every model that offers {capability.value} excludes {country}.", "licence", None
+    reason = (
         f"No model that offers {capability.value} is expected to run here: even its smallest quantization needs more than the "
         f"{_mb(vram_mb)} of VRAM, or more than the {_mb(profile.ram_total_mb)} of RAM together with its text encoder, with room "
         "to spare."
     )
+    gap = _memory_gap(capability, profile, registry, country, encoder_variant)
+    if gap is None:  # no offering model has pinned sizes, so there is nothing to measure
+        return reason, "no_model", None
+    return reason, gap[0], gap[1]

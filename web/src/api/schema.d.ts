@@ -1190,6 +1190,16 @@ export interface components {
         CapabilityRecommendation: {
             capability: components["schemas"]["Capability"];
             /**
+             * Limit
+             * @description With no model: what keeps one away. `no_gpu`: no NVIDIA GPU; `vram`: too little VRAM; `ram`: too little RAM for the offloaded weights with the text encoder and the reserve; `licence`: every model that offers it excludes `settings.country`; `no_model`: no model in the registry offers it. null when a model is recommended
+             */
+            limit?: ("no_gpu" | "vram" | "ram" | "licence" | "no_model") | null;
+            /**
+             * Missing Bytes
+             * @description With `limit` `vram` or `ram`: how much more of it the closest model (its smallest quantization) needs, the rule's reserve included; null otherwise
+             */
+            missing_bytes?: number | null;
+            /**
              * Model Id
              * @description null = no model for this capability is expected to run on the host
              */
@@ -1528,6 +1538,8 @@ export interface components {
              * @enum {string}
              */
             text_encoder_variant: "bf16" | "int8";
+            /** @description Set when no video model (t2v, i2v) can be offered on the host for lack of VRAM, RAM, free disk or quota; null when one can, or when nothing could help (no GPU, licences) */
+            video_notice?: components["schemas"]["VideoNotice"] | null;
         };
         /**
          * InputRole
@@ -2407,6 +2419,11 @@ export interface components {
              * @default DE
              */
             country: string;
+            /**
+             * Dismissed Video Notice
+             * @description The `limit` of the local host's `video_notice` the user dismissed in Setup; the notice shows again when its limit differs. null = none dismissed
+             */
+            dismissed_video_notice?: ("vram" | "ram" | "disk" | "quota") | null;
             /** Kwh Price Eur */
             kwh_price_eur?: number | null;
             /** Model Store Quota Gb */
@@ -2427,6 +2444,8 @@ export interface components {
             budget_eur_per_month?: number | null;
             /** Country */
             country?: string | null;
+            /** Dismissed Video Notice */
+            dismissed_video_notice?: ("vram" | "ram" | "disk" | "quota") | null;
             /** Kwh Price Eur */
             kwh_price_eur?: number | null;
             /** Model Store Quota Gb */
@@ -2565,6 +2584,29 @@ export interface components {
              * @description Denoising steps; null keeps the model's default (always null when the steps are locked)
              */
             steps?: number | null;
+        };
+        /**
+         * VideoNotice
+         * @description Why no video model can be offered on the host (#44): the rule found none that runs, or what it picked does not fit.
+         */
+        VideoNotice: {
+            /**
+             * Dismissed
+             * @description The user dismissed the notice for this `limit` (`settings.dismissed_video_notice`); it shows again once `limit` changes
+             * @default false
+             */
+            dismissed: boolean;
+            /**
+             * Limit
+             * @description `vram` / `ram`: no video model runs with this much VRAM or RAM; `disk` / `quota`: the recommended video model does not fit the free disk of the model store, or its quota
+             * @enum {string}
+             */
+            limit: "vram" | "ram" | "disk" | "quota";
+            /**
+             * Missing Bytes
+             * @description How much more of `limit` it needs, the rule's reserve included
+             */
+            missing_bytes: number;
         };
         /** WorkerEvent */
         WorkerEvent: {

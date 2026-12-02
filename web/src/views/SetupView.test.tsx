@@ -657,3 +657,82 @@ describe('SetupView recommended models opened during an install', () => {
     expect(screen.getByRole('button', { name: 'Calibrate' }).className).toContain('cw-btn--secondary');
   });
 });
+
+describe('SetupView video notice', () => {
+  const MISSING = 553 * 1024 ** 2; // 8 GB of VRAM with 32 GB of RAM: LTX-2.3 Q4_K_M offloaded lacks this much RAM
+  const IMAGES_ONLY: HostRecommendation = {
+    ...RECOMMENDATION,
+    capabilities: [
+      RECOMMENDATION.capabilities[0]!,
+      { capability: 't2v', model_id: null, quant: null, offload: false, reason: 'No model that offers t2v is expected to run here.', limit: 'ram', missing_bytes: MISSING },
+      { capability: 'i2v', model_id: null, quant: null, offload: false, reason: 'No model that offers i2v is expected to run here.', limit: 'ram', missing_bytes: MISSING },
+    ],
+    installs: RECOMMENDATION.installs.filter((install) => install.model_id === 'z-image-turbo'),
+    download_bytes: 15.7 * GB,
+  };
+
+  /** The Setup view against a core that keeps `settings.dismissed_video_notice` across renders, as the core keeps it in its
+   * database across reloads and restarts. */
+  function renderNotice(settings: { dismissed: string | null }, limit: () => 'ram' | 'vram' | 'disk' | 'quota' = () => 'ram') {
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+    const calls = stubApi({
+      'GET /api/v1/system': () => ({ name: 'Cinewright', version: '0.4.0', api_version: '1', data_dir: 'C:/data', bind: '127.0.0.1:8737', engines: [READY] }),
+      'GET /api/v1/hardware': () => HARDWARE,
+      'GET /api/v1/capabilities': () => ({ items: [] }),
+      'GET /api/v1/calibration': () => ({ items: [], running: [] }),
+      'GET /api/v1/recommendations': () => ({
+        items: [{ ...IMAGES_ONLY, video_notice: { limit: limit(), missing_bytes: MISSING, dismissed: settings.dismissed === limit() } }],
+      }),
+      'PATCH /api/v1/settings': (body) => {
+        settings.dismissed = (body as { dismissed_video_notice: string }).dismissed_video_notice;
+        return { country: 'DE', dismissed_video_notice: settings.dismissed };
+      },
+      'POST /api/v1/models/z-image-turbo/install': () => new StatusAnswer(202),
+    });
+    const view = render(
+      <EventsProvider>
+        <SetupView />
+      </EventsProvider>,
+    );
+    return { calls, view };
+  }
+
+  it('explains in plain words why no video model is offered and how much is missing, next to the image recommendation', async () => {
+    renderNotice({ dismissed: null });
+
+    const notice = await screen.findByRole('region', { name: 'No video model for this computer' });
+    expect(notice.textContent).toContain('Video needs more working memory (RAM) than this computer has: about 0.5 GB is missing.');
+    expect(notice.textContent).toContain('With more RAM, video can be offered.');
+    // Images are still recommended and installable.
+    const button = screen.getByRole('button', { name: 'Install recommended models' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+  });
+
+  it('stays dismissed after a reload, because the core stores the dismissal', async () => {
+    const settings = { dismissed: null as string | null };
+    const { calls, view } = renderNotice(settings);
+    const notice = await screen.findByRole('region', { name: 'No video model for this computer' });
+
+    await act(async () => {
+      fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }));
+    });
+    expect(screen.queryByRole('region', { name: 'No video model for this computer' })).toBeNull();
+    expect(calls.filter((call) => call.method === 'PATCH' && call.path === '/api/v1/settings').map((call) => call.body)).toStrictEqual([
+      { dismissed_video_notice: 'ram' },
+    ]);
+
+    // A reload renders the view anew; the notice stays away.
+    view.unmount();
+    renderNotice(settings);
+    await screen.findByText('Z-Image Turbo 6B bf16, in VRAM: its weights fit.');
+    expect(screen.queryByRole('region', { name: 'No video model for this computer' })).toBeNull();
+  });
+
+  it('comes back when the reason changes', async () => {
+    renderNotice({ dismissed: 'ram' }, () => 'disk');
+
+    const notice = await screen.findByRole('region', { name: 'No video model for this computer' });
+    expect(notice.textContent).toContain('The video model needs about 0.5 GB more free space on the drive where Cinewright keeps its models.');
+  });
+});
