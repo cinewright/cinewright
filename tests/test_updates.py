@@ -357,9 +357,9 @@ def test_a_full_disk_is_a_failed_check_that_settings_show(core: Core, monkeypatc
             raise OSError(28, "No space left on device")
         return real_open(self, mode, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "open", full)
-    assert updater.check() is UpdateCheckResult.FAILED
-    monkeypatch.undo()
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "open", full)
+        assert updater.check() is UpdateCheckResult.FAILED
     status = updater.status()
     assert status.last_check_result is UpdateCheckResult.FAILED
     assert "could not be saved" in status.detail and "next check tries again" in status.detail
