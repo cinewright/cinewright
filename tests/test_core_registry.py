@@ -10,7 +10,9 @@ from typing import Any
 import pytest
 import yaml
 from conftest import TEST_IMAGE
+from pydantic import ValidationError
 
+from cinewright.api.schemas import ModelDescriptor
 from cinewright.core.registry import DEFAULT_DIRECTORY, Registry, RegistryError
 
 REVISION = "0123456789abcdef0123456789abcdef01234567"
@@ -375,3 +377,36 @@ def test_duplicate_component_ids_are_an_error():
     component = SharedComponent.model_validate(TEST_SHARED)
     with pytest.raises(RegistryError, match="twice"):
         Registry(shared=[component, component])
+
+
+@pytest.mark.parametrize(
+    ("tiers", "reason"),
+    [
+        ({"draft": {"resolution": "512x512"}, "balanced": {"resolution": "512x512"}}, "quality_tiers lacks best"),
+        (
+            {"draft": {"resolution": "640x640"}, "balanced": {"resolution": "512x512"}, "best": {"resolution": "1024x1024"}},
+            "quality tier draft: 640x640 is not in limits.resolutions",
+        ),
+        (
+            {"draft": {"resolution": "512x512"}, "balanced": {"resolution": "1024x1024"}, "best": {"resolution": "1024x1024"}},
+            "quality tier balanced: resolution must equal defaults.resolution",
+        ),
+        (
+            {"draft": {"resolution": "512x512"}, "balanced": {"resolution": "512x512", "steps": 6}, "best": {"resolution": "512x512"}},
+            "quality tier balanced: steps must equal defaults.steps or stay null",
+        ),
+        (
+            {"draft": {"resolution": "1024x1024"}, "balanced": {"resolution": "512x512"}, "best": {"resolution": "1024x1024"}},
+            "draft has no more pixels than balanced",
+        ),
+    ],
+)
+def test_quality_tiers_are_checked(tiers, reason):
+    with pytest.raises(ValidationError, match=re.escape(reason)):
+        ModelDescriptor.model_validate({**copy.deepcopy(TEST_IMAGE), "quality_tiers": tiers})
+
+
+def test_a_model_with_locked_steps_keeps_tier_steps_null():
+    tiers = {"draft": {"resolution": "512x512", "steps": 2}, "balanced": {"resolution": "512x512"}, "best": {"resolution": "1024x1024"}}
+    with pytest.raises(ValidationError, match="the model locks its steps"):
+        ModelDescriptor.model_validate({**copy.deepcopy(TEST_IMAGE), "locked_steps": True, "quality_tiers": tiers})

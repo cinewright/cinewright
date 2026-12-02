@@ -72,6 +72,11 @@ defaults:
   resolution: 832x480
   frames: 81
   fps: 16
+# Quality tiers (#136) at the model's 16:9 aspect: balanced is the default above; draft also runs fewer steps.
+quality_tiers:
+  draft: {resolution: 672x384, steps: 20}
+  balanced: {resolution: 832x480}
+  best: {resolution: 1280x720}
 source:
   provider: huggingface
   repo: DeepBeepMeep/Wan2.2
