@@ -262,7 +262,10 @@ class ReleaseFeed:
         None yet (HTTP 404 or an empty list) counts as release `tag` still being published, like an installer without a
         SHA-256: GitHub may answer so for a while after a release, and it must not throw away an update verified before.
         """
-        missing = f"GitHub has no build provenance attestation for the installer of {tag or 'the latest release'} yet; it may still be being published."
+        missing = (
+            f"GitHub has no build provenance attestation for the installer of {tag or 'the latest release'} yet; "
+            "it may still be being published."
+        )
         try:
             data = self._get_json(ATTESTATIONS_URL.format(sha256=sha256))
         except UpdateCheckFailed as exc:
