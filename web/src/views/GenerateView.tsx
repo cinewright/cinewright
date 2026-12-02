@@ -231,6 +231,16 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
   // Remix (the request that made a Library asset, with a new seed) or Animate (an image as the start of image-to-video):
   // fill the form once from the hash the Library links to. The image comes from the Library, not from a file.
   useEffect(() => {
+    // Home hands its prompt and chips over as `?prompt=&quality=&aspect=&capability=` (#145).
+    const query = new URLSearchParams(window.location.hash.split('?')[1] ?? '');
+    const handed = query.get('prompt');
+    if (handed) setPrompt(handed);
+    const tier = query.get('quality');
+    if (tier && TIERS.some((item) => item.id === tier)) setQuality(tier as Schemas['QualityTier']);
+    const shape = query.get('aspect');
+    if (shape && ASPECTS.includes(shape as Schemas['Aspect'])) setAspect(shape as Schemas['Aspect']);
+    const wanted = query.get('capability');
+    if (wanted && wanted in CAPABILITIES) setCapability(wanted as Capability);
     const { remix, animate } = startFrom();
     if (!remix && !animate) return;
     const controller = new AbortController();
