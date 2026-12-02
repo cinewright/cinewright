@@ -33,35 +33,42 @@ function aboutGb(bytes: number): string {
   return `about ${Math.max(0.1, Math.round((bytes / GIB) * 10) / 10).toFixed(1)} GB`;
 }
 
-/** Why no video model is offered, and what would change that, without technical terms. */
-function noticeText(notice: Notice): string {
+/** The notice's title: memory keeps video away for good on this computer; disk and quota only until there is room. */
+function noticeTitle(notice: Notice): string {
+  return notice.limit === 'ram' || notice.limit === 'vram' ? 'No video model for this computer' : 'Video cannot be installed yet';
+}
+
+/** Why no video model is offered, and what would change that, without technical terms. `imagesOffered`: an image model is
+ * recommended. */
+function noticeText(notice: Notice, imagesOffered: boolean): string {
   const amount = aboutGb(notice.missing_bytes);
+  const images = imagesOffered ? ', so it recommends images for now' : '';
   switch (notice.limit) {
     case 'ram':
       return (
         `Video needs more working memory (RAM) than this computer has: ${amount} is missing. Cinewright only offers ` +
-        'models that run here, so it recommends images for now. With more RAM, video can be offered.'
+        `models that run here${images}. With more RAM, video can be offered.`
       );
     case 'vram':
       return (
         `Video needs more memory on the graphics card than this one has: ${amount} is missing. Cinewright only offers ` +
-        'models that run here. With a graphics card with more memory, video can be offered.'
+        `models that run here${images}. With a graphics card with more memory, video can be offered.`
       );
     case 'disk':
       return (
-        `The video model needs ${amount} more free space on the drive where Cinewright keeps its models. Free up space ` +
-        'there, then video can be installed.'
+        `The recommended models, video included, need ${amount} more free space on the drive where Cinewright keeps its ` +
+        'models. Free up space there, then video can be installed.'
       );
     case 'quota':
       return (
-        `The video model does not fit into the storage limit for models set in Settings: ${amount} is missing. Raise or ` +
-        'remove the limit in Settings, then video can be installed.'
+        `The recommended models, video included, do not fit into the storage limit for models set in Settings: ${amount} ` +
+        'is missing. Raise or remove the limit in Settings, then video can be installed.'
       );
   }
 }
 
 /** The notice that no video model is offered, until it is dismissed for this reason. */
-function VideoNotice({ notice, onDismissed }: { notice: Notice; onDismissed: () => void }) {
+function VideoNotice({ notice, imagesOffered, onDismissed }: { notice: Notice; imagesOffered: boolean; onDismissed: () => void }) {
   const [hidden, setHidden] = useState<Notice['limit']>();
   const [error, setError] = useState<unknown>();
   if (notice.dismissed || hidden === notice.limit) return null;
@@ -81,9 +88,9 @@ function VideoNotice({ notice, onDismissed }: { notice: Notice; onDismissed: () 
       <div className="cw-banner" role="region" aria-labelledby="video-notice-title">
         <div className="cw-banner__text stack">
           <p id="video-notice-title" className="cw-banner__title">
-            No video model for this computer
+            {noticeTitle(notice)}
           </p>
-          <p className="cw-banner__body">{noticeText(notice)}</p>
+          <p className="cw-banner__body">{noticeText(notice, imagesOffered)}</p>
         </div>
         <div className="cw-banner__actions">
           <button type="button" className="cw-btn cw-btn--secondary cw-btn--sm" onClick={dismiss}>
@@ -209,7 +216,13 @@ export function RecommendedModels({
       ) : null}
       {recommendation ? (
         <div className="stack">
-          {recommendation.video_notice ? <VideoNotice notice={recommendation.video_notice} onDismissed={reload} /> : null}
+          {recommendation.video_notice ? (
+            <VideoNotice
+              notice={recommendation.video_notice}
+              imagesOffered={recommendation.capabilities.some((choice) => choice.capability === 't2i' && choice.model_id != null)}
+              onDismissed={reload}
+            />
+          ) : null}
           <div className="table-wrap">
             <table className="table" aria-label="Recommended model per capability">
               <thead>

@@ -703,6 +703,7 @@ describe('SetupView video notice', () => {
 
     const notice = await screen.findByRole('region', { name: 'No video model for this computer' });
     expect(notice.textContent).toContain('Video needs more working memory (RAM) than this computer has: about 0.5 GB is missing.');
+    expect(notice.textContent).toContain('Cinewright only offers models that run here, so it recommends images for now.');
     expect(notice.textContent).toContain('With more RAM, video can be offered.');
     // Images are still recommended and installable.
     const button = screen.getByRole('button', { name: 'Install recommended models' }) as HTMLButtonElement;
@@ -732,7 +733,9 @@ describe('SetupView video notice', () => {
   it('comes back when the reason changes', async () => {
     renderNotice({ dismissed: 'ram' }, () => 'disk');
 
-    const notice = await screen.findByRole('region', { name: 'No video model for this computer' });
-    expect(notice.textContent).toContain('The video model needs about 0.5 GB more free space on the drive where Cinewright keeps its models.');
+    const notice = await screen.findByRole('region', { name: 'Video cannot be installed yet' });
+    expect(notice.textContent).toContain(
+      'The recommended models, video included, need about 0.5 GB more free space on the drive where Cinewright keeps its models.',
+    );
   });
 });
