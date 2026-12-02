@@ -249,8 +249,8 @@ export const api = {
   /** The first page of jobs in one state, e.g. the running ones before quitting. */
   jobsInState: (state: JobState, signal?: AbortSignal) =>
     request<Schemas['JobList']>('GET', '/api/v1/jobs', { query: { state, limit: PAGE }, signal }),
-  jobs: (cursor?: string, signal?: AbortSignal) =>
-    request<Schemas['JobList']>('GET', '/api/v1/jobs', { query: { cursor, limit: PAGE }, signal }),
+  jobs: (cursor?: string, signal?: AbortSignal, state?: JobState) =>
+    request<Schemas['JobList']>('GET', '/api/v1/jobs', { query: { cursor, limit: PAGE, state }, signal }),
   job: (jobId: string, signal?: AbortSignal) => request<Job>('GET', '/api/v1/jobs/{job_id}', { params: { job_id: jobId }, signal }),
   cancelJob: (jobId: string) => request<Job>('POST', '/api/v1/jobs/{job_id}/cancel', { params: { job_id: jobId } }),
 
