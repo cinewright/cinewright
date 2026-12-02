@@ -907,6 +907,31 @@ export interface components {
             /** Items */
             items: components["schemas"]["Agent"][];
         };
+        /**
+         * Alternative
+         * @description A local way to run a request that did not fit: a patch to the request and the estimate of the patched request.
+         */
+        Alternative: {
+            /** Eta Seconds */
+            eta_seconds?: number | null;
+            /**
+             * Label
+             * @description What the patch does, as a button says it, e.g. `Retry as Balanced`
+             */
+            label: string;
+            params?: components["schemas"]["JobParams"] | null;
+            /**
+             * Patch
+             * @description JSON merge patch (RFC 7396) to apply to the request, e.g. {"quality": "balanced"}
+             */
+            patch: {
+                [key: string]: unknown;
+            };
+            /** Peak Vram Mb */
+            peak_vram_mb?: number | null;
+            route: components["schemas"]["Route"];
+            status?: components["schemas"]["CalibrationStatus"] | null;
+        };
         /** Approval */
         Approval: {
             /**
@@ -1175,6 +1200,11 @@ export interface components {
         };
         /** Estimate */
         Estimate: {
+            /**
+             * Alternatives
+             * @description For an infeasible request: local ways to run it that fit, each with its estimate
+             */
+            alternatives?: components["schemas"]["Alternative"][];
             /** Cost Eur */
             cost_eur?: number | null;
             /** Eta Seconds */
@@ -1451,6 +1481,11 @@ export interface components {
         };
         /** JobError */
         JobError: {
+            /**
+             * Alternatives
+             * @description For `oom`: local ways to run the request that fit, each with its estimate
+             */
+            alternatives?: components["schemas"]["Alternative"][];
             /**
              * Code
              * @description Stable machine code, e.g. `oom`, `engine_failed`, `cancelled`
