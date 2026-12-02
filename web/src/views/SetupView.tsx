@@ -10,7 +10,7 @@ import { useEventsConnected, useJobEvents, useSystemEvents } from '../api/events
 import { CopyValue } from '../components/CopyValue';
 import { CapabilityChip } from '../components/DataClassTag';
 import { ErrorBanner, RetryButton } from '../components/Feedback';
-import { bestResult } from '../components/ModelCard';
+import { lightResult } from '../components/ModelCard';
 import { FailShape, Light, PendingLight, StatusLight } from '../components/StatusLight';
 import { DASH, formatMb, formatSecondsPerStep, formatTimestamp, truncateMiddle } from '../lib/format';
 import { useApi } from '../lib/useApi';
@@ -224,7 +224,7 @@ export function HardwareList({ hardware }: { hardware: HardwareProfile }) {
 }
 
 function detailFor(results: CalibrationResult[], modelId: string, quant: string): string | null {
-  const result = bestResult(results.filter((r) => r.model_id === modelId && r.quant === quant));
+  const result = lightResult(results.filter((r) => r.model_id === modelId && r.quant === quant));
   if (!result) return null;
   // A model that won't run shows the reason; otherwise the measurements, or the detail when nothing was measured.
   if (result.status === 'wont_run') return result.detail ?? null;

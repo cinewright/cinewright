@@ -1,12 +1,14 @@
 """Calibration (#4): benchmark jobs for the installed quantizations on the local host, and the status of each.
 
-A calibration run queues one benchmark job per installed quantization (`installed_models.state = 'installed'`) of every
-registry model that a worker on the local host serves. Each benchmark has a fixed route (model, quantization, local
-host), so an earlier `wont_run` row does not keep the router from measuring it again, and runs at the model's registry
-default resolution (`defaults.resolution`), the only resolution the router's calibration lookup matches for a default
-job. It runs `BENCHMARK_STEPS` denoising steps, or the model's own count where its pipeline locks the schedule
-(`locked_steps`, the distilled LTX-2.3: 8), and the worker stops it after `BENCHMARK_TIME_LIMIT_S`. A model that offers
-only image-to-video gets a fixed test image at the benchmark resolution (`start_image`).
+A calibration run queues benchmark jobs for each installed quantization (`installed_models.state = 'installed'`) of every
+registry model that a worker on the local host serves: one per resolution of the model's quality tiers (`quality_tiers`,
+#136), balanced first (the registry default resolution), then draft and best; tiers that share a resolution share its
+benchmark. Each benchmark has a fixed route (model, quantization, local host), so an earlier `wont_run` row does not keep
+the router from measuring it again. The router uses a tier's row for requests at its resolution and estimates other
+resolutions from the nearest row (`router.calibration_for`). A benchmark runs `BENCHMARK_STEPS` denoising steps, or the
+model's own count where its pipeline locks the schedule (`locked_steps`, the distilled LTX-2.3: 8), and the worker stops
+it after `BENCHMARK_TIME_LIMIT_S`. A model that offers only image-to-video gets a fixed test image at the benchmark
+resolution (`start_image`).
 
 Status, a function of the recorded measurements (`classify_completed`, `classify_failure`):
 
@@ -38,6 +40,7 @@ from cinewright.api.schemas import (
     JobRequest,
     ModelDescriptor,
     Priority,
+    QualityTier,
 )
 from cinewright.core.clock import to_iso
 from cinewright.core.registry import Registry
@@ -68,6 +71,7 @@ class Benchmark:
     capability: Capability
     resolution: str
     steps: int
+    tiers: tuple[QualityTier, ...] = ()
 
     @property
     def needs_image(self) -> bool:
@@ -75,7 +79,8 @@ class Benchmark:
 
     @property
     def label(self) -> str:
-        return f"{self.model.name} {self.quant}"
+        tiers = f" ({', '.join(t.value for t in self.tiers)})" if self.tiers else ""
+        return f"{self.model.name} {self.quant}{tiers}"
 
     def request(self, start_image: str | None) -> JobRequest:
         """The job request: pinned to model and quantization, the benchmark's resolution and steps, batch priority."""
@@ -101,12 +106,15 @@ def benchmark_steps(model: ModelDescriptor) -> int:
     return min(BENCHMARK_STEPS, default) if default is not None else BENCHMARK_STEPS
 
 
-def benchmark_resolution(model: ModelDescriptor) -> str | None:
-    """The registry default resolution; without one, the model's first supported resolution; else None."""
-    resolution = model.defaults.get("resolution")
-    if isinstance(resolution, str) and resolution:
-        return resolution
-    return model.limits.resolutions[0] if model.limits.resolutions else None
+TIER_ORDER = (QualityTier.BALANCED, QualityTier.DRAFT, QualityTier.BEST)  # balanced first: the default jobs' numbers
+
+
+def benchmark_resolutions(model: ModelDescriptor) -> list[tuple[str, tuple[QualityTier, ...]]]:
+    """The resolutions a quantization of the model is benchmarked at, each with the tiers it measures, balanced first."""
+    resolutions: dict[str, list[QualityTier]] = {}
+    for tier in TIER_ORDER:
+        resolutions.setdefault(model.quality_tiers[tier].resolution, []).append(tier)
+    return [(resolution, tuple(tiers)) for resolution, tiers in resolutions.items()]
 
 
 def plan_benchmarks(registry: Registry, installed: set[tuple[str, str]], served: set[tuple[str, str]]) -> tuple[list[Benchmark], list[str]]:
@@ -123,17 +131,18 @@ def plan_benchmarks(registry: Registry, installed: set[tuple[str, str]], served:
                 continue
             label = f"{model.name} {quant.id}"
             capability = next((c for c in BENCHMARK_CAPABILITIES if c in model.capabilities), None)
-            resolution = benchmark_resolution(model)
             bindings = [b for b in model.engines if b.quant == quant.id]
             binding = next((b for b in bindings if (b.engine, b.model_type) in served), None)
             if capability is None:
                 skipped.append(f"{label} offers no capability a benchmark measures ({', '.join(BENCHMARK_CAPABILITIES)}).")
-            elif resolution is None:
-                skipped.append(f"{label} has no default resolution to benchmark at.")
             elif binding is None:
                 skipped.append(f"No worker on this computer serves {label} yet, so it was not benchmarked.")
             else:
-                planned.append(Benchmark(model, quant.id, binding, capability, resolution, benchmark_steps(model)))
+                steps = benchmark_steps(model)
+                planned.extend(
+                    Benchmark(model, quant.id, binding, capability, resolution, steps, tiers)
+                    for resolution, tiers in benchmark_resolutions(model)
+                )
     return planned, skipped
 
 
