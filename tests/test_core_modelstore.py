@@ -430,6 +430,21 @@ def test_a_cancelled_install_registers_no_file_keeps_its_downloads_and_remove_de
     assert list((env.root / STAGING_DIR).iterdir()) == [] and env.rows("SELECT * FROM installed_models") == []
 
 
+def test_remove_deletes_the_downloads_of_a_failed_install_whose_default_variant_changed_since(env):
+    default = ["bf16"]
+    env.store = env.new_store(default_variant=lambda: default[0])
+    url = next(f.url for f in plan_files(env.registry, "z-image-turbo", "int8", "bf16") if f.path == "Qwen3/qwen3_bf16.safetensors")
+    env.hub.cut[url] = 20  # the bf16 text encoder stops halfway, so the first install fails with its part file staged
+    with pytest.raises(ModelStoreError):
+        env.store.install("z-image-turbo", "int8")
+    assert env.store.stored_variant() is None and any((env.root / STAGING_DIR).iterdir())
+
+    default[0] = "int8"  # the recommendation changed meanwhile (free disk dropped)
+    env.store.remove("z-image-turbo", "int8")
+
+    assert list((env.root / STAGING_DIR).iterdir()) == []
+
+
 def test_an_install_without_a_pinned_size_is_refused(env):
     env.registry = Registry(TEST_MODELS)  # test-video pins no size
     store = env.new_store()

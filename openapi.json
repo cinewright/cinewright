@@ -751,6 +751,88 @@
         "title": "CapabilityList",
         "type": "object"
       },
+      "CapabilityRecommendation": {
+        "additionalProperties": false,
+        "description": "The model and quantization recommended for one capability on one host, or none, with the reason.",
+        "properties": {
+          "capability": {
+            "$ref": "#/components/schemas/Capability"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "enum": [
+                  "no_gpu",
+                  "vram",
+                  "ram",
+                  "licence",
+                  "no_model"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With no model: what keeps one away. `no_gpu`: no NVIDIA GPU; `vram`: too little VRAM; `ram`: too little RAM for the offloaded weights with the text encoder and the reserve; `licence`: every model that offers it excludes `settings.country`; `no_model`: no model in the registry offers it. null when a model is recommended",
+            "title": "Limit"
+          },
+          "missing_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With `limit` `vram` or `ram`: how much more of it the closest model (its smallest quantization) needs, the rule's reserve included; null otherwise",
+            "title": "Missing Bytes"
+          },
+          "model_id": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "pattern": "^[a-z0-9]+(?:-[a-z0-9.]+)*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null = no model for this capability is expected to run on the host",
+            "title": "Model Id"
+          },
+          "offload": {
+            "default": false,
+            "description": "Expected to run only with offloading: the weights exceed the VRAM, so WanGP streams them from RAM",
+            "title": "Offload",
+            "type": "boolean"
+          },
+          "quant": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quant"
+          },
+          "reason": {
+            "description": "Why this choice, or why none, in one or two sentences",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "capability",
+          "reason"
+        ],
+        "title": "CapabilityRecommendation",
+        "type": "object"
+      },
       "CastList": {
         "additionalProperties": false,
         "properties": {
@@ -1340,7 +1422,7 @@
                 "type": "null"
               }
             ],
-            "description": "Text encoder variant of the host's models (WanGP `text_encoder_quantization`); null = not chosen yet, `int8` applies",
+            "description": "Text encoder variant of the host's models (WanGP `text_encoder_quantization`); null = not chosen yet: the variant of the installs in progress applies (the first one stores it when it registers), else the variant `GET /recommendations` recommends for the host; that answer's `applied_text_encoder_variant` names the one that applies",
             "title": "Text Encoder Variant"
           },
           "worker_health": {
@@ -1413,6 +1495,122 @@
           }
         },
         "title": "HostPatch",
+        "type": "object"
+      },
+      "HostRecommendation": {
+        "additionalProperties": false,
+        "description": "What suits one host before any calibration, derived from its hardware profile, free disk and the registry's file sizes.\n\nNot measured: calibration results replace it once they exist.",
+        "properties": {
+          "applied_text_encoder_variant": {
+            "description": "The variant the host's installs use, which `download_bytes` and `installs[].size_bytes` are sized with: the host's `text_encoder_variant` when chosen, else the variant of the local store's installs in progress, else the recommended `text_encoder_variant`",
+            "enum": [
+              "bf16",
+              "int8"
+            ],
+            "title": "Applied Text Encoder Variant",
+            "type": "string"
+          },
+          "capabilities": {
+            "description": "One entry each for t2i, t2v and i2v",
+            "items": {
+              "$ref": "#/components/schemas/CapabilityRecommendation"
+            },
+            "title": "Capabilities",
+            "type": "array"
+          },
+          "download_bytes": {
+            "description": "What installing the recommended models still downloads in `applied_text_encoder_variant`, each shared file once; files already in the model store or downloaded count as done",
+            "title": "Download Bytes",
+            "type": "integer"
+          },
+          "free_disk_bytes": {
+            "description": "Free space of the drive of the model store: read for this answer on the local host, the stored profile's `disk_free_mb` on other hosts",
+            "title": "Free Disk Bytes",
+            "type": "integer"
+          },
+          "free_disk_measured": {
+            "description": "true when `free_disk_bytes` was read for this answer",
+            "title": "Free Disk Measured",
+            "type": "boolean"
+          },
+          "host_id": {
+            "title": "Host Id",
+            "type": "string"
+          },
+          "host_name": {
+            "title": "Host Name",
+            "type": "string"
+          },
+          "installs": {
+            "description": "The quantizations of the recommended models, in registry order",
+            "items": {
+              "$ref": "#/components/schemas/RecommendedInstall"
+            },
+            "title": "Installs",
+            "type": "array"
+          },
+          "quota_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The model store quota (`settings.model_store_quota_gb`) the recommendation keeps to; null = no quota, or a host whose model store this core does not manage",
+            "title": "Quota Bytes"
+          },
+          "quota_shortfall_bytes": {
+            "default": 0,
+            "description": "What the recommended models, every file they need counted once at full size, exceed `quota_bytes` by; 0 when they fit or nothing is left to download. Nothing should be installed while it is above 0: one install's quota step would remove another",
+            "title": "Quota Shortfall Bytes",
+            "type": "integer"
+          },
+          "shortfall_bytes": {
+            "description": "Free space missing for the download with the headroom the rule keeps free; 0 when it fits. Nothing should be installed while it is above 0",
+            "title": "Shortfall Bytes",
+            "type": "integer"
+          },
+          "text_encoder_reason": {
+            "title": "Text Encoder Reason",
+            "type": "string"
+          },
+          "text_encoder_variant": {
+            "description": "Recommended text encoder variant (`text_encoder_reason` says why); the host's default while it has none chosen and no install is in progress. It may differ from `applied_text_encoder_variant`",
+            "enum": [
+              "bf16",
+              "int8"
+            ],
+            "title": "Text Encoder Variant",
+            "type": "string"
+          },
+          "video_notice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VideoNotice"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when no video model (t2v, i2v) can be offered on the host for lack of VRAM, RAM, free disk or quota; null when one can, or when nothing could help (no GPU, licences)"
+          }
+        },
+        "required": [
+          "host_id",
+          "host_name",
+          "capabilities",
+          "installs",
+          "text_encoder_variant",
+          "text_encoder_reason",
+          "applied_text_encoder_variant",
+          "download_bytes",
+          "free_disk_bytes",
+          "free_disk_measured",
+          "shortfall_bytes"
+        ],
+        "title": "HostRecommendation",
         "type": "object"
       },
       "InputRole": {
@@ -3541,6 +3739,77 @@
         "title": "RecipeSummary",
         "type": "object"
       },
+      "RecommendationList": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "One per host that is not revoked and has a stored hardware profile",
+            "items": {
+              "$ref": "#/components/schemas/HostRecommendation"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "RecommendationList",
+        "type": "object"
+      },
+      "RecommendedInstall": {
+        "additionalProperties": false,
+        "description": "One quantization the recommendation installs.",
+        "properties": {
+          "capabilities": {
+            "description": "The recommended capabilities it serves",
+            "items": {
+              "$ref": "#/components/schemas/Capability"
+            },
+            "title": "Capabilities",
+            "type": "array"
+          },
+          "install_state": {
+            "$ref": "#/components/schemas/InstallState",
+            "default": "absent",
+            "description": "Its state in the host's model store, as `GET /models` shows it: `downloading` while an install runs or waits for another download; `absent` on hosts without a model store of this core"
+          },
+          "installed": {
+            "description": "Installed and complete in the host's model store (only the local host has one)",
+            "title": "Installed",
+            "type": "boolean"
+          },
+          "model_id": {
+            "maxLength": 80,
+            "pattern": "^[a-z0-9]+(?:-[a-z0-9.]+)*$",
+            "title": "Model Id",
+            "type": "string"
+          },
+          "model_name": {
+            "title": "Model Name",
+            "type": "string"
+          },
+          "quant": {
+            "title": "Quant",
+            "type": "string"
+          },
+          "size_bytes": {
+            "description": "Its files with its shared files in the recommendation's `applied_text_encoder_variant`, each counted once",
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "model_id",
+          "model_name",
+          "quant",
+          "capabilities",
+          "size_bytes",
+          "installed"
+        ],
+        "title": "RecommendedInstall",
+        "type": "object"
+      },
       "Route": {
         "additionalProperties": false,
         "properties": {
@@ -3608,6 +3877,24 @@
             "pattern": "^[A-Z]{2}$",
             "title": "Country",
             "type": "string"
+          },
+          "dismissed_video_notice": {
+            "anyOf": [
+              {
+                "enum": [
+                  "vram",
+                  "ram",
+                  "disk",
+                  "quota"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `limit` of the local host's `video_notice` the user dismissed in Setup; the notice shows again when its limit differs. The core clears it once the notice goes away or names another limit. null = none dismissed",
+            "title": "Dismissed Video Notice"
           },
           "kwh_price_eur": {
             "anyOf": [
@@ -3682,6 +3969,23 @@
               }
             ],
             "title": "Country"
+          },
+          "dismissed_video_notice": {
+            "anyOf": [
+              {
+                "enum": [
+                  "vram",
+                  "ram",
+                  "disk",
+                  "quota"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dismissed Video Notice"
           },
           "kwh_price_eur": {
             "anyOf": [
@@ -4002,6 +4306,40 @@
           "resolution"
         ],
         "title": "TierParams",
+        "type": "object"
+      },
+      "VideoNotice": {
+        "additionalProperties": false,
+        "description": "Why no video model can be offered on the host (#44): the rule found none that runs, or what it picked does not fit.",
+        "properties": {
+          "dismissed": {
+            "default": false,
+            "description": "The user dismissed the notice for this `limit` (`settings.dismissed_video_notice`); it shows again once `limit` changes or the notice goes away and returns",
+            "title": "Dismissed",
+            "type": "boolean"
+          },
+          "limit": {
+            "description": "`vram` / `ram`: no video model runs with this much VRAM or RAM; `disk` / `quota`: the recommended video model does not fit the free disk of the model store, or its quota",
+            "enum": [
+              "vram",
+              "ram",
+              "disk",
+              "quota"
+            ],
+            "title": "Limit",
+            "type": "string"
+          },
+          "missing_bytes": {
+            "description": "How much more of `limit` it needs, the rule's reserve included",
+            "title": "Missing Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "limit",
+          "missing_bytes"
+        ],
+        "title": "VideoNotice",
         "type": "object"
       },
       "WorkerEvent": {
@@ -7270,6 +7608,61 @@
         "summary": "List Recipes",
         "tags": [
           "library"
+        ]
+      }
+    },
+    "/api/v1/recommendations": {
+      "get": {
+        "description": "The models and text encoder variant recommended per host before any calibration, with the reasons.\n\nDerived from each host's hardware profile, the free disk of the drive that holds its model store and the registry's\nfile sizes; never a model whose licence excludes `settings.country`. Not measured: calibration results replace it.\nOne item per host that is not revoked and has a stored hardware profile.",
+        "operationId": "listRecommendations",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecommendationList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Implemented"
+          }
+        },
+        "summary": "List Recommendations",
+        "tags": [
+          "registry"
         ]
       }
     },
