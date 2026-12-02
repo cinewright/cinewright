@@ -1474,6 +1474,21 @@ class Core:
             raise NotFound(f"Asset {sha256} does not exist.")
         return asset_from_row(row)
 
+    def remix_request(self, sha256: str) -> JobRequest:
+        """The request that made the asset, ready to submit again: same prompt, inputs with their roles, tier, aspect and
+        parameters, one variation and a new seed (the seed left open). Refused for an asset no job of this core made."""
+        asset = self.get_asset(sha256)
+        row = self.db.query_one("SELECT request FROM jobs WHERE id = ?", (asset.provenance.job_id,)) if asset.provenance.job_id else None
+        if row is None:
+            raise Conflict(
+                "This asset was not made by a job here (an upload, or its job record is gone), so there is no request to remix; "
+                "use it as a start image instead.",
+                code="not_generated",
+            )
+        request = JobRequest.model_validate_json(row["request"])
+        params = request.params.model_copy(update={"seed": None})
+        return request.model_copy(update={"params": params, "count": 1})
+
     def asset_path(self, sha256: str) -> Path:
         if not self.blobs.exists(sha256):
             raise NotFound(f"The file of asset {sha256} is missing from the asset store.")

@@ -9,7 +9,7 @@ from starlette.concurrency import run_in_threadpool
 from cinewright.api.deps import UPLOAD_MEDIA_TYPES, Core, binary_body, mcp_agent, receive_upload, upload_media_type
 from cinewright.api.problems import PROBLEM_RESPONSE
 from cinewright.api.routes.jobs import AGENT_DESCRIPTION, AGENT_HEADER, AGENT_PATTERN, AUTHORIZATION_DESCRIPTION, CLIENT_HEADER
-from cinewright.api.schemas import Asset, AssetList, ClientKind, DataClass, Provenance
+from cinewright.api.schemas import Asset, AssetList, ClientKind, DataClass, JobRequest, Provenance
 
 router = APIRouter(tags=["assets"], responses={404: PROBLEM_RESPONSE, 422: PROBLEM_RESPONSE})
 
@@ -88,6 +88,18 @@ def get_asset_content(core: Core, sha256: str = ShaPath) -> FileResponse:
         media_type = GENERIC_MEDIA_TYPE
         headers["Content-Disposition"] = f'attachment; filename="{sha256[:12]}.bin"'
     return FileResponse(core.asset_path(sha256), media_type=media_type, headers=headers)
+
+
+@router.get(
+    "/assets/{sha256}/remix-request",
+    response_model=JobRequest,
+    operation_id="getAssetRemixRequest",
+    responses={409: PROBLEM_RESPONSE},
+)
+def get_asset_remix_request(core: Core, sha256: str = ShaPath) -> JobRequest:
+    """The request that made the asset with a new seed and one variation, to submit as is or change first (Remix).
+    409 `not_generated` for an asset no job here made, such as an upload."""
+    return core.remix_request(sha256)
 
 
 @router.get("/assets/{sha256}/provenance", response_model=Provenance, operation_id="getAssetProvenance")

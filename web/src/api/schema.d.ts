@@ -184,6 +184,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/assets/{sha256}/remix-request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Asset Remix Request
+         * @description The request that made the asset with a new seed and one variation, to submit as is or change first (Remix).
+         *     409 `not_generated` for an asset no job here made, such as an upload.
+         */
+        get: operations["getAssetRemixRequest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/calibration": {
         parameters: {
             query?: never;
@@ -1963,8 +1984,11 @@ export interface components {
             negative_prompt?: string | null;
             /** @description null for uploaded inputs and for records stored by earlier releases */
             params?: components["schemas"]["ProvenanceParams"] | null;
-            /** Parents */
-            parents?: string[];
+            /**
+             * Parents
+             * @description The inputs the asset was made from, with their roles
+             */
+            parents?: components["schemas"]["ProvenanceParent"][];
             /** Prompt */
             prompt?: string | null;
             recipe?: components["schemas"]["RecipeRef"] | null;
@@ -2062,6 +2086,19 @@ export interface components {
             resolution?: string | null;
             /** Steps */
             steps?: number | null;
+        };
+        /**
+         * ProvenanceParent
+         * @description An input asset the output was made from, with the role it had in the job.
+         */
+        ProvenanceParent: {
+            /** @description null in records of releases before input roles */
+            role?: components["schemas"]["InputRole"] | null;
+            /**
+             * Sha256
+             * @description Lowercase hex SHA-256
+             */
+            sha256: string;
         };
         /**
          * QualityTier
@@ -3040,6 +3077,58 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    getAssetRemixRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sha256: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobRequest"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -2915,10 +2915,9 @@
             "description": "null for uploaded inputs and for records stored by earlier releases"
           },
           "parents": {
+            "description": "The inputs the asset was made from, with their roles",
             "items": {
-              "description": "Lowercase hex SHA-256",
-              "pattern": "^[0-9a-f]{64}$",
-              "type": "string"
+              "$ref": "#/components/schemas/ProvenanceParent"
             },
             "title": "Parents",
             "type": "array"
@@ -3234,6 +3233,34 @@
           }
         },
         "title": "ProvenanceParams",
+        "type": "object"
+      },
+      "ProvenanceParent": {
+        "additionalProperties": false,
+        "description": "An input asset the output was made from, with the role it had in the job.",
+        "properties": {
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InputRole"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null in records of releases before input roles"
+          },
+          "sha256": {
+            "description": "Lowercase hex SHA-256",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sha256"
+        ],
+        "title": "ProvenanceParent",
         "type": "object"
       },
       "QualityTier": {
@@ -5036,6 +5063,73 @@
           }
         },
         "summary": "Get Asset Provenance",
+        "tags": [
+          "assets"
+        ]
+      }
+    },
+    "/api/v1/assets/{sha256}/remix-request": {
+      "get": {
+        "description": "The request that made the asset with a new seed and one variation, to submit as is or change first (Remix).\n409 `not_generated` for an asset no job here made, such as an upload.",
+        "operationId": "getAssetRemixRequest",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Sha256",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobRequest"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Get Asset Remix Request",
         "tags": [
           "assets"
         ]

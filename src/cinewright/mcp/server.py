@@ -180,6 +180,10 @@ def _tool_functions(api: httpx.AsyncClient | None, public_url: str) -> list[Call
         asset = response.json()
         return {key: asset.get(key) for key in ("sha256", "media_type", "size_bytes", "data_class")}
 
+    async def remix_request(sha256: Sha256) -> dict[str, Any]:
+        """The request that made an asset, with a new seed: change it if you like, then pass it to submit (Remix)."""
+        return await call("GET", f"/assets/{sha256}/remix-request")
+
     async def job_status(job_id: JobId) -> Annotated[CallToolResult, dict[str, Any]]:
         """State, progress, ETA in seconds, output hashes and error of a job; while it runs, its latest preview frame."""
         if job_id in (".", ".."):
@@ -215,7 +219,7 @@ def _tool_functions(api: httpx.AsyncClient | None, public_url: str) -> list[Call
         """List the available cast entries (recurring characters)."""
         return await call("GET", "/cast")
 
-    return [list_capabilities, estimate, submit, upload_asset, job_status, fetch_asset, list_recipes, list_cast]
+    return [list_capabilities, estimate, submit, upload_asset, job_status, fetch_asset, remix_request, list_recipes, list_cast]
 
 
 def _attribution(ctx: Context | None) -> dict[str, str]:

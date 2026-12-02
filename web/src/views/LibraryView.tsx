@@ -4,7 +4,7 @@
 // Delete asks first, as the design requires for deletions; a deleted asset leaves the list and the selection, and keyboard
 // focus moves to the card next to it.
 
-import { Trash2 } from 'lucide-react';
+import { Play, RefreshCw, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { api, ApiError, isSha256, type Asset } from '../api/client';
@@ -149,9 +149,9 @@ export function LibraryView() {
   // The provenance of an asset keeps the hashes of its parents after they were deleted. A parent that is not in the list
   // is looked up once per selection; only a 404 marks it as deleted, not a failed request.
   useEffect(() => {
-    const unknown = (asset?.provenance.parents ?? []).filter(
-      (hash) => isSha256(hash) && !deleted.has(hash) && !assets.some((item) => item.sha256 === hash),
-    );
+    const unknown = (asset?.provenance.parents ?? [])
+      .map((parent) => parent.sha256)
+      .filter((hash) => isSha256(hash) && !deleted.has(hash) && !assets.some((item) => item.sha256 === hash));
     if (unknown.length === 0) return;
     const controller = new AbortController();
     for (const hash of unknown) {
@@ -283,6 +283,18 @@ export function LibraryView() {
                   />
                 ) : null}
                 <div className="library__actions">
+                  {asset.provenance.job_id ? (
+                    <a className="cw-btn cw-btn--secondary cw-btn--sm" href={`#/generate?remix=${asset.sha256}`}>
+                      <RefreshCw strokeWidth={1.5} aria-hidden="true" />
+                      Remix
+                    </a>
+                  ) : null}
+                  {asset.media_type.startsWith('image/') ? (
+                    <a className="cw-btn cw-btn--secondary cw-btn--sm" href={`#/generate?animate=${asset.sha256}`}>
+                      <Play strokeWidth={1.5} aria-hidden="true" />
+                      Animate
+                    </a>
+                  ) : null}
                   <button
                     ref={deleteButton}
                     type="button"

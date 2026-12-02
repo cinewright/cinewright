@@ -32,6 +32,8 @@ export type ModelSummary = Schemas['ModelSummary'];
 export type Priority = Schemas['Priority'];
 export type Progress = Schemas['Progress'];
 export type Provenance = Schemas['Provenance'];
+export type ProvenanceParent = Schemas['ProvenanceParent'];
+export type InputRole = Schemas['InputRole'];
 export type QuotaEviction = Schemas['QuotaEviction'];
 export type Settings = Schemas['Settings'];
 export type SettingsPatch = Schemas['SettingsPatch'];
@@ -257,6 +259,9 @@ export const api = {
     request<Schemas['AssetList']>('GET', '/api/v1/assets', { query: { cursor, limit: PAGE }, signal }),
   /** One asset; `sha256` must already be checked as 64 lowercase hex characters. */
   asset: (sha256: string, signal?: AbortSignal) => request<Asset>('GET', '/api/v1/assets/{sha256}', { params: { sha256 }, signal }),
+  /** The request that made the asset, with a new seed and one variation (Remix); 409 `not_generated` for an upload. */
+  remixRequest: (sha256: string, signal?: AbortSignal) =>
+    request<JobRequest>('GET', '/api/v1/assets/{sha256}/remix-request', { params: { sha256 }, signal }),
   /** Deletes an asset with its file, for good (204); 409 while a job that has not ended uses it, or its file is still open. */
   deleteAsset: (sha256: string) => request<void>('DELETE', '/api/v1/assets/{sha256}', { params: { sha256 } }),
   /** Uploads an input image as the raw body with its media type; a type outside UPLOAD_IMAGE_TYPES is refused before sending. */

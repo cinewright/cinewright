@@ -955,6 +955,13 @@ class ProvenanceClient(Contract):
     agent: str | None = None
 
 
+class ProvenanceParent(Contract):
+    """An input asset the output was made from, with the role it had in the job."""
+
+    sha256: Sha256
+    role: InputRole | None = Field(default=None, description="null in records of releases before input roles")
+
+
 class Provenance(Contract):
     """Sidecar record of one asset. Field order follows the spec; missing values stay null."""
 
@@ -971,9 +978,17 @@ class Provenance(Contract):
     loras: list[ProvenanceLora] = Field(default_factory=list)
     host: ProvenanceHost | None = None
     created_at: datetime
-    parents: list[Sha256] = Field(default_factory=list)
+    parents: list[ProvenanceParent] = Field(default_factory=list, description="The inputs the asset was made from, with their roles")
     job_id: str | None = None
     client: ProvenanceClient | None = None
+
+    @field_validator("parents", mode="before")
+    @classmethod
+    def _parent_objects(cls, value: Any) -> Any:
+        """Records of earlier releases list bare hashes; they read as parents without a role."""
+        if isinstance(value, list):
+            return [{"sha256": item} if isinstance(item, str) else item for item in value]
+        return value
 
 
 class Asset(Contract):
