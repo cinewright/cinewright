@@ -27,7 +27,7 @@ Cinewright is a platform for generating images, video and audio on your own comp
 
 - **Real generation.** Models can be installed, and each job runs the installed quantization it is routed to. On the reference PC (RTX 5080), image-to-video, text-to-video and text-to-image on LTX-2 2.3 Distilled int8 and text-to-image on Z-Image Turbo bf16 were checked with the GPU smoke tool and in the Generate view; an image-to-image test on LTX-2 led to its removal (see [Images from video models](#images-from-video-models)). Wan 2.2 has not been run on real hardware yet. Calibration has not been run on the reference PC yet. Until a model is installed, the worker on WanGP has no model files to serve, so the Generate view reports that no model can run the request.
 - **Image-to-image.** No model in the registry offers it for now, so the Generate view does not list `i2i` (see [Images from video models](#images-from-video-models)). A model made for editing images will add it.
-- **Later phases.** Recipes, cast and presets arrive in phase 2, remote hosts and approvals in phase 3. Their API routes return empty lists or `501 Not Implemented`.
+- **Later phases.** Recipes, cast and presets arrive in phase 2, remote hosts and approvals in phase 4. Their API routes return empty lists or `501 Not Implemented`.
 - **Code signing.** The installer is not code-signed yet, so Windows SmartScreen warns before it runs.
 
 ## Tutorial: run the walking skeleton
