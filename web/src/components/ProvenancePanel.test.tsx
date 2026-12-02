@@ -27,7 +27,7 @@ function provenance(fields: Partial<Provenance> = {}): Provenance {
     schema: 'cinewright.provenance/1',
     asset: { sha256: ASSET, media_type: 'video/mp4', size_bytes: 1024 },
     model: MODEL,
-    parents: [PARENT_1, PARENT_2],
+    parents: [{ sha256: PARENT_1, role: 'start' }, { sha256: PARENT_2 }],
     created_at: '2026-11-25T12:00:00Z',
     job_id: JOB_ID,
     ...fields,
@@ -79,8 +79,11 @@ describe('ProvenancePanel', () => {
     const writes = stubClipboard();
     render(<ProvenancePanel provenance={provenance()} />);
 
-    const parents = cell('Parents');
+    const parents = cell('Made from');
     expect(within(parents).getByTitle(`sha256:${PARENT_1}`).textContent).toBe('sha256:44444444…4444dddd');
+    // Each parent links into the Library and names its role; a parent of an earlier release has no role.
+    expect(within(parents).getByRole('link', { name: 'Start image' }).getAttribute('href')).toBe(`#/library/${PARENT_1}`);
+    expect(within(parents).getByRole('link', { name: 'Input' }).getAttribute('href')).toBe(`#/library/${PARENT_2}`);
     await click(within(parents).getByRole('button', { name: 'Copy parent hash 2 of 2' }));
     await click(within(parents).getByRole('button', { name: 'Copy parent hash 1 of 2' }));
     const job = cell('Job');
@@ -91,9 +94,9 @@ describe('ProvenancePanel', () => {
 
   it('names a single parent plainly and keeps "–" without a button for missing values', () => {
     stubClipboard();
-    render(<ProvenancePanel provenance={provenance({ model: null, parents: [PARENT_1], job_id: null })} />);
+    render(<ProvenancePanel provenance={provenance({ model: null, parents: [{ sha256: PARENT_1, role: 'start' }], job_id: null })} />);
 
-    expect(within(cell('Parents')).getByRole('button', { name: 'Copy parent hash' })).toBeTruthy();
+    expect(within(cell('Made from')).getByRole('button', { name: 'Copy parent hash' })).toBeTruthy();
     for (const term of ['Model hash', 'Job']) {
       expect(cell(term).textContent).toBe('–');
       expect(within(cell(term)).queryByRole('button')).toBeNull();

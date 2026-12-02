@@ -33,6 +33,7 @@ from cinewright.api.schemas import (
     ProvenanceHost,
     ProvenanceModel,
     ProvenanceParams,
+    ProvenanceParent,
     QualityTier,
     Route,
 )
@@ -161,7 +162,7 @@ def record_asset(
             ),
         )
         for parent in provenance.parents:
-            conn.execute("INSERT OR IGNORE INTO asset_parents (asset_sha256, parent_sha256) VALUES (?, ?)", (sha256, parent))
+            conn.execute("INSERT OR IGNORE INTO asset_parents (asset_sha256, parent_sha256) VALUES (?, ?)", (sha256, parent.sha256))
     else:
         tighter = strictest([DataClass(existing["data_class"]), data_class])
         conn.execute("UPDATE assets SET data_class = ? WHERE sha256 = ?", (tighter.value, sha256))
@@ -241,7 +242,7 @@ def output_provenance(
         params=params,
         host=ProvenanceHost(id=host["id"], name=host["name"], kind=HostKind(host["kind"]), gpu=gpu),
         created_at=created_at,
-        parents=request.input_hashes,
+        parents=[ProvenanceParent(sha256=item.sha256, role=item.role) for item in request.inputs],
         job_id=job_id,
         client=ProvenanceClient(kind=client, agent=agent),
     )

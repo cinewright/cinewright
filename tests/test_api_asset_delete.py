@@ -7,7 +7,7 @@ import sys
 import pytest
 from conftest import API, PNG, assert_problem, register_worker, stage
 
-from cinewright.api.schemas import Asset, ClientKind, DataClass, Job, JobRequest, JobState, Lease, WorkerRegistration
+from cinewright.api.schemas import Asset, ClientKind, DataClass, Job, JobRequest, JobState, Lease, ProvenanceParent, WorkerRegistration
 from cinewright.core import core as core_module
 from cinewright.core.assets import BlobStore
 from cinewright.core.errors import Invalid
@@ -157,9 +157,9 @@ def test_a_derived_asset_still_loads_after_its_parent_was_deleted(client):
 
     derived = client.get(f"{API}/assets/{output_sha}")
     assert derived.status_code == 200, derived.text
-    assert Asset.model_validate(derived.json()).provenance.parents == [input_sha]  # the provenance stays as it was
+    assert Asset.model_validate(derived.json()).provenance.parents == [ProvenanceParent(sha256=input_sha, role="start")]  # stays
     sidecar = client.get(f"{API}/assets/{output_sha}/provenance")
-    assert sidecar.status_code == 200 and sidecar.json()["parents"] == [input_sha]
+    assert sidecar.status_code == 200 and sidecar.json()["parents"] == [{"sha256": input_sha, "role": "start"}]
     assert client.get(f"{API}/assets/{output_sha}/content").content == OUTPUT
     assert core.db.query("SELECT * FROM asset_parents WHERE parent_sha256 = ?", (input_sha,)) == []
 

@@ -51,11 +51,20 @@ const ESTIMATE_DELAY_MS = 300;
 
 type EstimateState = { status: 'idle' } | { status: 'loading' } | { status: 'done'; estimate: Estimate } | { status: 'error'; error: unknown };
 
-/** An uploaded input image, the file it came from, and the strictest data class it is stored with. */
+/**
+ * An input image, the file it came from (null for an asset taken from the Library by Remix or Animate), and the
+ * strictest data class it is stored with.
+ */
 interface InputImage {
   asset: Asset;
-  file: File;
+  file: File | null;
   dataClass: DataClass;
+}
+
+/** `#/generate?remix=<sha256>` or `#/generate?animate=<sha256>`: the asset Generate starts from. */
+function startFrom(hash: string = window.location.hash): { remix: string | null; animate: string | null } {
+  const query = new URLSearchParams(hash.split('?')[1] ?? '');
+  return { remix: query.get('remix'), animate: query.get('animate') };
 }
 
 function stricter(a: DataClass, b: DataClass): DataClass {
@@ -97,6 +106,10 @@ export function GenerateView() {
   const [routed, setRouted] = useState<{ capability: Capability; modelId: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<unknown>();
+  // Kept from a Remix, which has no fields here yet (the Create workspace adds them, #144).
+  const [quality, setQuality] = useState<Schemas['QualityTier']>('balanced');
+  const [aspect, setAspect] = useState<Schemas['Aspect'] | null>(null);
+  const [startError, setStartError] = useState<unknown>();
   const tracked = useTrackedJob();
   // True after a user edit; a snap caused by a route change clears it, so that snap cannot start another one.
   const snapArmed = useRef(true);
@@ -164,10 +177,63 @@ export function GenerateView() {
       data_class: dataClass,
       inputs: needsImage && image ? [{ sha256: image.asset.sha256, role: 'start' }] : [],
       params,
-      quality: 'balanced', // tier picker and variations arrive with the Create workspace (#144)
+      quality, // tier picker and variations arrive with the Create workspace (#144)
+      aspect,
       count: 1,
     };
-  }, [trimmedPrompt, seed, framesBlocker, resolution, stillImage, frames, fps, selectedCapability, pinned, priority, dataClass, needsImage, image]);
+  }, [
+    trimmedPrompt,
+    seed,
+    framesBlocker,
+    resolution,
+    stillImage,
+    frames,
+    fps,
+    selectedCapability,
+    pinned,
+    priority,
+    dataClass,
+    needsImage,
+    image,
+    quality,
+    aspect,
+  ]);
+
+  // Remix (the request that made a Library asset, with a new seed) or Animate (an image as the start of image-to-video):
+  // fill the form once from the hash the Library links to. The image comes from the Library, not from a file.
+  useEffect(() => {
+    const { remix, animate } = startFrom();
+    if (!remix && !animate) return;
+    const controller = new AbortController();
+    const useImage = (sha256: string) =>
+      api.asset(sha256, controller.signal).then((asset) => {
+        setImage({ asset, file: null, dataClass: asset.data_class });
+        setDataClass((current) => stricter(current, asset.data_class));
+      });
+    const started = remix
+      ? Promise.all([api.remixRequest(remix, controller.signal), api.asset(remix, controller.signal)]).then(([request, made]) => {
+          const params = request.params ?? {};
+          setPrompt(request.prompt);
+          setCapability(request.capability);
+          // Explicit fields need their model's limits to stay: pin the model that made the asset when the request did not.
+          const explicit = params.resolution != null || params.frames != null || params.fps != null;
+          setModelId(request.model ?? (explicit ? (made.provenance.model?.id ?? '') : ''));
+          setResolution(params.resolution ?? '');
+          setFramesText(params.frames != null ? String(params.frames) : '');
+          setFps(params.fps != null ? String(params.fps) : '');
+          setPriority(request.priority ?? 'interactive');
+          setDataClass(request.data_class ?? 'private');
+          setQuality(request.quality ?? 'balanced');
+          setAspect(request.aspect ?? null);
+          const startInput = (request.inputs ?? []).find((item) => item.role === 'start');
+          return startInput ? useImage(startInput.sha256) : undefined;
+        })
+      : (setCapability('i2v'), useImage(animate as string));
+    started.catch((error: unknown) => {
+      if (!isAbort(error)) setStartError(error);
+    });
+    return () => controller.abort();
+  }, []);
   const requestKey = request ? JSON.stringify(request) : '';
 
   useEffect(() => {
@@ -276,7 +342,7 @@ export function GenerateView() {
   // the same file again (the core tightens the stored class). Its answer stores at least the selected class, so the
   // condition ends; a failed repeat upload drops the image, so nothing retries in a loop.
   useEffect(() => {
-    if (needsImage && image && imageTooLoose && uploading === null) upload(image.file, dataClass, true);
+    if (needsImage && image?.file && imageTooLoose && uploading === null) upload(image.file, dataClass, true);
     // `upload` is a new closure on every render; these values decide when to upload.
   }, [needsImage, image, imageTooLoose, uploading, dataClass]);
 
@@ -284,6 +350,8 @@ export function GenerateView() {
   if (!trimmedPrompt) blocker = 'Enter a prompt';
   else if (seed === undefined) blocker = 'Seed must be a whole number';
   else if (framesBlocker) blocker = framesBlocker;
+  else if (needsImage && image && !image.file && imageTooLoose)
+    blocker = `Choose the ${imageLabel.toLowerCase()} file to store it as ${dataClass}`; // a Library image has no file to send again
   else if (needsImage && (uploading !== null || imageTooLoose)) blocker = `Uploading the ${imageLabel.toLowerCase()}`;
   else if (needsImage && !image) blocker = `Add ${selectedCapability === 'i2v' ? 'a start' : 'an input'} image`;
   else if (submitting) blocker = 'Submitting';
@@ -327,6 +395,7 @@ export function GenerateView() {
 
       {capabilities.error ? <ErrorBanner title="Could not load capabilities" error={capabilities.error} /> : null}
       {models.error ? <ErrorBanner title="Could not load models" error={models.error} /> : null}
+      {startError ? <ErrorBanner title="Could not start from the Library asset" error={startError} /> : null}
 
       <div className="generate">
         <form className="panel stack" onSubmit={submit} noValidate>

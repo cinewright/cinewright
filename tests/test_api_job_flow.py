@@ -127,10 +127,10 @@ def test_full_job_flow_as_a_worker(client):
         "aspect": None,
     }
     assert provenance.params.model_dump() == expected
-    assert (provenance.prompt, provenance.seed, provenance.parents, provenance.job_id) == (
+    assert (provenance.prompt, provenance.seed, [p.model_dump() for p in provenance.parents], provenance.job_id) == (
         "a lighthouse at dusk",
         granted.seed,
-        [input_sha],
+        [{"sha256": input_sha, "role": "start"}],
         job.id,
     )
     assert (provenance.host.id, provenance.host.kind, provenance.host.gpu) == ("local", "local", "NVIDIA GeForce RTX 5080")
@@ -470,3 +470,43 @@ def test_count_queues_one_job_per_variation_with_consecutive_seeds_under_one_gen
     assert client.get(f"{API}/jobs/{single.id}").json()["state"] == "queued"  # another generation stays
     assert_problem(client.post(f"{API}/generations/{'0' * 32}/cancel"), 404)
     assert_problem(client.post(f"{API}/jobs", json={"capability": "t2i", "prompt": "x", "count": 5}), 422)
+
+
+def test_remix_request_rebuilds_the_request_with_a_new_seed_and_the_inputs_roles(client):
+    auth = register_worker(client)
+    upload = client.post(f"{API}/assets", content=PNG, headers={"Content-Type": "image/png"}).json()["sha256"]
+    submit(
+        client,
+        capability="i2i",
+        prompt="the lighthouse at night",
+        inputs=[{"sha256": upload, "role": "start"}],
+        quality="draft",
+        aspect="1:1",
+        count=2,
+        params={"seed": 9, "steps": 3},
+    )
+    _, output = run_job(client, auth)
+
+    remix = client.get(f"{API}/assets/{output}/remix-request")
+    assert remix.status_code == 200, remix.text
+    body = remix.json()
+    assert (body["capability"], body["prompt"], body["quality"], body["aspect"], body["count"]) == (
+        "i2i",
+        "the lighthouse at night",
+        "draft",
+        "1:1",
+        1,
+    )
+    assert body["inputs"] == [{"sha256": upload, "role": "start"}]
+    assert (body["params"]["seed"], body["params"]["steps"]) == (None, 3)  # a new seed; the explicit steps stay
+    assert client.post(f"{API}/estimate", json=body).status_code == 200  # ready to send as is
+
+    problem = assert_problem(client.get(f"{API}/assets/{upload}/remix-request"), 409)
+    assert problem.model_dump()["code"] == "not_generated"
+    assert_problem(client.get(f"{API}/assets/{'0' * 64}/remix-request"), 404)
+
+
+def test_provenance_of_earlier_releases_lists_parents_without_a_role():
+    record = {"schema": "cinewright.provenance/1", "asset": {"sha256": "a" * 64, "media_type": "image/png", "size_bytes": 1}}
+    provenance = Provenance.model_validate({**record, "created_at": "2026-11-01T00:00:00Z", "parents": ["b" * 64]})
+    assert [(p.sha256, p.role) for p in provenance.parents] == [("b" * 64, None)]

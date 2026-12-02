@@ -18,7 +18,17 @@ from cinewright.api.deps import UPLOAD_MEDIA_TYPES
 from cinewright.mcp.server import CLIENT_HEADER, MAX_UPLOAD_BYTES, authorization, build_mcp_app, tool_surface
 from cinewright_worker.engines.mock import encode_png
 
-TOOLS = ["estimate", "fetch_asset", "job_status", "list_capabilities", "list_cast", "list_recipes", "submit", "upload_asset"]
+TOOLS = [
+    "estimate",
+    "fetch_asset",
+    "job_status",
+    "list_capabilities",
+    "list_cast",
+    "list_recipes",
+    "remix_request",
+    "submit",
+    "upload_asset",
+]
 PNG = encode_png(2, 2, bytes(range(12)))
 SHA = hashlib.sha256(PNG).hexdigest()
 PREVIEW = {"media_type": "image/png", "data_base64": base64.b64encode(PNG).decode("ascii")}
@@ -85,6 +95,8 @@ class FakeAPI:
             return httpx.Response(200, json=job(self.job_state))
         if route == ("GET", "/api/v1/jobs/job-1/preview") and self.preview is not None:
             return httpx.Response(200, json=self.preview)
+        if route == ("GET", f"/api/v1/assets/{SHA}/remix-request"):
+            return httpx.Response(200, json={**REQUEST, "params": {**REQUEST["params"], "seed": None}})
         if route == ("GET", f"/api/v1/assets/{SHA}"):
             return httpx.Response(200, json=self.asset)
         if route == ("GET", f"/api/v1/assets/{SHA}/content"):
@@ -207,6 +219,13 @@ async def test_submit_with_variations_returns_every_job_of_the_generation(api):
     assert result == {"job_id": "job-1", "state": "queued", "generation_id": "job-1", "job_ids": ["job-1", "job-2"]}
     assert json.loads(api.requests[0].content)["count"] == 2
     assert (api.requests[1].url.path, api.requests[1].url.params["generation_id"]) == ("/api/v1/jobs", "job-1")
+
+
+@pytest.mark.anyio
+async def test_remix_request_returns_the_request_that_made_an_asset(api):
+    remix = await call(make_app(api), "remix_request", {"sha256": SHA})
+    assert remix["prompt"] == REQUEST["prompt"] and remix["params"]["seed"] is None
+    assert api.requests[-1].url.path == f"/api/v1/assets/{SHA}/remix-request"
 
 
 @pytest.mark.anyio
