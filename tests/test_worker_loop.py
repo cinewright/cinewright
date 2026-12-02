@@ -44,6 +44,7 @@ class FakeCore:
         self.inputs: dict[str, bytes] = {}
         self.registrations: list[schemas.WorkerRegistration] = []
         self.heartbeats: list[schemas.Heartbeat] = []
+        self.lease_requests: list[schemas.LeaseRequest] = []
         self.events: list[schemas.WorkerEvent] = []
         self.event_posts = 0
         self.uploads: dict[str, tuple[str, bytes]] = {}
@@ -140,6 +141,7 @@ class FakeCore:
         if method == "POST" and path == "/lease":
             lease_request = parse(schemas.LeaseRequest, body, request)
             with self.lock:
+                self.lease_requests.append(lease_request)
                 job = self.queue.pop(0) if self.queue else None
             if job is None:
                 time.sleep(min(lease_request.wait_seconds, 0.05))
@@ -336,6 +338,29 @@ def test_the_jobs_loras_reach_the_engine_as_the_core_resolved_them(core, tmp_pat
     _, thread, _ = start_loop(core, tmp_path, adapter=adapter, once=True)
     wait_closed(core, thread)
     assert [job.loras for job in adapter.jobs] == [(("test-style.safetensors", 0.6),)]
+
+
+def test_the_worker_reports_the_model_its_engine_holds_and_the_load_time_of_each_switch(core, tmp_path):
+    """#170: lease requests and heartbeats name the held model; a completion carries the load time of a job that loaded."""
+    adapter = MockAdapter(load_seconds=0.05)
+    core.queue += [make_job("job-1"), make_job("job-2", "mock-video"), make_job("job-3", "mock-video")]
+    for job in core.queue:
+        job.params.steps = 1
+    stop = threading.Event()
+    loop, thread, _ = start_loop(core, tmp_path, adapter=adapter, stop_event=stop)
+    deadline = time.monotonic() + 10
+    while len(core.completed) < 3:
+        assert time.monotonic() < deadline, core.failed
+        time.sleep(0.02)
+    stop.set()
+    thread.join(timeout=10)
+    assert [completion.load_seconds for completion in core.completed] == [0.05, 0.05, None]  # job-3 found mock-video loaded
+    reported = [(r.loaded_model.engine_model, r.loaded_model.quant) if r.loaded_model else None for r in core.lease_requests]
+    assert reported[:3] == [None, ("mock-image", "bf16"), ("mock-video", "bf16")]
+    assert all("loaded_model" in request.model_fields_set for request in core.lease_requests)  # always sent, also as null
+    assert adapter.loads == [("mock-image", "bf16"), ("mock-video", "bf16")]
+    # The heartbeat body names the held model too.
+    assert loop._health()["loaded_model"] == {"engine_model": "mock-video", "quant": "bf16"}
 
 
 def test_an_adapter_that_reports_no_extras_completes_without_them(core, tmp_path):

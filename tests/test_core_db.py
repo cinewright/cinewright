@@ -25,6 +25,7 @@ def test_bundled_migrations_apply_once(tmp_path):
             "0008_library_index",
             "0009_retry_backoff",
             "0010_loras",
+            "0011_model_loads",
         ]
         assert db.migrate() == []
         assert db.query_one("PRAGMA journal_mode")[0] == "wal"
@@ -95,7 +96,14 @@ def test_migration_0006_names_every_stored_input_as_the_start_input(tmp_path):
                 "VALUES (?, 'queued', 'interactive', 'i2v', 'private', ?, 'ui', '2026-12-01T00:00:00Z')",
                 (job_id, json.dumps(request)),
             )
-        assert db.migrate() == ["0006_input_roles", "0007_generations", "0008_library_index", "0009_retry_backoff", "0010_loras"]
+        assert db.migrate() == [
+            "0006_input_roles",
+            "0007_generations",
+            "0008_library_index",
+            "0009_retry_backoff",
+            "0010_loras",
+            "0011_model_loads",
+        ]
         stored = {row["id"]: json.loads(row["request"]) for row in db.query("SELECT id, request FROM jobs")}
         assert stored["old"]["inputs"] == [{"sha256": "a" * 64, "role": "start"}, {"sha256": "b" * 64, "role": "start"}]
         assert stored["none"]["inputs"] == []
@@ -118,7 +126,7 @@ def test_migration_0008_indexes_the_prompts_of_existing_assets_and_keeps_the_ind
             "VALUES (?, 'image/png', 1, 'private', ?, '2026-12-01T00:00:00Z')"
         )
         db.execute(insert, ("a" * 64, json.dumps({"prompt": "A lighthouse at dusk"})))
-        assert db.migrate() == ["0008_library_index", "0009_retry_backoff", "0010_loras"]
+        assert db.migrate() == ["0008_library_index", "0009_retry_backoff", "0010_loras", "0011_model_loads"]
         db.execute(insert, ("b" * 64, json.dumps({"prompt": "Red coupé at sunset"})))
         db.execute(insert, ("c" * 64, json.dumps({})))  # an upload has no prompt
 

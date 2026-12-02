@@ -146,7 +146,7 @@ class WorkerLoop:
                 if not self._wait_engine_idle():
                     break
                 try:
-                    job = self.client.lease(self.lease_wait)
+                    job = self.client.lease(self.lease_wait, self._loaded_model())
                 except ProtocolError as exc:
                     if exc.status == 401:
                         log.error("The core no longer accepts this worker (%s); exiting.", exc)
@@ -264,6 +264,13 @@ class WorkerLoop:
             self.stop.wait(self.poll_interval)
         return False
 
+    def _loaded_model(self) -> dict[str, str] | None:
+        """The model the engine holds now, as the lease request reports it; None when it holds none or cannot say."""
+        try:
+            return _loaded_body(self.adapter.health().loaded_model)
+        except Exception:  # noqa: BLE001 - a broken engine holds nothing the core could count on
+            return None
+
     def _health(self) -> dict[str, Any]:
         try:
             health = self.adapter.health()
@@ -352,8 +359,8 @@ class WorkerLoop:
         status, reason = self._follow(job, engine_job_id, probe)
         if status.state == "succeeded":
             if probe is not None:
-                return self._finish_benchmark(job, probe)
-            return self._finish(job, engine_job_id, status.accepted_extra)
+                return self._finish_benchmark(job, probe, status.load_seconds)
+            return self._finish(job, engine_job_id, status.accepted_extra, status.load_seconds)
         engine_error = status.state == "failed" and status.error_code not in UNSPECIFIC_ENGINE_CODES
         if not engine_error and (status.state == "cancelled" or reason is not None):
             # A failure of the engine's own (`oom`) that ended the job before a requested stop took effect is reported as
@@ -458,7 +465,9 @@ class WorkerLoop:
             del pending[:-MAX_EVENTS_PER_POST]  # keep the newest for the next attempt
         return cancel, preempt
 
-    def _finish(self, job: dict[str, Any], engine_job_id: str, accepted_extra: tuple[str, ...] | None = None) -> None:
+    def _finish(
+        self, job: dict[str, Any], engine_job_id: str, accepted_extra: tuple[str, ...] | None = None, load_seconds: float | None = None
+    ) -> None:
         try:
             files = self.adapter.fetch_outputs(engine_job_id)
         except Exception as exc:  # noqa: BLE001
@@ -482,16 +491,22 @@ class WorkerLoop:
         # The contract allows 100 keys of at most 64 characters; a longer list would get the whole completion refused.
         accepted = None if accepted_extra is None else [key for key in accepted_extra if 0 < len(key) <= 64][:100]
         self._close(
-            job, "completed", lambda: self.client.complete(job["job_id"], job["lease_id"], completed, self._engine_version, accepted)
+            job,
+            "completed",
+            lambda: self.client.complete(
+                job["job_id"], job["lease_id"], completed, self._engine_version, accepted, load_seconds=load_seconds
+            ),
         )
 
-    def _finish_benchmark(self, job: dict[str, Any], probe: benchmark.BenchmarkProbe) -> None:
+    def _finish_benchmark(self, job: dict[str, Any], probe: benchmark.BenchmarkProbe, load_seconds: float | None = None) -> None:
         """Complete a benchmark with its measurements; the engine's outputs are dropped with the job's work folder."""
         measurements = probe.measurements(self._take_peak_vram(job))
         self._close(
             job,
             "completed",
-            lambda: self.client.complete(job["job_id"], job["lease_id"], [], self._engine_version, None, measurements=measurements),
+            lambda: self.client.complete(
+                job["job_id"], job["lease_id"], [], self._engine_version, None, measurements=measurements, load_seconds=load_seconds
+            ),
         )
 
     def _fail(self, job: dict[str, Any], code: str, message: str, *, retryable: bool = False) -> None:
@@ -567,7 +582,15 @@ def _health_body(health: EngineHealth) -> dict[str, Any]:
         "vram_used_mb": health.vram_used_mb,
         "vram_total_mb": health.vram_total_mb,
         "detail": health.detail,
+        "loaded_model": _loaded_body(health.loaded_model),
     }
+
+
+def _loaded_body(loaded: tuple[str, str] | None) -> dict[str, str] | None:
+    """The `LoadedModel` of an engine's `(engine model, quantization)`; None when it holds none or reports nonsense."""
+    if not loaded or len(loaded) != 2 or not all(isinstance(part, str) and part for part in loaded):
+        return None
+    return {"engine_model": loaded[0][:200], "quant": loaded[1][:64]}
 
 
 def _preview_event(path: str) -> dict[str, Any] | None:

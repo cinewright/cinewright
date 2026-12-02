@@ -2,9 +2,11 @@
 
 A worker leases the next `queued` job whose route it can serve (same host and engine, engine model
 in the worker's list): interactive before batch, then oldest first. Among batch jobs, those of the
-model and quantization the worker ran last go first, so the engine need not load another model; at
-most `max_bundled` leases in a row pass an older batch job this way. Interactive jobs are never
-reordered. A lease lasts `lease_seconds` and is extended by every authenticated worker call for the
+engine model and quantization the worker's engine holds go first, so it need not load another model
+(#170); at most `max_bundled` leases in a row pass an older batch job this way. The worker reports
+the model it holds with each lease request (`LeaseRequest.loaded_model`; none after a failed load or
+a release); a request that leaves it out counts the model of the worker's latest lease. Interactive
+jobs are never reordered. A lease lasts `lease_seconds` and is extended by every authenticated worker call for the
 job and by the worker's heartbeat; an expired lease puts the job back into the queue, or fails it
 after `max_attempts` leases.
 
@@ -31,6 +33,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from types import EllipsisType
 from typing import Any
 from uuid import uuid4
 
@@ -145,10 +148,11 @@ class Scheduler:
         self.retry_backoff_s = retry_backoff_s
         self.max_bundled = max_bundled
         self.wakeup = Notifier()
-        # Per worker: the (model id, quantization) of its latest lease, and how many leases in a row passed an older batch
-        # job for it. Kept in memory and changed only after a lease committed (`Tx.after_commit`), which the core runs
-        # while it still holds the lock that serializes its write transactions.
-        self._loaded: dict[str, tuple[str, str]] = {}
+        # Per worker: the (engine model, quantization) its engine holds, as it reported or as its latest lease implies, and
+        # how many leases in a row passed an older batch job for it. Kept in memory and changed only after a lease
+        # committed (`Tx.after_commit`), which the core runs while it still holds the lock that serializes its write
+        # transactions.
+        self._loaded: dict[str, tuple[str, str] | None] = {}
         self._bundled: dict[str, int] = {}
 
     def serves(self, worker: WorkerRecord, route: Route) -> bool:
@@ -160,14 +164,23 @@ class Scheduler:
             and binding.model_type in worker.models
         )
 
-    def lease_next(self, tx: Tx, worker: WorkerRecord, *, abandon: bool = True) -> sqlite3.Row | None:
-        """Lease the next job the worker serves; first release its abandoned jobs unless `abandon` is False."""
+    def lease_next(
+        self, tx: Tx, worker: WorkerRecord, *, abandon: bool = True, loaded: tuple[str, str] | None | EllipsisType = ...
+    ) -> sqlite3.Row | None:
+        """Lease the next job the worker serves; first release its abandoned jobs unless `abandon` is False.
+
+        `loaded` is the (engine model, quantization) the worker's engine holds as it asks, None for none; `...` (not
+        reported) keeps the model of its latest lease.
+        """
         if abandon:
             self.abandon(tx, worker.id)
         candidates = [(row, route) for row, route in self._ready(tx) if self.serves(worker, route)]
         if not candidates:
+            if loaded is not ...:
+                tx.after_commit.append(lambda: self._loaded.__setitem__(worker.id, loaded))
             return None
-        job_id, remember = self._pick(worker.id, candidates)
+        held = self._loaded.get(worker.id) if loaded is ... else loaded
+        job_id, remember = self._pick(worker.id, candidates, held)
         tx.after_commit.append(remember)  # a rolled-back lease leaves the bundling state as it was
         transition(
             tx,
@@ -193,25 +206,30 @@ class Scheduler:
         ).fetchall()
         return [(row, Route.model_validate_json(row["route"])) for row in rows]
 
-    def _pick(self, worker_id: str, candidates: list[tuple[sqlite3.Row, Route]]) -> tuple[str, Callable[[], None]]:
-        """The job to lease from the worker's candidates (in lease order); bundles batch jobs by the model it ran last.
+    def _engine_model(self, route: Route) -> tuple[str, str] | None:
+        binding = self.registry.binding(route.model_id, route.quant, route.engine)
+        return (binding.model_type, route.quant) if binding is not None else None
 
-        An interactive candidate always comes first and is taken as it is. Among batch jobs, the oldest one of the worker's
-        latest model and quantization goes before older jobs of other models, at most `max_bundled` times in a row.
-        Returns the job id and the change of the bundling state, to apply once the lease committed.
+    def _pick(
+        self, worker_id: str, candidates: list[tuple[sqlite3.Row, Route]], held: tuple[str, str] | None
+    ) -> tuple[str, Callable[[], None]]:
+        """The job to lease from the worker's candidates (in lease order); bundles batch jobs by the model it holds.
+
+        An interactive candidate always comes first and is taken as it is. Among batch jobs, the oldest one of the engine
+        model and quantization the worker holds (`held`) goes before older jobs of other models, at most `max_bundled`
+        times in a row. Returns the job id and the change of the bundling state, to apply once the lease committed.
         """
         first, route = candidates[0]
         chosen = first
         bundled = self._bundled.get(worker_id, 0)
         if first["priority"] == Priority.BATCH.value:
-            loaded = self._loaded.get(worker_id)
-            same = next((c for c in candidates if (c[1].model_id, c[1].quant) == loaded), None)
+            same = next((c for c in candidates if held is not None and self._engine_model(c[1]) == held), None)
             if same is not None and same[0] is not first and bundled < self.max_bundled:
                 chosen, route = same
                 bundled += 1
             else:
                 bundled = 0
-        model = (route.model_id, route.quant)
+        model = self._engine_model(route)
 
         def remember() -> None:
             self._loaded[worker_id] = model

@@ -1023,6 +1023,11 @@ class Estimate(Contract):
     feasible: bool
     route: Route | None = None
     eta_seconds: float | None = None
+    load_seconds: float | None = Field(
+        default=None,
+        description="The part of `eta_seconds` the worker spends loading the route's model, which it does not hold (#170); "
+        "null when it holds it or the load time was not measured yet",
+    )
     peak_vram_mb: int | None = Field(
         default=None, description="Peak VRAM the calibration measured at the job's resolution; null when not measured there"
     )
@@ -1168,11 +1173,22 @@ class MediaKind(StrEnum):
 # --------------------------------------------------------------------------- hosts, approvals
 
 
+class LoadedModel(Contract):
+    """The model an engine holds loaded (in VRAM or its RAM offload), by its engine-side id and quantization."""
+
+    engine_model: str = Field(min_length=1, max_length=200, description="Engine model id, e.g. Wan2GP `model_type`")
+    quant: str = Field(min_length=1, max_length=64)
+
+
 class WorkerHealth(Contract):
     state: Literal["starting", "ready", "busy", "failed"]
     vram_used_mb: int | None = None
     vram_total_mb: int | None = None
     detail: str | None = None
+    loaded_model: LoadedModel | None = Field(
+        default=None,
+        description="The model the worker's engine holds now; a job for another model loads its own first (#170). null = none",
+    )
 
 
 class TextEncoderSwitch(Contract):
@@ -1492,6 +1508,11 @@ class HeartbeatAck(Contract):
 
 class LeaseRequest(Contract):
     wait_seconds: float = Field(default=0, ge=0, le=30, description="Long-poll up to this many seconds")
+    loaded_model: LoadedModel | None = Field(
+        default=None,
+        description="The model the engine holds as the worker asks (null = none); batch jobs for it go first (#170). "
+        "Left out, the core assumes the model of the worker's latest lease",
+    )
 
 
 class WorkerInput(Contract):
@@ -1586,6 +1607,11 @@ class JobCompletion(Contract):
         default_factory=list, description="The uploaded outputs; at least one for a generation job, none for a benchmark"
     )
     measurements: BenchmarkMeasurements | None = Field(default=None, description="Benchmarks only; null for a generation job")
+    load_seconds: float | None = Field(
+        default=None,
+        gt=0,
+        description="Seconds from the engine's start of the job to the end of its model load; null when the job loaded no model",
+    )
     engine_version: str | None = None
     accepted_extra: list[Annotated[str, Field(max_length=64)]] | None = Field(
         default=None,

@@ -1408,6 +1408,11 @@ export interface components {
             eta_seconds?: number | null;
             /** Feasible */
             feasible: boolean;
+            /**
+             * Load Seconds
+             * @description The part of `eta_seconds` the worker spends loading the route's model, which it does not hold (#170); null when it holds it or the load time was not measured yet
+             */
+            load_seconds?: number | null;
             /** @description The parameters the job would run with on the route: request, quality tier and aspect resolved */
             params?: components["schemas"]["JobParams"] | null;
             /**
@@ -1742,6 +1747,11 @@ export interface components {
             engine_version?: string | null;
             /** Lease Id */
             lease_id: string;
+            /**
+             * Load Seconds
+             * @description Seconds from the engine's start of the job to the end of its model load; null when the job loaded no model
+             */
+            load_seconds?: number | null;
             /** @description Benchmarks only; null for a generation job */
             measurements?: components["schemas"]["BenchmarkMeasurements"] | null;
             /**
@@ -1937,6 +1947,8 @@ export interface components {
         };
         /** LeaseRequest */
         LeaseRequest: {
+            /** @description The model the engine holds as the worker asks (null = none); batch jobs for it go first (#170). Left out, the core assumes the model of the worker's latest lease */
+            loaded_model?: components["schemas"]["LoadedModel"] | null;
             /**
              * Wait Seconds
              * @description Long-poll up to this many seconds
@@ -2010,6 +2022,19 @@ export interface components {
              * @description `WIDTHxHEIGHT` values the model supports
              */
             resolutions?: string[];
+        };
+        /**
+         * LoadedModel
+         * @description The model an engine holds loaded (in VRAM or its RAM offload), by its engine-side id and quantization.
+         */
+        LoadedModel: {
+            /**
+             * Engine Model
+             * @description Engine model id, e.g. Wan2GP `model_type`
+             */
+            engine_model: string;
+            /** Quant */
+            quant: string;
         };
         /**
          * LoraInstall
@@ -2884,6 +2909,8 @@ export interface components {
         WorkerHealth: {
             /** Detail */
             detail?: string | null;
+            /** @description The model the worker's engine holds now; a job for another model loads its own first (#170). null = none */
+            loaded_model?: components["schemas"]["LoadedModel"] | null;
             /**
              * State
              * @enum {string}
