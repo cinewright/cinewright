@@ -295,6 +295,33 @@ def test_a_release_incomplete_for_over_a_day_is_checked_daily_not_hourly(core: C
     assert restarted.next_delay(UpdateCheckResult.FAILED) == 3600.0
 
 
+def test_the_updater_thread_waits_a_day_after_a_release_incomplete_for_over_a_day(core: Core):
+    clock = Clock()
+    feed = FakeGitHub(installer_with(digest=None))
+    updater, _ = make_updater(core, feed, clock=clock, first_delay_s=15.0, interval_s=86400.0, retry_s=3600.0)
+    waits: list[float] = []
+
+    class Event:
+        def wait(self, delay: float) -> bool:
+            waits.append(delay)
+            clock.now += timedelta(hours=25)  # the time the thread sleeps, rounded up
+            return len(waits) > 2  # stopped during the third wait
+
+    updater._stop = Event()  # type: ignore[assignment]
+    updater._run()
+    assert waits == [15.0, 3600.0, 86400.0]  # first sight: an hour; 25 h later still incomplete: a day
+
+
+def test_a_refused_release_forgets_since_when_the_latest_release_was_incomplete(core: Core):
+    feed = FakeGitHub(installer_with(digest=None))
+    updater, _ = make_updater(core, feed)
+    assert updater.check() is UpdateCheckResult.FAILED
+    assert updates.read_incomplete(core.paths) is not None
+    feed.release = release_json("0.4.0", tag="v0.4.1")  # refused by parse_release itself
+    assert updater.check() is UpdateCheckResult.REFUSED
+    assert updates.read_incomplete(core.paths) is None
+
+
 def failing_state_replace(monkeypatch: pytest.MonkeyPatch, failures: int | None) -> list[Path]:
     """`os.replace` onto state.json fails like Windows while a reader has the file open (WinError 5), `failures` times."""
     real_replace = updates.os.replace

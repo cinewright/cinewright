@@ -719,6 +719,7 @@ class Updater:
                         return UpdateCheckResult.READY
             except UpdateRefused as exc:
                 with self._state_lock:
+                    self._incomplete = None  # a refusal reads the release completely, too
                     self._ready = None
                     self._remove_installers(keep=None)
                     return self._record(UpdateCheckResult.REFUSED, f"{exc.message} The update is not offered.", latest)
