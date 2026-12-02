@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import re
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -16,7 +15,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from cinewright.api import schemas
 from cinewright.api.deps import UPLOAD_MEDIA_TYPES
-from cinewright.mcp.server import AGENT_HEADER, CLIENT_HEADER, MAX_UPLOAD_BYTES, agent_name, build_mcp_app, tool_surface
+from cinewright.mcp.server import CLIENT_HEADER, MAX_UPLOAD_BYTES, authorization, build_mcp_app, tool_surface
 from cinewright_worker.engines.mock import encode_png
 
 TOOLS = ["estimate", "fetch_asset", "job_status", "list_capabilities", "list_cast", "list_recipes", "submit", "upload_asset"]
@@ -167,7 +166,8 @@ async def test_each_tool_calls_its_api_route(api):
         ("GET", "/api/v1/cast"),
     ]
     submitted = api.requests[2]
-    assert (submitted.headers[CLIENT_HEADER], submitted.headers[AGENT_HEADER]) == ("mcp", "mcp")  # no MCP session here
+    assert submitted.headers[CLIENT_HEADER] == "mcp"
+    assert "authorization" not in submitted.headers and "x-cinewright-agent" not in submitted.headers  # no HTTP request here
     assert json.loads(submitted.content) == {**REQUEST, "inputs": [], "priority": "interactive", "data_class": "private"} | {
         "params": {**REQUEST["params"], "extra": {}}
     }
@@ -251,7 +251,7 @@ async def test_upload_asset_posts_the_decoded_bytes_attributed_to_the_agent(api)
     posted = api.requests[-1]
     assert (posted.method, posted.url.path, posted.url.params["data_class"]) == ("POST", "/api/v1/assets", "private")
     assert posted.content == PNG and posted.headers["content-type"] == "image/png"
-    assert (posted.headers[CLIENT_HEADER], posted.headers[AGENT_HEADER]) == ("mcp", "mcp")
+    assert posted.headers[CLIENT_HEADER] == "mcp" and "x-cinewright-agent" not in posted.headers
 
     await call(app, "upload_asset", {**arguments, "data_class": "biometric"})
     assert api.requests[-1].url.params["data_class"] == "biometric"
@@ -297,23 +297,17 @@ def test_tool_surface_is_stable():
 
 
 @pytest.mark.parametrize(
-    ("name", "agent"),
+    ("headers", "expected"),
     [
-        ("claude-code", "claude-code"),
-        ("Claude\x07 Desktop\n", "Claude Desktop"),
-        ("agent/1.2 (beta); <script>", "agent1.2 beta script"),
-        ("  \xe9\N{EURO SIGN}\r\n  ", "mcp"),
-        ("x" * 63 + " yz", "x" * 63),
-        ("", "mcp"),
-        (None, "mcp"),
+        ({"authorization": "Bearer cwa_x"}, "Bearer cwa_x"),
+        ({"authorization": ""}, None),
+        ({}, None),
+        (None, None),
     ],
 )
-def test_agent_name_is_reduced_to_the_header_pattern(name, agent):
-    client_info = None if name is None else SimpleNamespace(name=name)
-    ctx = SimpleNamespace(request_context=SimpleNamespace(session=SimpleNamespace(client_params=SimpleNamespace(client_info=client_info))))
-    assert agent_name(ctx) == agent
-    assert re.fullmatch(r"[A-Za-z0-9 ._-]{1,64}", agent_name(ctx))
-    assert agent_name(None) == "mcp"
+def test_authorization_comes_from_the_tool_calls_http_request(headers, expected):
+    assert authorization(SimpleNamespace(headers=headers)) == expected
+    assert authorization(None) is None
 
 
 # ---------------------------------------------------------------------- streamable HTTP transport
@@ -338,16 +332,17 @@ HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "app
 
 
 @pytest.mark.anyio
-async def test_http_round_trip_records_the_agent(api):
+async def test_http_round_trip_passes_the_requests_token_on(api):
     mcp_app = make_app(api)
     core = FastAPI()
     core.add_route("/mcp", mcp_app.asgi_app)
     async with mcp_app.lifespan(), httpx.AsyncClient(transport=httpx.ASGITransport(app=core), base_url=HOST) as client:
         init = {"protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": {"name": "Claude\x07 Desktop\n", "version": "1"}}
-        response = await client.post("/mcp", json=rpc("initialize", init, id=1), headers=HEADERS)
+        response = await client.post("/mcp", json=rpc("initialize", init, id=1), headers={**HEADERS, "Authorization": "Bearer first"})
         assert response.status_code == 200
         assert sse_messages(response)[0]["result"]["serverInfo"]["name"] == "cinewright"
-        session = {**HEADERS, "Mcp-Session-Id": response.headers["mcp-session-id"]}
+        # Each tool call passes on the token of its own HTTP request, not the one the session started with.
+        session = {**HEADERS, "Mcp-Session-Id": response.headers["mcp-session-id"], "Authorization": "Bearer cwa_token"}
         assert (await client.post("/mcp", json=rpc("notifications/initialized"), headers=session)).status_code == 202
 
         listed = sse_messages(await client.post("/mcp", json=rpc("tools/list", id=2), headers=session))[0]
@@ -360,7 +355,8 @@ async def test_http_round_trip_records_the_agent(api):
         assert result["isError"] is False and result["structuredContent"] == {"job_id": "job-1", "state": "queued"}
         submitted = api.requests[-1]
         assert submitted.url.path == "/api/v1/jobs"
-        assert (submitted.headers[CLIENT_HEADER], submitted.headers[AGENT_HEADER]) == ("mcp", "Claude Desktop")
+        assert (submitted.headers[CLIENT_HEADER], submitted.headers["authorization"]) == ("mcp", "Bearer cwa_token")
+        assert "x-cinewright-agent" not in submitted.headers  # the declared clientInfo.name is not passed on
 
         failed = await client.post("/mcp", json=rpc("tools/call", {"name": "list_recipes", "arguments": {}}, id=4), headers=session)
         assert sse_messages(failed)[0]["result"]["isError"] is True

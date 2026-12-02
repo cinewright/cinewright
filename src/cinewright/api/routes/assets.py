@@ -6,9 +6,9 @@ from fastapi import APIRouter, Header, Path, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from cinewright.api.deps import UPLOAD_MEDIA_TYPES, Core, binary_body, receive_upload, upload_media_type
+from cinewright.api.deps import UPLOAD_MEDIA_TYPES, Core, binary_body, mcp_agent, receive_upload, upload_media_type
 from cinewright.api.problems import PROBLEM_RESPONSE
-from cinewright.api.routes.jobs import AGENT_HEADER, AGENT_PATTERN, CLIENT_HEADER
+from cinewright.api.routes.jobs import AGENT_DESCRIPTION, AGENT_HEADER, AGENT_PATTERN, AUTHORIZATION_DESCRIPTION, CLIENT_HEADER
 from cinewright.api.schemas import Asset, AssetList, ClientKind, DataClass, Provenance
 
 router = APIRouter(tags=["assets"], responses={404: PROBLEM_RESPONSE, 422: PROBLEM_RESPONSE})
@@ -25,6 +25,7 @@ CONTENT_SECURITY_POLICY = "sandbox; default-src 'none'"
     response_model=Asset,
     status_code=201,
     operation_id="uploadAsset",
+    responses={401: PROBLEM_RESPONSE},
     openapi_extra=binary_body("Input file (image, clip or audio) as raw bytes; Content-Type names the media type."),
 )
 async def upload_asset(
@@ -34,19 +35,21 @@ async def upload_asset(
     client: ClientKind | None = Header(
         default=None, alias=CLIENT_HEADER, description="Client that uploads the input; without it (the web UI) the provenance names none"
     ),
-    agent: str | None = Header(
-        default=None,
-        alias=AGENT_HEADER,
-        pattern=AGENT_PATTERN,
-        description="Name of the agent behind an MCP client; self-declared, recorded only for client `mcp`",
-    ),
+    agent: str | None = Header(default=None, alias=AGENT_HEADER, pattern=AGENT_PATTERN, description=AGENT_DESCRIPTION),
+    authorization: str | None = Header(default=None, description=AUTHORIZATION_DESCRIPTION),
 ) -> Asset:
-    """Store an input file. Identical bytes are one asset: uploading them again keeps the first provenance."""
+    """Store an input file. Identical bytes are one asset: uploading them again keeps the first provenance.
+
+    Client `mcp` needs an agent token (401 without a valid one); the provenance names the token's agent."""
     media_type = upload_media_type(request)
-    agent = agent if client == ClientKind.MCP else None
-    async with receive_upload(request, core) as upload:
+    uploader: list[str | None] = []
+
+    def identify() -> None:  # before anything is written; a refused body is drained so the client reads the answer
+        uploader.append(mcp_agent(core, client, authorization))
+
+    async with receive_upload(request, core, identify) as upload:
         # Placing the file and recording it must not block the event loop (SSE, leases, heartbeats).
-        return await run_in_threadpool(core.add_asset, upload, media_type, data_class, client, agent)
+        return await run_in_threadpool(core.add_asset, upload, media_type, data_class, client, uploader[0])
 
 
 @router.get("/assets", response_model=AssetList, operation_id="listAssets")

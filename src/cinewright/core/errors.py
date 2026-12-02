@@ -52,6 +52,14 @@ class Unauthorized(CoreError):
     title = "Unauthorized"
 
 
+class QuotaExceeded(CoreError):
+    """An agent's jobs-per-day quota or monthly budget is used up; no job was created."""
+
+    status = 429
+    problem_type = "urn:cinewright:problem:quota-exceeded"
+    title = "Agent quota exceeded"
+
+
 class NotImplementedFeature(CoreError):
     """A contract operation whose implementation belongs to a later roadmap phase."""
 
