@@ -59,6 +59,10 @@ class EngineStatus:
     # What `step` counts when it is not a denoising step (Wan2GP: loading blocks, the tiles of LTX-2's tiled second
     # pass); None for denoising steps. A benchmark times only steps without a unit.
     unit: str | None = None
+    # Seconds from the engine's start of the job to the end of its model load, once the job loaded its model; None when
+    # it loaded none (the engine held the model already) or the adapter does not measure it. The core adds the latest
+    # value to the ETA of a job for a model the worker does not hold (#170).
+    load_seconds: float | None = None
 
 
 @dataclass(frozen=True)
@@ -76,6 +80,9 @@ class EngineHealth:
     detail: str | None = None
     engine_version: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    # (engine model, quantization) the engine holds loaded now; None when it holds none. The worker reports it in its
+    # heartbeat and lease requests, so the core estimates and orders jobs by the model switch they need (#170).
+    loaded_model: tuple[str, str] | None = None
 
 
 @runtime_checkable

@@ -126,6 +126,8 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
   // Kept from a Remix, which has no fields here yet (the Create workspace adds them, #144).
   const [quality, setQuality] = useState<Schemas['QualityTier']>('balanced');
   const [aspect, setAspect] = useState<Schemas['Aspect'] | null>(null);
+  // The quantization a Remix names with its model (#170); sent only while that model stays pinned.
+  const [keptQuant, setKeptQuant] = useState<{ model: string; quant: string } | null>(null);
   const [startError, setStartError] = useState<unknown>();
   const lastSubmitted = useRef<JobRequest | null>(null);
   const [count, setCount] = useState(1);
@@ -201,6 +203,7 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
       capability: selectedCapability,
       prompt: trimmedPrompt,
       model: pinned || null,
+      quant: keptQuant && pinned === keptQuant.model ? keptQuant.quant : null,
       priority,
       data_class: dataClass,
       inputs: needsImage && image ? [{ sha256: image.asset.sha256, role: 'start' }] : [],
@@ -226,6 +229,7 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
     quality,
     aspect,
     count,
+    keptQuant,
   ]);
 
   // Remix (the request that made a Library asset, with a new seed) or Animate (an image as the start of image-to-video):
@@ -257,6 +261,7 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
           // Explicit fields need their model's limits to stay: pin the model that made the asset when the request did not.
           const explicit = params.resolution != null || params.frames != null || params.fps != null;
           setModelId(request.model ?? (explicit ? (made.provenance.model?.id ?? '') : ''));
+          setKeptQuant(request.model && request.quant ? { model: request.model, quant: request.quant } : null);
           setResolution(params.resolution ?? '');
           setFramesText(params.frames != null ? String(params.frames) : '');
           setFps(params.fps != null ? String(params.fps) : '');

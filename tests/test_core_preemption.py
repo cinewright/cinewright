@@ -394,7 +394,7 @@ def test_maintenance_forgets_the_bundling_state_of_workers_that_went_away(two_qu
     clock.advance(WORKER_STALE_SECONDS / 2 + 1)  # `gone` was last seen more than WORKER_STALE_SECONDS ago, `live` not
     core.expire_leases()
     assert gone not in core.scheduler._loaded and gone not in core.scheduler._bundled
-    assert core.scheduler._loaded[live] == ("test-image", "Q8_0")
+    assert core.scheduler._loaded[live] == ("test_image_q8", "Q8_0")  # the engine model of the route's binding
 
 
 def test_a_waiting_long_poll_takes_the_job_once_its_backoff_ends(core, clock):

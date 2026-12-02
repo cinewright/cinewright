@@ -184,3 +184,55 @@ def test_batch_jobs_of_the_model_the_worker_runs_go_before_older_batch_jobs_of_a
     assert all(job.state == JobState.SUCCEEDED for job in jobs)
     order = [job.id for job in sorted(jobs, key=lambda job: job.started_at)]
     assert order == [first_int8, second_int8, bf16]  # int8 stays loaded; the older bf16 job comes after
+
+
+def test_a_queue_for_models_a_b_a_runs_as_a_a_b_and_the_engine_loads_each_model_once(live_core, tmp_path):
+    """#170: bundling follows the model the engine holds, and the load times it reports reach estimates."""
+    core = live_core.core
+    mark_installed(core, (MODEL, QUANT))
+    mark_installed(core, (MODEL, "bf16"))
+    adapter = MockAdapter(models=MOCK_STAND_IN_MODELS, engine="wan2gp", step_seconds=0.05, load_seconds=0.3)
+    stop = threading.Event()
+    loop = WorkerLoop(
+        adapter,
+        WorkerClient(live_core.url, timeout=10),
+        live_core.enrollment_token,
+        stop_event=stop,
+        lease_wait=1.0,
+        poll_interval=0.02,
+        event_interval=0.05,
+        heartbeat_interval=0.1,
+        work_dir=str(tmp_path),
+    )
+    core._leasing = False  # the worker registers, so jobs can be routed, but leases nothing until all three are queued
+    thread = threading.Thread(target=loop.run, daemon=True, name="mock-worker")
+    thread.start()
+    try:
+        deadline = time.monotonic() + TIMEOUT_S
+        while not core._online_workers():
+            assert thread.is_alive() and time.monotonic() < deadline, "the mock worker did not register"
+            time.sleep(0.05)
+        a1 = submit(live_core, "batch", 2)
+        b = submit(live_core, "batch", 2, quant="bf16")
+        a2 = submit(live_core, "batch", 2)
+        core._leasing = True
+        jobs = wait_for_end(live_core, a1, b, a2)
+        assert all(job.state == JobState.SUCCEEDED for job in jobs)
+        assert [job.id for job in sorted(jobs, key=lambda job: job.started_at)] == [a1, a2, b]
+        engine_model = {quant: core.registry.binding(MODEL, quant, "wan2gp").model_type for quant in (QUANT, "bf16")}
+        assert adapter.loads == [(engine_model[QUANT], QUANT), (engine_model["bf16"], "bf16")]
+        loads = core.db.query("SELECT quant, load_seconds FROM model_loads WHERE host_id = 'local' AND model_id = ?", (MODEL,))
+        assert {row["quant"]: row["load_seconds"] for row in loads} == {QUANT: 0.3, "bf16": 0.3}
+
+        deadline = time.monotonic() + TIMEOUT_S  # the heartbeat reports the model the engine holds: bf16
+        while not any(worker.loaded == (engine_model["bf16"], "bf16") for worker in core._online_workers()):
+            assert time.monotonic() < deadline, "the heartbeat did not report the loaded model"
+            time.sleep(0.05)
+        body = {"capability": "t2i", "prompt": "a lighthouse", "model": MODEL, "quant": QUANT}
+        estimate = live_core.http.post(f"{API}/estimate", json=body).json()
+        assert estimate["reasons"][-1] == (
+            f"runtime: the worker on local holds {engine_model['bf16']} bf16, so it loads {MODEL} {QUANT} first (about 0 s more)"
+        )
+    finally:
+        stop.set()
+        thread.join(timeout=20)

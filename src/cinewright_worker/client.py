@@ -62,9 +62,12 @@ class WorkerClient:
         ack = self._json("POST", "/heartbeat", {"health": health}) or {}
         return {"cancel": list(ack.get("cancel", [])), "preempt": list(ack.get("preempt", []))}
 
-    def lease(self, wait_seconds: float) -> dict[str, Any] | None:
-        """`POST /worker/lease` long-poll; returns the `WorkerJob` or None when no job came up."""
-        body = self._json("POST", "/lease", {"wait_seconds": wait_seconds}, timeout=wait_seconds + LEASE_TIMEOUT_MARGIN)
+    def lease(self, wait_seconds: float, loaded_model: dict[str, str] | None = None) -> dict[str, Any] | None:
+        """`POST /worker/lease` long-poll; returns the `WorkerJob` or None when no job came up.
+
+        `loaded_model` (`{"engine_model", "quant"}`, None for none) is the model the engine holds; it is always sent."""
+        request = {"wait_seconds": wait_seconds, "loaded_model": loaded_model}
+        body = self._json("POST", "/lease", request, timeout=wait_seconds + LEASE_TIMEOUT_MARGIN)
         return body["job"] if body else None
 
     def post_events(self, job_id: str, lease_id: str, events: list[dict[str, Any]]) -> dict[str, bool]:
@@ -93,14 +96,18 @@ class WorkerClient:
         accepted_extra: list[str] | None = None,
         *,
         measurements: dict[str, Any] | None = None,
+        load_seconds: float | None = None,
     ) -> None:
         """`POST /worker/jobs/{id}/complete`; `accepted_extra` (the `params.extra` keys passed on to the engine) is sent only
-        when the adapter reported them, `measurements` only for a benchmark job (which has no `outputs`)."""
+        when the adapter reported them, `measurements` only for a benchmark job (which has no `outputs`), `load_seconds`
+        only when the job loaded its model."""
         body: dict[str, Any] = {"lease_id": lease_id, "outputs": outputs, "engine_version": engine_version}
         if accepted_extra is not None:
             body["accepted_extra"] = accepted_extra
         if measurements is not None:
             body["measurements"] = measurements
+        if load_seconds is not None and load_seconds > 0:
+            body["load_seconds"] = max(round(load_seconds, 3), 0.001)  # the contract wants more than 0
         self._json("POST", f"/jobs/{_quote(job_id)}/complete", body)
 
     def fail(self, job_id: str, lease_id: str, code: str, message: str, retryable: bool) -> None:

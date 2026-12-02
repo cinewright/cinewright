@@ -32,6 +32,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import EllipsisType
 from typing import Any, NamedTuple
 from uuid import uuid4
 
@@ -493,11 +494,39 @@ class Core:
         # A worker retired by a restart (after a model change) still routes until its replacement registered, so jobs
         # submitted meanwhile wait for the replacement; from then on its model list from before the change routes nothing.
         replaced = {row["host_id"]: row["registered_at"] for row in rows if row["id"] not in self._retired}
-        return [
-            router.WorkerInfo(id=row["id"], host_id=row["host_id"], engine=row["engine"], models=frozenset(json.loads(row["models"])))
-            for row in rows
-            if row["id"] not in self._retired or replaced.get(row["host_id"], "") < row["registered_at"]
-        ]
+        workers = []
+        for row in rows:
+            if row["id"] in self._retired and replaced.get(row["host_id"], "") >= row["registered_at"]:
+                continue
+            loaded = WorkerHealth.model_validate_json(row["health"]).loaded_model
+            workers.append(
+                router.WorkerInfo(
+                    id=row["id"],
+                    host_id=row["host_id"],
+                    engine=row["engine"],
+                    models=frozenset(json.loads(row["models"])),
+                    loaded=(loaded.engine_model, loaded.quant) if loaded is not None else None,
+                )
+            )
+        return workers
+
+    def _load_times(self) -> dict[tuple[str, str, str], float]:
+        """The latest measured model load time per (host, model, quantization) (#170)."""
+        rows = self.db.query("SELECT host_id, model_id, quant, load_seconds FROM model_loads")
+        return {(row["host_id"], row["model_id"], row["quant"]): row["load_seconds"] for row in rows}
+
+    @staticmethod
+    def _record_load(tx: Tx, route: Route, load_seconds: float | None, engine: str, engine_version: str | None) -> None:
+        """Store a job's measured model load time for its host, model and quantization; a job that loaded none stores nothing."""
+        if load_seconds is None:
+            return
+        tx.conn.execute(
+            "INSERT INTO model_loads (host_id, model_id, quant, load_seconds, engine, engine_version, measured_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (host_id, model_id, quant) DO UPDATE SET "
+            "load_seconds = excluded.load_seconds, engine = excluded.engine, engine_version = excluded.engine_version, "
+            "measured_at = excluded.measured_at",
+            (route.host_id, route.model_id, route.quant, load_seconds, engine, engine_version, to_iso(tx.now)),
+        )
 
     def _worker_record(self, conn: sqlite3.Connection, worker_id: str) -> WorkerRecord:
         row = conn.execute("SELECT * FROM workers WHERE id = ?", (worker_id,)).fetchone()
@@ -1171,6 +1200,7 @@ class Core:
             measured = (measurements.seconds_per_step, measurements.peak_vram_mb, measurements.ram_offload_mb)
             worker = self._worker_record(tx.conn, worker_id)
             result = self._calibration_result(tx.conn, row, worker, status, detail, completion.engine_version, measured, tx.now)
+            self._record_load(tx, route, completion.load_seconds, worker.engine, completion.engine_version or worker.engine_version)
             transition(
                 tx,
                 job_id,
@@ -1437,6 +1467,7 @@ class Core:
             installed={LOCAL_HOST_ID: self.models.installed()},
             loras=loras,
             installed_loras={LOCAL_HOST_ID: self.models.installed_loras()},
+            load_times=self._load_times(),
         )
         return plan, data_class
 
@@ -1463,6 +1494,7 @@ class Core:
             feasible=plan.feasible,
             route=plan.route,
             eta_seconds=plan.eta_seconds,
+            load_seconds=plan.load_seconds,
             peak_vram_mb=plan.peak_vram_mb,
             status=plan.status,
             params=plan.params,
@@ -1860,7 +1892,11 @@ class Core:
 
     def remix_request(self, sha256: str) -> JobRequest:
         """The request that made the asset, ready to submit again: same prompt, inputs with their roles, tier, aspect and
-        parameters, one variation and a new seed (the seed left open). Refused for an asset no job of this core made."""
+        parameters, one variation and a new seed (the seed left open). Refused for an asset no job of this core made.
+
+        It names the model and quantization that made the asset while both are still in the registry and installed on
+        the local host, so a remix does not move to another model or quantization because another one is loaded now
+        (#170); otherwise it keeps the request's own choice and the router picks again."""
         asset = self.get_asset(sha256)
         row = self.db.query_one("SELECT request FROM jobs WHERE id = ?", (asset.provenance.job_id,)) if asset.provenance.job_id else None
         if row is None:
@@ -1871,7 +1907,17 @@ class Core:
             )
         request = JobRequest.model_validate_json(row["request"])
         params = request.params.model_copy(update={"seed": None})
-        return request.model_copy(update={"params": params, "count": 1})
+        update: dict[str, Any] = {"params": params, "count": 1}
+        made = asset.provenance.model
+        model = self.registry.get(made.id) if made is not None else None
+        if (
+            made is not None
+            and model is not None
+            and any(q.id == made.quant for q in model.quantizations)
+            and (made.id, made.quant) in self.models.installed()
+        ):
+            update |= {"model": made.id, "quant": made.quant}
+        return request.model_copy(update=update)
 
     def asset_path(self, sha256: str) -> Path:
         if not self.blobs.exists(sha256):
@@ -2139,6 +2185,10 @@ class Core:
         """
         loop = asyncio.get_running_loop()
         deadline = loop.time() + request.wait_seconds
+        reported = request.loaded_model
+        loaded: tuple[str, str] | None | EllipsisType = ...  # left out of the request: the model of the latest lease
+        if "loaded_model" in request.model_fields_set:
+            loaded = (reported.engine_model, reported.quant) if reported is not None else None
         first = True
         while not self._closed and self._leasing:
             wakeup = self.scheduler.wakeup.snapshot()  # before checking, so no enqueue slips between check and wait
@@ -2148,7 +2198,7 @@ class Core:
             # the job would wait for its lease to expire while the restarted worker idles.
             if not first and gone is not None and await gone():
                 return None
-            granted = self._try_lease(worker_id, abandon=first)
+            granted = self._try_lease(worker_id, abandon=first, loaded=loaded)
             first = False
             remaining = deadline - loop.time()
             if granted is not None or remaining <= 0 or worker_id in self._retired:
@@ -2164,12 +2214,13 @@ class Core:
                     return None
         return None
 
-    def _try_lease(self, worker_id: str, *, abandon: bool = True) -> Lease | None:
+    def _try_lease(self, worker_id: str, *, abandon: bool = True, loaded: tuple[str, str] | None | EllipsisType = ...) -> Lease | None:
+        """Lease the worker's next job; `loaded` is the model its engine holds as it asks (`...`: not reported)."""
         if not self._leasing or worker_id in self._retired:
             return None
         with self._tx() as tx:
             worker = self._worker_record(tx.conn, worker_id)
-            row = self.scheduler.lease_next(tx, worker, abandon=abandon)
+            row = self.scheduler.lease_next(tx, worker, abandon=abandon, loaded=loaded)
             if row is None:
                 return None
             job = self._worker_job(tx.conn, row)
@@ -2355,6 +2406,7 @@ class Core:
                     (position, provenance.model_dump_json(by_alias=True), job_id, output.name),
                 )
             videos = any(self._uploaded_outputs(tx.conn, job_id)[o.name].media_type.startswith("video/") for o in completion.outputs)
+            self._record_load(tx, route, completion.load_seconds, worker.engine, completion.engine_version or worker.engine_version)
             transition(
                 tx,
                 job_id,

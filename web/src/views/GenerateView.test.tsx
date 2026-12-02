@@ -387,6 +387,39 @@ describe('GenerateView', () => {
     window.location.hash = '';
   });
 
+  it('keeps the model and quantization a Remix names while that model stays pinned', async () => {
+    const remix: JobRequest = {
+      capability: 't2v',
+      prompt: 'Harbour at night',
+      model: LTX,
+      quant: 'int8',
+      inputs: [],
+      params: { seed: null },
+      priority: 'interactive',
+      data_class: 'private',
+      quality: 'balanced',
+      aspect: null,
+      count: 1,
+    };
+    window.location.hash = `#/generate?remix=${OUTPUT_SHA}`;
+    const { calls } = renderView({
+      'GET /api/v1/capabilities': () => ({ items: [entry('t2v', LTX, LTX_NAME, LTX_LIMITS)] }),
+      'GET /api/v1/models': () => ({ items: [model(LTX, LTX_NAME, ['t2v'])] }),
+      'POST /api/v1/estimate': () => feasible(LTX),
+      [`GET /api/v1/assets/${OUTPUT_SHA}/remix-request`]: () => remix,
+      [`GET /api/v1/assets/${OUTPUT_SHA}`]: () => output('video/mp4'),
+      'POST /api/v1/jobs': (body) => job(body as JobRequest),
+    });
+    await waitFor(() => expect((screen.getByRole('textbox', { name: /Prompt/ }) as HTMLTextAreaElement).value).toBe('Harbour at night'));
+    await waitFor(() => expect(estimates(calls).at(-1)).toMatchObject({ model: LTX, quant: 'int8' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+    await screen.findByRole('region', { name: 'Job' });
+    const submitted = calls.find((call) => call.method === 'POST' && call.path === '/api/v1/jobs')?.body as JobRequest;
+    expect(submitted).toMatchObject({ model: LTX, quant: 'int8' });
+    cleanup();
+    window.location.hash = '';
+  });
+
   it('uploads the input image again when a stricter data class is chosen, also while its first upload runs', async () => {
     // The core answers with the weakest class: the view must go by the class it sent, or it would upload forever.
     const PUBLIC_INPUT: Asset = { ...INPUT, data_class: 'public' };

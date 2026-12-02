@@ -6,6 +6,10 @@ seed and the requested resolution, so the same job gives the same bytes. Both mo
 `params["extra"]["mock_fail"]` names an error code (e.g. `oom`), which lets tests exercise the
 failure path end to end.
 
+Like Wan2GP, it holds one model: a job for another model (or quantization) first releases the one it
+holds and "loads" its own in phase `loading_model`, which takes `load_seconds`; the job reports that
+as its `load_seconds` when it is above 0. `health()` names the model it holds.
+
 The core routes a job only to a worker whose engine id and model list match the registry binding
 (engine `wan2gp`, a Wan2GP model type). An in-process end-to-end test can therefore stand in for
 Wan2GP with `MockAdapter(models=("z_image",), engine="wan2gp")`.
@@ -80,12 +84,17 @@ class _MockJob:
 class MockAdapter:
     """`EngineAdapter` that serves `mock-image` and `mock-video` (configurable) without a GPU."""
 
-    def __init__(self, models: tuple[str, ...] = DEFAULT_MODELS, step_seconds: float = 0.01, engine: str = "mock") -> None:
+    def __init__(
+        self, models: tuple[str, ...] = DEFAULT_MODELS, step_seconds: float = 0.01, engine: str = "mock", load_seconds: float = 0.0
+    ) -> None:
         self.name = engine
         self._models = tuple(models)
         self._step_seconds = step_seconds
+        self._load_seconds = load_seconds
         self._jobs: dict[str, _MockJob] = {}
         self._lock = threading.Lock()
+        self.loaded: tuple[str, str] | None = None  # (engine model, quantization) the engine holds
+        self.loads: list[tuple[str, str]] = []  # every model it loaded, in order
 
     def capabilities(self) -> list[EngineModel]:
         return [
@@ -124,7 +133,9 @@ class MockAdapter:
 
     def health(self) -> EngineHealth:
         busy = any(record.status.state in ("queued", "running") for record in list(self._jobs.values()))
-        return EngineHealth(state="busy" if busy else "ready", engine_version=MOCK_VERSION, detail="Mock engine for tests")
+        return EngineHealth(
+            state="busy" if busy else "ready", engine_version=MOCK_VERSION, detail="Mock engine for tests", loaded_model=self.loaded
+        )
 
     def translate_prompt(self, intent: str, engine_model: str) -> str:
         return intent
@@ -144,6 +155,16 @@ class MockAdapter:
     def _run(self, record: _MockJob) -> None:
         job, total = record.job, record.total_steps
         fail_code = (job.params.get("extra") or {}).get("mock_fail")
+        model = (job.engine_model, job.quant)
+        if self.loaded != model:
+            self.loaded = None  # the previous model is released first, as Wan2GP does
+            self._update(record, state="running", phase="loading_model")
+            if record.cancel.wait(self._load_seconds):
+                self._update(record, state="cancelled", phase="cancelled", error_code="cancelled", error_message="Cancelled on request.")
+                return
+            self.loaded = model
+            self.loads.append(model)
+            self._update(record, load_seconds=self._load_seconds if self._load_seconds > 0 else None)
         for step in range(1, total + 1):
             if record.cancel.wait(self._step_seconds):
                 self._update(record, state="cancelled", phase="cancelled", error_code="cancelled", error_message="Cancelled on request.")

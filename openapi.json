@@ -1060,6 +1060,18 @@
             "title": "Feasible",
             "type": "boolean"
           },
+          "load_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The part of `eta_seconds` the worker spends loading the route's model, which it does not hold (#170); null when it holds it or the load time was not measured yet",
+            "title": "Load Seconds"
+          },
           "params": {
             "anyOf": [
               {
@@ -1890,6 +1902,19 @@
             "title": "Lease Id",
             "type": "string"
           },
+          "load_seconds": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Seconds from the engine's start of the job to the end of its model load; null when the job loaded no model",
+            "title": "Load Seconds"
+          },
           "measurements": {
             "anyOf": [
               {
@@ -2359,6 +2384,17 @@
       "LeaseRequest": {
         "additionalProperties": false,
         "properties": {
+          "loaded_model": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LoadedModel"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The model the engine holds as the worker asks (null = none); batch jobs for it go first (#170). Left out, the core assumes the model of the worker's latest lease"
+          },
           "wait_seconds": {
             "default": 0,
             "description": "Long-poll up to this many seconds",
@@ -2565,6 +2601,31 @@
           }
         },
         "title": "Limits",
+        "type": "object"
+      },
+      "LoadedModel": {
+        "additionalProperties": false,
+        "description": "The model an engine holds loaded (in VRAM or its RAM offload), by its engine-side id and quantization.",
+        "properties": {
+          "engine_model": {
+            "description": "Engine model id, e.g. Wan2GP `model_type`",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Engine Model",
+            "type": "string"
+          },
+          "quant": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Quant",
+            "type": "string"
+          }
+        },
+        "required": [
+          "engine_model",
+          "quant"
+        ],
+        "title": "LoadedModel",
         "type": "object"
       },
       "LoraInstall": {
@@ -4766,6 +4827,17 @@
             ],
             "title": "Detail"
           },
+          "loaded_model": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LoadedModel"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The model the worker's engine holds now; a job for another model loads its own first (#170). null = none"
+          },
           "state": {
             "enum": [
               "starting",
@@ -6075,7 +6147,7 @@
     },
     "/api/v1/assets/{sha256}/remix-request": {
       "get": {
-        "description": "The request that made the asset with a new seed and one variation, to submit as is or change first (Remix).\n409 `not_generated` for an asset no job here made, such as an upload.",
+        "description": "The request that made the asset with a new seed and one variation, to submit as is or change first (Remix). It names\nthe model and quantization that made the asset while both are still installed. 409 `not_generated` for an asset no\njob here made, such as an upload.",
         "operationId": "getAssetRemixRequest",
         "parameters": [
           {

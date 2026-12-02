@@ -12,14 +12,20 @@ Pure functions over snapshots the core passes in. Check order for every candidat
    (see "Calibration lookup")
 3. cost: local hosts cost 0 EUR; other hosts have no price yet, so their cost is unknown
 4. runtime: `seconds_per_step * steps` when calibrated, else unknown; a clip's runtime is scaled by its frame count
-   against the benchmark's (the registry default), which the reasons say
+   against the benchmark's (the registry default), which the reasons say. When no worker on the host that serves the
+   engine model holds it in the quantization (`WorkerInfo.loaded`, from the worker's heartbeat), the worker loads it
+   first: its measured load time (`load_times`, #170) is added to the ETA, or the reasons say it is not measured yet.
+   Among candidates of equal cost, preference and calibration status, one whose model a worker holds goes first (owner
+   decision, 2026-12-02); the rest rank by the runtime without the load, so a measured load does not count against a
+   model whose load was never measured
 
 Parameters (`effective_params`, #137): explicit `params` win; then the request's quality tier (`quality_tiers`:
 resolution and steps) and aspect ratio (`aspect_resolution`); then the registry defaults. A request that names neither
 tier nor aspect gets the balanced tier, which equals the registry defaults.
 
 The first failing check is the candidate's reason. Feasible candidates are ranked by cost, the
-model's registry `preference` (higher first), calibration status and runtime, then by registry order.
+model's registry `preference` (higher first), calibration status, whether a worker holds the model, and runtime (without
+a model load), then by registry order.
 
 Calibration lookup (#136): calibration measures each quality tier's resolution of a model (`quality_tiers`), so a
 request at one of those resolutions uses its row: status, peak VRAM and `seconds_per_step * steps`. A request at another
@@ -76,6 +82,7 @@ class WorkerInfo:
     host_id: str
     engine: str
     models: frozenset[str]
+    loaded: tuple[str, str] | None = None  # (engine model, quantization) its engine holds, as last reported; None = none
 
 
 @dataclass(frozen=True)
@@ -88,6 +95,7 @@ class Plan:
     peak_vram_mb: int | None = None
     status: CalibrationStatus | None = None
     params: JobParams | None = None
+    load_seconds: float | None = None  # the part of `eta_seconds` the worker spends loading the model first
 
     @property
     def feasible(self) -> bool:
@@ -265,6 +273,9 @@ class _Candidate:
     order: tuple[int, int, int]
     peak_vram_mb: int | None = None
     params: JobParams | None = None
+    load_seconds: float | None = None
+    steps_eta: float | None = None  # the runtime without a model load, which ranks candidates
+    held: bool = False  # a serving worker holds the model in this quantization
 
 
 def plan(
@@ -279,15 +290,18 @@ def plan(
     installed: Mapping[str, Set[tuple[str, str]]],
     loras: Sequence[LoraDescriptor] = (),
     installed_loras: Mapping[str, Set[str]] | None = None,
+    load_times: Mapping[tuple[str, str, str], float] | None = None,
 ) -> Plan:
     """Choose a route for `request`; `data_class` is the strictest class of the request and its inputs.
 
     `installed` maps a host id to the (model id, quantization) pairs installed on it. A host it does not name is
     not checked: the core knows only the local model store (remote hosts follow with #17 and #18). `loras` are the
     registry entries of the request's LoRAs, which the core resolved, and `installed_loras` maps a host id to the LoRA
-    ids installed on it, again checked only for the hosts it names.
+    ids installed on it, again checked only for the hosts it names. `load_times` maps (host id, model id, quantization) to
+    the seconds the latest load of that model took on the host.
     """
     installed_loras = installed_loras or {}
+    load_times = load_times or {}
     if request.model is not None:
         candidates_models = [m for m in models if m.id == request.model]
         if not candidates_models:
@@ -382,7 +396,11 @@ def plan(
                     continue
                 status = measured.status
                 scale = frame_scale(params, model, request.capability)
-                eta = measured.eta(params.steps, scale)
+                steps_eta = measured.eta(params.steps, scale)
+                serving = [w for w in workers if w.host_id == host.id and w.engine == binding.engine and binding.model_type in w.models]
+                held = any(worker.loaded == (binding.model_type, quant.id) for worker in serving)
+                load, switch_reason = _model_load(serving, binding.model_type, model.id, quant.id, host.id, load_times, steps_eta)
+                eta = steps_eta + load if steps_eta is not None and load is not None else steps_eta
                 route_reasons = [
                     f"policy: host {host.id} accepts {data_class} data",
                     f"policy: the licence of {model.id} allows {settings.country}",
@@ -391,11 +409,15 @@ def plan(
                     f"feasibility: a worker on {host.id} serves {binding.engine} {binding.model_type}",
                     _calibration_reason(host.id, measured),
                     f"cost: €{cost:.2f} on {host.id}" if cost is not None else f"cost: unknown on {host.id}",
-                    _runtime_reason(eta, measured, scale, params.frames, model.defaults.get("frames")),
+                    _runtime_reason(steps_eta, measured, scale, params.frames, model.defaults.get("frames")),
+                    switch_reason,
                 ]
                 route = Route(model_id=model.id, quant=quant.id, host_id=host.id, engine=binding.engine, reasons=route_reasons)
                 order = (model_index, quant_index, host_index)
-                feasible.append(_Candidate(route, cost, model.preference, status, eta, order, measured.peak_vram_mb, params))
+                load_part = load if steps_eta is not None else None
+                feasible.append(
+                    _Candidate(route, cost, model.preference, status, eta, order, measured.peak_vram_mb, params, load_part, steps_eta, held)
+                )
 
     if not feasible:
         return Plan(None, _unique(reasons))
@@ -405,13 +427,45 @@ def plan(
             math.inf if c.cost is None else c.cost,
             -c.preference,
             _STATUS_RANK[c.status],
-            math.inf if c.eta is None else c.eta,
+            not c.held,
+            math.inf if c.steps_eta is None else c.steps_eta,
             c.order,
         ),
     )
     host = next(h for h in hosts if h.id == best.route.host_id)
     requires_approval = host.kind != HostKind.LOCAL and (best.cost is None or best.cost > settings.approval_threshold_eur)
-    return Plan(best.route, list(best.route.reasons), best.eta, best.cost, requires_approval, best.peak_vram_mb, best.status, best.params)
+    return Plan(
+        best.route,
+        list(best.route.reasons),
+        best.eta,
+        best.cost,
+        requires_approval,
+        best.peak_vram_mb,
+        best.status,
+        best.params,
+        best.load_seconds,
+    )
+
+
+def _model_load(
+    serving: Sequence[WorkerInfo],
+    engine_model: str,
+    model_id: str,
+    quant: str,
+    host_id: str,
+    load_times: Mapping[tuple[str, str, str], float],
+    steps_eta: float | None,
+) -> tuple[float | None, str]:
+    """The load time to add when no serving worker holds the model in the quantization (#170), and the reason saying so."""
+    if any(worker.loaded == (engine_model, quant) for worker in serving):
+        return None, f"runtime: the worker on {host_id} holds {model_id} {quant}, so no model load"
+    other = next((worker.loaded for worker in serving if worker.loaded is not None), None)
+    holds = f"holds {other[0]} {other[1]}" if other is not None else "holds no model"
+    load = load_times.get((host_id, model_id, quant))
+    if load is None:
+        return None, f"runtime: the worker on {host_id} {holds}, so it loads {model_id} {quant} first; its load time is not measured yet"
+    total = f", about {steps_eta + load:.0f} s in all" if steps_eta is not None else ""
+    return load, f"runtime: the worker on {host_id} {holds}, so it loads {model_id} {quant} first (about {load:.0f} s more{total})"
 
 
 def _calibration_reason(host_id: str, measured: Measured) -> str:

@@ -20,6 +20,14 @@ runs takes an image to edit in image mode. Of `params.extra` the adapter passes 
 validation leaves unchanged, as far as the adapter mirrors that validation (`_validated`, for the registry's model types
 at the pinned commit).
 
+Model switches (#170), as read in `wgp.py` at the pinned commit: Wan2GP holds one model (`wan_model`, of model type
+`transformer_type`). A task for another model type, or the same one in another quantization, profile or configuration,
+first calls `release_model()`, which drops the model and its offload object (the pinned RAM copy as well), empties the
+CUDA cache and collects garbage, and then loads the new one (phase `loading_model`); with Cinewright's empty
+`preload_model_policy` nothing stays warm. `health()` reports the model the adapter last ran while Wan2GP still holds it
+(`loaded_model`), and a job that loaded its model reports the seconds from its start to the end of the load
+(`load_seconds`), which includes the release of the previous one.
+
 Engine provisioning (`cinewright.core.provisioning`) writes `PROVISIONING_RECORD` into
 `<data dir>/engines/wan2gp/` once the engine is installed. For the checkout it describes, the adapter
 reports the record's commit as its engine version and passes the attention mode the record found working.
@@ -38,6 +46,7 @@ import re
 import shutil
 import sys
 import threading
+import time
 from collections.abc import Callable, Collection, Iterator, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -48,6 +57,7 @@ from cinewright_worker.engines import EngineError, media_type_for
 log = logging.getLogger(__name__)
 
 PREVIEW_MAX_SIDE = 384
+LOADING_PHASE = "loading_model"  # shared.api's progress phase while Wan2GP loads a model (`_normalize_phase`)
 RESULT_TIMEOUT = 60.0
 _MIB = 1024 * 1024
 # Wan2GP rewrites CUDA OOM errors into "... unsufficient VRAM ..." / "... unsufficient RAM ..." (wgp.py).
@@ -370,6 +380,9 @@ class _Job:
     stream_tail: collections.deque = dataclasses.field(default_factory=lambda: collections.deque(maxlen=20))
     previews: int = 0
     step: DenoisingStep | None = None  # the last denoising step reached (`_denoising_step`)
+    model: tuple[str, str] = ("", "")  # (model type, quantization) of the job
+    started_at: float | None = None  # monotonic time of the engine's `started` event
+    loading: bool = False  # inside phase `loading_model`
 
 
 class Wan2GPAdapter:
@@ -391,6 +404,7 @@ class Wan2GPAdapter:
         self._init_lock = threading.Lock()
         self._lock = threading.Lock()
         self._jobs: dict[str, _Job] = {}
+        self._held: tuple[str, str] | None = None  # (model type, quantization) of the last job that loaded or used its model
 
     # ------------------------------------------------------------------ EngineAdapter
 
@@ -463,7 +477,7 @@ class Wan2GPAdapter:
             raise EngineError("invalid_request", f"Wan2GP rejected the job settings: {exc}") from exc
         output_dir = job.output_dir or str(self._output_dir)
         status = EngineStatus(state="queued", accepted_extra=accepted_extra(defaults, job, model_def))
-        record = _Job(handle=handle, output_dir=output_dir, status=status, image=_image_job(job))
+        record = _Job(handle=handle, output_dir=output_dir, status=status, image=_image_job(job), model=(job.engine_model, job.quant))
         with self._lock:
             self._jobs[job.job_id] = record
         threading.Thread(target=self._consume, args=(record,), daemon=True, name=f"wan2gp-{job.job_id}").start()
@@ -510,7 +524,22 @@ class Wan2GPAdapter:
             pass
         with self._lock:
             busy = any(record.status.state in ("queued", "running") for record in self._jobs.values())
-        return EngineHealth(state="busy" if busy else "ready", vram_used_mb=used, vram_total_mb=total, engine_version=self._version)
+        return EngineHealth(
+            state="busy" if busy else "ready",
+            vram_used_mb=used,
+            vram_total_mb=total,
+            engine_version=self._version,
+            loaded_model=self._loaded_model(),
+        )
+
+    def _loaded_model(self) -> tuple[str, str] | None:
+        """The model Wan2GP holds: the adapter's last one, while `wgp` still has it loaded and needs no reload."""
+        held = self._held
+        wgp = sys.modules.get("wgp")
+        if held is None or wgp is None:
+            return None
+        loaded = getattr(wgp, "wan_model", None) is not None and not getattr(wgp, "reload_needed", True)
+        return held if loaded and getattr(wgp, "transformer_type", None) == held[0] else None
 
     def translate_prompt(self, intent: str, engine_model: str) -> str:
         """Return the intent unchanged: the core translates the prompt into the model's dialect before it leases
@@ -648,8 +677,10 @@ class Wan2GPAdapter:
         for event in handle.events.iter(timeout=0.2):
             kind, data = event.kind, event.data
             if kind == "started":
+                record.started_at = time.monotonic()
                 self._update(record, state="running", phase="starting")
             elif kind == "progress":
+                self._note_load(record, str(data.phase or ""))
                 self._update(
                     record,
                     state="running",
@@ -668,6 +699,24 @@ class Wan2GPAdapter:
                 record.stream_tail.append(str(getattr(data, "text", "")))
         return handle.result(timeout=RESULT_TIMEOUT)
 
+    def _note_load(self, record: _Job, phase: str) -> None:
+        """Follow phase `loading_model` before the first denoising step: Wan2GP released the model it held, and once the phase
+        ends the job's model is loaded. A loading phase after the first step (a load in the middle of a pass) is neither a
+        model switch nor part of the load time. Of Wan2GP's other "Loading" statuses, which `shared.api` maps to the same
+        phase, the prompt enhancer's is off in Cinewright (`enhancer_enabled` unset) and Deepy's never runs in a task."""
+        if record.step is not None:
+            return
+        if phase == LOADING_PHASE:
+            if not record.loading:
+                record.loading = True
+                self._held = None
+            return
+        if record.loading:
+            record.loading = False
+            self._held = record.model
+            if record.started_at is not None:
+                self._update(record, load_seconds=round(time.monotonic() - record.started_at, 3))
+
     def _finalize(self, record: _Job, result: Any) -> None:
         messages = [error.message for error in result.errors] or record.errors
         if result.success and result.generated_files:
@@ -677,6 +726,8 @@ class Wan2GPAdapter:
                 message = f"Wan2GP returned {', '.join(videos)[:200]} for an image job instead of an image."
                 self._update(record, state="failed", phase="failed", error_code="engine_failed", error_message=message)
                 return
+            self._note_load(record, "done")  # a load whose phase never ended still loaded the model
+            self._held = record.model  # the job ran on it, so Wan2GP holds it now
             with self._lock:
                 record.outputs = outputs
                 record.status = dataclasses.replace(record.status, state="succeeded", phase="done", percent=100.0)

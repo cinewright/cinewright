@@ -265,6 +265,9 @@ class FakeWgp(types.ModuleType):
         self.text_encoder_quantization = "int8"
         self.quantized_kernels = True  # mmgp's quanto qtype aliases; without them int8 resolves to the bf16 file
         self.bf16_supported = True
+        self.wan_model: Any = None  # the loaded model, `transformer_type` its model type; `reload_needed` after a release
+        self.transformer_type: str | None = "t2v_2_2"  # seeded from server_config's last_model_type at import
+        self.reload_needed = True
         self.lookups: list[str] = []  # the working directory of every file lookup
         self.model_dropdowns = SimpleNamespace(
             has_secondary_model_files_for_status=self.has_secondary_model_files_for_status,
@@ -821,6 +824,95 @@ def test_events_drive_status_and_outputs_move_to_the_job(fake_api, adapter, tmp_
     outputs = adapter.fetch_outputs(engine_job_id)
     assert [(Path(o.path).parent, o.name, o.media_type) for o in outputs] == [(job_dir, "clip_001.mp4", "video/mp4")]
     assert not produced.exists()
+
+
+def wait_until(condition: Callable[[], bool], timeout: float = 5) -> None:
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "condition never held"
+        time.sleep(0.01)
+
+
+def test_a_job_that_loads_its_model_reports_the_load_time_and_wan2gp_then_holds_it(fake_api, wgp, adapter, tmp_path, monkeypatch):
+    """#170: the load runs from the job's start to the end of phase `loading_model`; health names the held model."""
+    import cinewright_worker.engines.wan2gp as module
+
+    now = [100.0]
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    produced = tmp_path / "clip.mp4"
+    for folder in ("job", "job2"):
+        (tmp_path / folder).mkdir()
+    assert adapter.health().loaded_model is None  # transformer_type is only Wan2GP's last model type, nothing is loaded
+
+    engine_job_id = adapter.submit(make_job(tmp_path / "job", steps=8))
+    _, handle = fake_api[0].submitted[0]
+    handle.events.put("started", {"tasks": 1})
+    handle.events.put("progress", progress("loading_model", 3, 10, unit="blocks"))
+    wait_until(lambda: adapter.status(engine_job_id).phase == "loading_model")
+    assert adapter.health().loaded_model is None
+    now[0] = 142.5
+    wgp.wan_model, wgp.transformer_type, wgp.reload_needed = object(), "i2v_2_2", False
+    handle.events.put("progress", progress("inference_stage_1", 1, 8))
+    wait_until(lambda: adapter.status(engine_job_id).load_seconds is not None)
+    assert adapter.status(engine_job_id).load_seconds == 42.5
+    assert adapter.health().loaded_model == ("i2v_2_2", "bf16")
+    produced.write_bytes(b"mp4")
+    handle.finish(success=True, files=[str(produced)])
+    assert wait_state(adapter, engine_job_id, ("succeeded",)).load_seconds == 42.5
+
+    second = adapter.submit(make_job(tmp_path / "job2", steps=8))  # the same model: Wan2GP loads nothing
+    _, handle = fake_api[0].submitted[1]
+    handle.events.put("started", {"tasks": 1})
+    handle.events.put("progress", progress("inference_stage_1", 1, 8))
+    produced.write_bytes(b"mp4")
+    handle.finish(success=True, files=[str(produced)])
+    assert wait_state(adapter, second, ("succeeded",)).load_seconds is None
+    assert adapter.health().loaded_model == ("i2v_2_2", "bf16")
+
+    wgp.reload_needed = True  # a release (or a changed setting) makes Wan2GP load again
+    assert adapter.health().loaded_model is None
+
+
+def test_a_loading_phase_after_the_first_step_is_no_model_switch(fake_api, wgp, adapter, tmp_path, monkeypatch):
+    import cinewright_worker.engines.wan2gp as module
+
+    now = [10.0]
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    (tmp_path / "job").mkdir()
+    wgp.wan_model, wgp.transformer_type, wgp.reload_needed = object(), "i2v_2_2", False
+    engine_job_id = adapter.submit(make_job(tmp_path / "job", steps=8))
+    _, handle = fake_api[0].submitted[0]
+    handle.events.put("started", {"tasks": 1})
+    handle.events.put("progress", progress("inference_stage_1", 1, 8))
+    handle.events.put("progress", progress("loading_model", 2, 40, unit="blocks"))  # a load in the middle of the pass
+    now[0] = 70.0
+    handle.events.put("progress", progress("inference_stage_1", 2, 8))
+    wait_until(lambda: adapter.status(engine_job_id).step == 2)
+    (tmp_path / "clip.mp4").write_bytes(b"mp4")
+    handle.finish(success=True, files=[str(tmp_path / "clip.mp4")])
+    assert wait_state(adapter, engine_job_id, ("succeeded",)).load_seconds is None
+    assert adapter.health().loaded_model == ("i2v_2_2", "bf16")
+
+
+def test_a_load_that_fails_leaves_no_model_held(fake_api, wgp, adapter, tmp_path):
+    for folder in ("job", "job2"):
+        (tmp_path / folder).mkdir()
+    first = adapter.submit(make_job(tmp_path / "job"))
+    _, handle = fake_api[0].submitted[0]
+    wgp.wan_model, wgp.transformer_type, wgp.reload_needed = object(), "i2v_2_2", False
+    (tmp_path / "clip.mp4").write_bytes(b"mp4")
+    handle.finish(success=True, files=[str(tmp_path / "clip.mp4")])
+    wait_state(adapter, first, ("succeeded",))
+    assert adapter.health().loaded_model == ("i2v_2_2", "bf16")
+
+    failed = adapter.submit(make_job(tmp_path / "job2", "z_image", capability="t2i"))
+    _, handle = fake_api[0].submitted[1]
+    handle.events.put("started", {"tasks": 1})
+    handle.events.put("progress", progress("loading_model", 1, 10, unit="blocks"))  # Wan2GP released i2v_2_2 first
+    wgp.wan_model = None
+    handle.finish(success=False, errors=["unsufficient RAM"])
+    wait_state(adapter, failed, ("failed",))
+    assert adapter.health().loaded_model is None
 
 
 def test_oom_is_detected(fake_api, adapter, tmp_path):

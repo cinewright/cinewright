@@ -85,6 +85,7 @@ def test_routes_to_local_with_reasons_in_check_order():
         "feasibility",
         "cost",
         "runtime",
+        "runtime",
     ]
     assert result.reasons[2] == "feasibility: test-image bf16 is installed on local"
     assert result.reasons == result.route.reasons
@@ -238,7 +239,7 @@ def test_calibration_wont_run_is_infeasible_and_runtime_comes_from_calibration()
 
     timed = run(request(params={"steps": 6}), workers=[worker()], calib=[calibration(CalibrationStatus.RUNS, seconds_per_step=2.5)])
     assert timed.eta_seconds == 15.0
-    assert timed.reasons[-1] == "runtime: 15 s"
+    assert timed.reasons[-2] == "runtime: 15 s"
 
 
 def ltx_benchmark_row(status: CalibrationStatus, seconds_per_step: float | None = None, detail: str | None = None) -> CalibrationResult:
@@ -273,7 +274,7 @@ def test_a_benchmark_row_applies_to_every_job_of_its_quantization_at_its_resolut
     # A shorter clip is scaled by its frames against the benchmark's 241 (#137), and the reasons say so.
     short = ltx_plan(runs, "t2v", frames=121)
     assert short.eta_seconds == pytest.approx(12.5 * 8 * 121 / 241)
-    assert short.reasons[-1] == "runtime: about 50 s, scaled from the benchmark's 241 frames to 121"
+    assert short.reasons[-2] == "runtime: about 50 s, scaled from the benchmark's 241 frames to 121"
 
     # The known limit of one benchmark per quantization: a `wont_run` row blocks every job at that resolution.
     oom = ltx_benchmark_row(CalibrationStatus.WONT_RUN, detail="ran out of the GPU's memory of 15.9 GB at 1280x704")
@@ -302,7 +303,7 @@ def ltx_tier_plan(resolution: str):
 def test_a_tier_resolution_uses_its_own_row_with_status_eta_and_peak():
     balanced = ltx_tier_plan("1280x704")
     assert (balanced.eta_seconds, balanced.peak_vram_mb, balanced.status) == (100.0, 9000, CalibrationStatus.RUNS)
-    assert "feasibility: calibration on local: runs" in balanced.reasons and balanced.reasons[-1] == "runtime: 100 s"
+    assert "feasibility: calibration on local: runs" in balanced.reasons and balanced.reasons[-2] == "runtime: 100 s"
     draft = ltx_tier_plan("960x512")
     assert (draft.eta_seconds, draft.peak_vram_mb) == (48.0, None)  # the draft row has no peak reading
     best = ltx_tier_plan("1920x1088")
@@ -315,7 +316,7 @@ def test_another_resolution_is_judged_from_the_nearest_row_and_the_reasons_say_s
     # 9:16 at the balanced pixel count: the balanced row's numbers, no peak (not measured there).
     portrait = ltx_tier_plan("704x1280")
     assert (portrait.feasible, portrait.eta_seconds, portrait.peak_vram_mb, portrait.status) == (True, 100.0, None, CalibrationStatus.RUNS)
-    assert portrait.reasons[-1] == "runtime: about 100 s, estimated from the calibration at 1280x704 by pixel count"
+    assert portrait.reasons[-2] == "runtime: about 100 s, estimated from the calibration at 1280x704 by pixel count"
     assert (
         "feasibility: calibration on local: runs, judged from the measurement at 1280x704 (runs); 704x1280 was not measured"
         in portrait.reasons
@@ -449,3 +450,61 @@ def test_t2i_with_every_mvp_model_installed_prefers_z_image_turbo():
     assert result.route.model_id == "z-image-turbo"
     candidates = {m.id for m in models if "t2i" in m.capabilities}
     assert candidates == {"ltx-2.3-distilled-22b", "wan-2.2-t2v-14b", "z-image-turbo"}
+
+
+# ---------------------------------------------------------------- model switches (#170)
+
+
+def holding(loaded: tuple[str, str] | None) -> WorkerInfo:
+    return WorkerInfo(id="w-local", host_id="local", engine="wan2gp", models=frozenset(("test_image", "test_image_q8")), loaded=loaded)
+
+
+def switch_plan(loaded: tuple[str, str] | None, load_times=None, **fields):
+    req = request(params={"steps": 6}, **fields)
+    calib = [calibration(CalibrationStatus.RUNS, seconds_per_step=2.5), calibration(CalibrationStatus.RUNS, "Q8_0", seconds_per_step=2.5)]
+    args = (req, req.data_class, TEST_MODELS, [LOCAL], [holding(loaded)], calib, Settings())
+    return plan(*args, installed={"local": EVERY_QUANT}, load_times=load_times)
+
+
+def test_the_estimate_adds_the_load_time_when_the_worker_holds_another_model():
+    result = switch_plan(("test_image_q8", "Q8_0"), {("local", "test-image", "bf16"): 40.0}, quant="bf16")
+    assert (result.eta_seconds, result.load_seconds) == (55.0, 40.0)
+    assert result.reasons[-2:] == [
+        "runtime: 15 s",
+        "runtime: the worker on local holds test_image_q8 Q8_0, so it loads test-image bf16 first (about 40 s more, about 55 s in all)",
+    ]
+
+
+def test_the_estimate_leaves_the_load_time_out_when_the_worker_holds_the_model():
+    result = switch_plan(("test_image", "bf16"), {("local", "test-image", "bf16"): 40.0}, quant="bf16")
+    assert (result.eta_seconds, result.load_seconds) == (15.0, None)
+    assert result.reasons[-1] == "runtime: the worker on local holds test-image bf16, so no model load"
+
+
+def test_a_load_time_not_measured_yet_keeps_the_steps_estimate_and_says_so():
+    result = switch_plan(None, quant="bf16")
+    assert (result.eta_seconds, result.load_seconds) == (15.0, None)
+    assert result.reasons[-1] == (
+        "runtime: the worker on local holds no model, so it loads test-image bf16 first; its load time is not measured yet"
+    )
+
+
+def test_the_same_model_in_another_quantization_is_a_switch():
+    result = switch_plan(("test_image", "bf16"), {("local", "test-image", "Q8_0"): 30.0}, quant="Q8_0")
+    assert (result.eta_seconds, result.load_seconds) == (45.0, 30.0)
+
+
+def test_the_held_model_wins_an_otherwise_equal_choice():
+    """Owner decision (#170): of equal candidates the one a worker holds goes first, with or without a measured load."""
+    times = {("local", "test-image", "bf16"): 40.0}
+    held_q8 = switch_plan(("test_image_q8", "Q8_0"), times)
+    assert (held_q8.route.quant, held_q8.eta_seconds, held_q8.load_seconds) == ("Q8_0", 15.0, None)
+    assert switch_plan(("test_image", "bf16"), times).route.quant == "bf16"
+    assert switch_plan(None, times).route.quant == "bf16"  # nothing held: registry order; an unmeasured Q8_0 gains nothing
+
+
+def test_the_held_model_does_not_beat_a_better_calibration_status():
+    req = request(params={"steps": 6})
+    calib = [calibration(CalibrationStatus.RUNS, seconds_per_step=2.5), calibration(CalibrationStatus.SLOW, "Q8_0", seconds_per_step=2.5)]
+    args = (req, req.data_class, TEST_MODELS, [LOCAL], [holding(("test_image_q8", "Q8_0"))], calib, Settings())
+    assert plan(*args, installed={"local": EVERY_QUANT}).route.quant == "bf16"
