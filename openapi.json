@@ -487,6 +487,14 @@
           },
           "status": {
             "$ref": "#/components/schemas/CalibrationStatus"
+          },
+          "tiers": {
+            "description": "Quality tiers of the model whose resolution this row measured; empty for another resolution",
+            "items": {
+              "$ref": "#/components/schemas/QualityTier"
+            },
+            "title": "Tiers",
+            "type": "array"
           }
         },
         "required": [
@@ -842,6 +850,18 @@
             "title": "Feasible",
             "type": "boolean"
           },
+          "peak_vram_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Peak VRAM the calibration measured at the job's resolution; null when not measured there",
+            "title": "Peak Vram Mb"
+          },
           "reasons": {
             "items": {
               "type": "string"
@@ -863,6 +883,17 @@
                 "type": "null"
               }
             ]
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalibrationStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Calibration status of the route at the job's resolution; null when not calibrated"
           }
         },
         "required": [
@@ -2137,6 +2168,16 @@
           "prompt_dialect": {
             "$ref": "#/components/schemas/PromptDialect"
           },
+          "quality_tiers": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/TierParams"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/QualityTier"
+            },
+            "title": "Quality Tiers",
+            "type": "object"
+          },
           "quantizations": {
             "items": {
               "$ref": "#/components/schemas/ModelQuantState"
@@ -2163,6 +2204,7 @@
           "limits",
           "prompt_dialect",
           "defaults",
+          "quality_tiers",
           "source",
           "engines"
         ],
@@ -3084,6 +3126,16 @@
         "title": "ProvenanceParams",
         "type": "object"
       },
+      "QualityTier": {
+        "description": "Quality tier of a job: the registry's `quality_tiers` of a model map it to resolution and steps.",
+        "enum": [
+          "draft",
+          "balanced",
+          "best"
+        ],
+        "title": "QualityTier",
+        "type": "string"
+      },
       "QuotaEviction": {
         "additionalProperties": false,
         "description": "An installed quantization the storage quota removes, or removed, to make room for an install.",
@@ -3540,6 +3592,37 @@
           "variant"
         ],
         "title": "TextEncoderSwitch",
+        "type": "object"
+      },
+      "TierParams": {
+        "additionalProperties": false,
+        "description": "Parameters of one quality tier of a model, at the model's own (default) aspect ratio.",
+        "properties": {
+          "resolution": {
+            "description": "`WIDTHxHEIGHT`, one of the model's `limits.resolutions`",
+            "pattern": "^\\d{2,5}x\\d{2,5}$",
+            "title": "Resolution",
+            "type": "string"
+          },
+          "steps": {
+            "anyOf": [
+              {
+                "maximum": 200.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Denoising steps; null keeps the model's default (always null when the steps are locked)",
+            "title": "Steps"
+          }
+        },
+        "required": [
+          "resolution"
+        ],
+        "title": "TierParams",
         "type": "object"
       },
       "WorkerEvent": {

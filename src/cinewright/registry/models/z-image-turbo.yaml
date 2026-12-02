@@ -61,6 +61,11 @@ defaults:
 # Ranks first among t2i models of equal cost: it is made for images, while LTX-2.3 and Wan 2.2 T2V render a short
 # clip in image mode and keep its first frame. Z-Image offers only t2i, so no other capability is affected.
 preference: 1
+# Quality tiers (#136), square like the default: balanced is the default above.
+quality_tiers:
+  draft: {resolution: 720x720}
+  balanced: {resolution: 1024x1024}
+  best: {resolution: 1440x1440}
 source:
   provider: huggingface
   repo: DeepBeepMeep/Z-Image

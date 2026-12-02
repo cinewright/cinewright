@@ -93,6 +93,11 @@ defaults:
   fps: 24
 # The distilled pipeline runs its own 8 steps whatever is asked, so a calibration benchmark runs those 8.
 locked_steps: true
+# Quality tiers (#136) at the model's 16:9 aspect: balanced is the default above; the distilled pipeline locks the steps.
+quality_tiers:
+  draft: {resolution: 960x512}
+  balanced: {resolution: 1280x704}
+  best: {resolution: 1920x1088}
 source:
   provider: huggingface
   repo: DeepBeepMeep/LTX-2

@@ -83,6 +83,14 @@ class CalibrationStatus(StrEnum):
     WONT_RUN = "wont_run"
 
 
+class QualityTier(StrEnum):
+    """Quality tier of a job: the registry's `quality_tiers` of a model map it to resolution and steps."""
+
+    DRAFT = "draft"
+    BALANCED = "balanced"
+    BEST = "best"
+
+
 class HostKind(StrEnum):
     LOCAL = "local"
     REMOTE_OWN = "remote_own"
@@ -310,6 +318,21 @@ class EngineBinding(Contract):
     quant: str = Field(description="Quantization id this binding serves")
 
 
+class TierParams(Contract):
+    """Parameters of one quality tier of a model, at the model's own (default) aspect ratio."""
+
+    resolution: str = Field(pattern=r"^\d{2,5}x\d{2,5}$", description="`WIDTHxHEIGHT`, one of the model's `limits.resolutions`")
+    steps: int | None = Field(
+        default=None, ge=1, le=200, description="Denoising steps; null keeps the model's default (always null when the steps are locked)"
+    )
+
+
+def pixels(resolution: str) -> int:
+    """Pixel count of a `WIDTHxHEIGHT` resolution."""
+    width, _, height = resolution.lower().partition("x")
+    return int(width) * int(height)
+
+
 class ModelSource(Contract):
     provider: Literal["huggingface", "civitai"]
     repo: str
@@ -341,8 +364,42 @@ class ModelDescriptor(Contract):
         description="The engine's pipeline locks the denoising schedule to `defaults.steps` (a distilled model), so a calibration "
         "benchmark runs that many steps",
     )
+    quality_tiers: dict[QualityTier, TierParams] = Field(
+        description="Resolution and steps of each quality tier at the model's own aspect ratio; `balanced` equals the registry "
+        "defaults, so a request that names no tier runs as before. Calibration measures each tier's resolution."
+    )
     source: ModelSource
     engines: list[EngineBinding] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _tiers(self) -> Self:
+        missing = [tier.value for tier in QualityTier if tier not in self.quality_tiers]
+        if missing:
+            raise ValueError(f"quality_tiers lacks {', '.join(missing)}")
+        for tier, params in self.quality_tiers.items():
+            if self.limits.resolutions and params.resolution not in self.limits.resolutions:
+                raise ValueError(f"quality tier {tier}: {params.resolution} is not in limits.resolutions")
+            if self.locked_steps and params.steps is not None:
+                raise ValueError(f"quality tier {tier}: the model locks its steps, so steps stays null")
+        balanced = self.quality_tiers[QualityTier.BALANCED]
+        if balanced.resolution != self.defaults.get("resolution"):
+            raise ValueError("quality tier balanced: resolution must equal defaults.resolution")
+        if balanced.steps is not None and balanced.steps != self.defaults.get("steps"):
+            raise ValueError("quality tier balanced: steps must equal defaults.steps or stay null")
+        sizes = [pixels(self.quality_tiers[t].resolution) for t in QualityTier]
+        if sizes != sorted(sizes):
+            raise ValueError("quality tiers: draft has no more pixels than balanced, and balanced no more than best")
+        return self
+
+    def tier_params(self, tier: QualityTier) -> tuple[str, int | None]:
+        """Resolution and steps of a tier; steps fall back to the registry default."""
+        params = self.quality_tiers[tier]
+        default = self.defaults.get("steps")
+        return params.resolution, params.steps if params.steps is not None else (default if isinstance(default, int) else None)
+
+    def tiers_at(self, resolution: str) -> list[QualityTier]:
+        """The tiers whose resolution is `resolution`, in tier order."""
+        return [tier for tier in QualityTier if self.quality_tiers[tier].resolution == resolution]
 
     @model_validator(mode="after")
     def _safe_downloads(self) -> Self:
@@ -434,6 +491,9 @@ class CalibrationResult(Contract):
     engine: str
     engine_version: str | None = None
     measured_at: datetime
+    tiers: list[QualityTier] = Field(
+        default_factory=list, description="Quality tiers of the model whose resolution this row measured; empty for another resolution"
+    )
 
 
 class CalibrationReport(Contract):
@@ -478,6 +538,7 @@ class ModelDetail(ModelSummary):
     limits: Limits
     prompt_dialect: PromptDialect
     defaults: dict[str, Any]
+    quality_tiers: dict[QualityTier, TierParams]
     source: ModelSource
     engines: list[EngineBinding]
 
@@ -709,6 +770,12 @@ class Estimate(Contract):
     feasible: bool
     route: Route | None = None
     eta_seconds: float | None = None
+    peak_vram_mb: int | None = Field(
+        default=None, description="Peak VRAM the calibration measured at the job's resolution; null when not measured there"
+    )
+    status: CalibrationStatus | None = Field(
+        default=None, description="Calibration status of the route at the job's resolution; null when not calibrated"
+    )
     cost_eur: float | None = None
     requires_approval: bool = False
     reasons: list[str] = Field(default_factory=list)

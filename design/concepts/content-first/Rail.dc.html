@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Navigation rail</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./content-first.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&amp;family=Geist+Mono:wght@400..600&amp;display=swap">
+<style>
+body{margin:0;background:#0f0b1a}
+a{color:#b9a0ff}a:hover{color:#f4f0fb}
+</style>
+</helmet>
+<nav class="rail" aria-label="Main" style="width: 232px; font-family: Geist, 'Segoe UI', system-ui, sans-serif; background: #0f0b1a">
+<a class="rail__brand" href="Main.dc.html"><img src="/_blob/5407b1c11d27e13c09af606c09406b1c" alt="Cinewright"></a>
+<a class="rail__create" href="Video.dc.html"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14 M5 12h14"></path></svg>New creation</a>
+<ul class="rail__group">
+<li><a class="rail__item" href="Main.dc.html" aria-current="{{ cur.home }}"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"></path></svg>Home</a></li>
+</ul>
+<div>
+<div class="rail__label">Create</div>
+<ul class="rail__group">
+<li><a class="rail__item" href="Video.dc.html" aria-current="{{ cur.image }}"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M21 15l-5-5L5 21 M9 7a2 2 0 1 0 0 4a2 2 0 1 0 0-4"></path></svg>Image</a></li>
+<li><a class="rail__item" href="Video.dc.html" aria-current="{{ cur.video }}"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8z M4 11l-.9-4a2 2 0 0 1 1.5-2.4l11.7-2.7a2 2 0 0 1 2.4 1.5l.5 2.2z M6.6 4.9l3.1 3.9 M12.4 3.6l3.1 3.9"></path></svg>Video</a></li>
+<li><a class="rail__item" href="Video.dc.html" aria-current="{{ cur.audio }}"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13 M6 15a3 3 0 1 0 0 6a3 3 0 1 0 0-6 M18 13a3 3 0 1 0 0 6a3 3 0 1 0 0-6"></path></svg>Audio</a></li>
+</ul>
+</div>
+<div>
+<div class="rail__label">Discover</div>
+<ul class="rail__group">
+<li><a class="rail__item" href="Presets.dc.html" aria-current="{{ cur.presets }}"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 2 7l10 5 10-5z M2 17l10 5 10-5 M2 12l10 5 10-5"></path></svg>Presets</a></li>
+<li><a class="rail__item" href="Apps.dc.html" aria-current="{{ cur.apps }}"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3z M14 3h7v7h-7z M14 14h7v7h-7z M3 14h7v7H3z"></path></svg>Apps</a></li>
+</ul>
+</div>
+<div>
+<div class="rail__label">Yours</div>
+<ul class="rail__group">
+<li><a class="rail__item" href="Cast.dc.html" aria-current="{{ cur.cast }}"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 3a4 4 0 1 0 0 8a4 4 0 1 0 0-8 M22 21v-2a4 4 0 0 0-3-3.9 M16 3.1a4 4 0 0 1 0 7.8"></path></svg>Cast<span class="count">4</span></a></li>
+<li><a class="rail__item" href="Library.dc.html" aria-current="{{ cur.library }}"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"></path></svg>Library<span class="count">248</span></a></li>
+</ul>
+</div>
+<div class="rail__foot">
+<a class="rail__item" href="Video.dc.html"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13 M8 12h13 M8 18h13 M3 6h.01 M3 12h.01 M3 18h.01"></path></svg>Queue<span class="count">2 running</span></a>
+<div class="gpu">
+<div class="gpu__row"><span class="t-label strong">RTX 5080</span><span class="cw-status" data-state="ok"><svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="5" fill="currentColor"></circle></svg>Ready</span></div>
+<div class="cw-progress"><span style="width: 74%"></span></div>
+<div class="gpu__row"><span class="t-caption">Video memory</span><span class="t-value muted" style="font-size: 12px">11.8 / 16 GB</span></div>
+</div>
+<a class="rail__item" href="#system"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M1 14h6 M9 8h6 M17 16h6"></path></svg><span style="display: flex; flex-direction: column"><span>System</span><span class="t-caption">Models, hosts, settings</span></span><span class="count"><svg class="i i--12" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"></path></svg></span></a>
+</div>
+</nav>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview": {"width": 232, "height": 1000}, "active": {"editor": "enum", "options": ["home", "image", "video", "audio", "presets", "apps", "cast", "library"], "default": "home"}}'>
+class Component extends DCLogic {
+renderVals() {
+    const a = this.props.active ?? 'home';
+    const ids = ['home','image','video','audio','presets','apps','cast','library'];
+    const cur = {};
+    ids.forEach((id) => { cur[id] = id === a ? 'page' : undefined; });
+    return { cur };
+  }
+}
+</script>
+</body>
+</html>

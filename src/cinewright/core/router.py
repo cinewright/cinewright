@@ -8,12 +8,21 @@ Pure functions over snapshots the core passes in. Check order for every candidat
 2. feasibility: capability, pinned quantization, model limits (resolution; for a clip also frames, on the
    model's grid, fps and duration, which a still image skips), the quantization installed on the host (only
    for hosts whose installed quantizations the core passes in: the local model store), an online worker on
-   the host that serves the engine model, calibration not `wont_run`
+   the host that serves the engine model, calibration not `wont_run` (see "Calibration lookup")
 3. cost: local hosts cost 0 EUR; other hosts have no price yet, so their cost is unknown
 4. runtime: `seconds_per_step * steps` when calibrated, else unknown
 
 The first failing check is the candidate's reason. Feasible candidates are ranked by cost, the
 model's registry `preference` (higher first), calibration status and runtime, then by registry order.
+
+Calibration lookup (#136): calibration measures each quality tier's resolution of a model (`quality_tiers`), so a
+request at one of those resolutions uses its row: status, peak VRAM and `seconds_per_step * steps`. A request at another
+resolution (another aspect ratio, an explicit resolution) is a heuristic, which the route reasons name:
+
+- it does not run when a row at a resolution with no more pixels says `wont_run` (more pixels need more memory);
+- otherwise its runtime is estimated from the usable row with the fewest pixels at or above its own (else the one
+  with the most pixels), scaled by the pixel count; its status is that row's when the row has at least as many pixels,
+  else unknown; its peak VRAM is unknown.
 """
 
 from __future__ import annotations
@@ -34,6 +43,7 @@ from cinewright.api.schemas import (
     ModelDescriptor,
     Route,
     Settings,
+    pixels,
 )
 
 EU_COUNTRIES = frozenset("AT BE BG CY CZ DE DK EE ES FI FR GR HR HU IE IT LT LU LV MT NL PL PT RO SE SI SK".split())
@@ -67,6 +77,8 @@ class Plan:
     eta_seconds: float | None = None
     cost_eur: float | None = None
     requires_approval: bool = False
+    peak_vram_mb: int | None = None
+    status: CalibrationStatus | None = None
 
     @property
     def feasible(self) -> bool:
@@ -137,20 +149,57 @@ def _frame_grid_problem(frames: int, model: ModelDescriptor) -> str | None:
     return f"{model.id} renders {first} + a multiple of {step} frames, {frames} requested (nearest: {' or '.join(str(n) for n in nearest)})"
 
 
-def _calibration(
-    calibration: Sequence[CalibrationResult], host_id: str, model_id: str, quant: str, resolution: str | None
-) -> tuple[CalibrationResult | None, bool]:
-    """Best matching measurement and whether every matching measurement says `wont_run`."""
-    rows = [
-        r
-        for r in calibration
-        if r.host_id == host_id and r.model_id == model_id and r.quant == quant and (resolution is None or r.resolution == resolution)
-    ]
+@dataclass(frozen=True)
+class Measured:
+    """What the calibration says about one candidate at the request's resolution (see "Calibration lookup")."""
+
+    source: CalibrationResult | None = None  # the row the numbers come from
+    failed: CalibrationResult | None = None  # the `wont_run` row that rules the candidate out
+    exact: bool = True  # the source or failed row measured the request's own resolution
+    resolution: str | None = None
+
+    @property
+    def status(self) -> CalibrationStatus | None:
+        if self.source is None:
+            return None
+        if self.exact or self.resolution is None or pixels(self.source.resolution) >= pixels(self.resolution):
+            return self.source.status
+        return None
+
+    @property
+    def peak_vram_mb(self) -> int | None:
+        return self.source.peak_vram_mb if self.source is not None and self.exact else None
+
+    def eta(self, steps: int | None) -> float | None:
+        if self.source is None or not self.source.seconds_per_step or not steps:
+            return None
+        eta = self.source.seconds_per_step * steps
+        if not self.exact and self.resolution is not None:
+            eta *= pixels(self.resolution) / pixels(self.source.resolution)
+        return eta
+
+
+def calibration_for(calibration: Sequence[CalibrationResult], host_id: str, model_id: str, quant: str, resolution: str | None) -> Measured:
+    """The calibration of a host, model and quantization at `resolution` (any resolution when None)."""
+    rows = [r for r in calibration if r.host_id == host_id and r.model_id == model_id and r.quant == quant]
+    exact = rows if resolution is None else [r for r in rows if r.resolution == resolution]
+    if exact:
+        usable = [r for r in exact if r.status != CalibrationStatus.WONT_RUN]
+        if not usable:
+            return Measured(failed=exact[0], resolution=resolution)
+        return Measured(source=min(usable, key=lambda r: _STATUS_RANK[r.status]), resolution=resolution)
+    if resolution is None or not rows:
+        return Measured(resolution=resolution)
+    size = pixels(resolution)
+    failed = [r for r in rows if r.status == CalibrationStatus.WONT_RUN and pixels(r.resolution) <= size]
+    if failed:
+        return Measured(failed=max(failed, key=lambda r: pixels(r.resolution)), exact=False, resolution=resolution)
     usable = [r for r in rows if r.status != CalibrationStatus.WONT_RUN]
-    if rows and not usable:
-        return rows[0], True
-    best = min(usable, key=lambda r: _STATUS_RANK[r.status], default=None)
-    return best, False
+    if not usable:
+        return Measured(exact=False, resolution=resolution)
+    above = [r for r in usable if pixels(r.resolution) >= size]
+    source = min(above, key=lambda r: pixels(r.resolution)) if above else max(usable, key=lambda r: pixels(r.resolution))
+    return Measured(source=source, exact=False, resolution=resolution)
 
 
 @dataclass(frozen=True)
@@ -161,6 +210,7 @@ class _Candidate:
     status: CalibrationStatus | None
     eta: float | None
     order: tuple[int, int, int]
+    peak_vram_mb: int | None = None
 
 
 def plan(
@@ -242,28 +292,35 @@ def plan(
                     served = ", ".join(f"{b.engine} {b.model_type}" for b in bindings)
                     reasons.append(f"feasibility: no online worker on {host.id} serves {served}")
                     continue
-                measured, wont_run = _calibration(calibration, host.id, model.id, quant.id, params.resolution)
-                if wont_run and measured is not None:
-                    detail = f" ({measured.detail})" if measured.detail else ""
-                    reasons.append(f"feasibility: {model.id} {quant.id} does not run on {host.id}{detail}")
+                measured = calibration_for(calibration, host.id, model.id, quant.id, params.resolution)
+                if measured.failed is not None:
+                    detail = f" ({measured.failed.detail})" if measured.failed.detail else ""
+                    if measured.exact:
+                        reasons.append(f"feasibility: {model.id} {quant.id} does not run on {host.id}{detail}")
+                    else:
+                        reasons.append(
+                            f"feasibility: {model.id} {quant.id} does not run on {host.id} at {params.resolution}, "
+                            f"as it did not run at {measured.failed.resolution}{detail}"
+                        )
                     continue
                 cost = 0.0 if host.kind == HostKind.LOCAL else None
                 if request.budget_eur is not None and (cost is None or cost > request.budget_eur):
                     reasons.append(f"cost: {host.id} has no price within the budget of €{request.budget_eur:.2f}")
                     continue
-                status = measured.status if measured else None
-                eta = measured.seconds_per_step * params.steps if measured and measured.seconds_per_step and params.steps else None
+                status = measured.status
+                eta = measured.eta(params.steps)
                 route_reasons = [
                     f"policy: host {host.id} accepts {data_class} data",
                     f"policy: the licence of {model.id} allows {settings.country}",
                     *([f"feasibility: {model.id} {quant.id} is installed on {host.id}"] if host_installed is not None else []),
                     f"feasibility: a worker on {host.id} serves {binding.engine} {binding.model_type}",
-                    f"feasibility: calibration on {host.id}: {status or 'not measured'}",
+                    _calibration_reason(host.id, measured),
                     f"cost: €{cost:.2f} on {host.id}" if cost is not None else f"cost: unknown on {host.id}",
-                    f"runtime: {eta:.0f} s" if eta is not None else "runtime: unknown until calibrated",
+                    _runtime_reason(eta, measured),
                 ]
                 route = Route(model_id=model.id, quant=quant.id, host_id=host.id, engine=binding.engine, reasons=route_reasons)
-                feasible.append(_Candidate(route, cost, model.preference, status, eta, (model_index, quant_index, host_index)))
+                order = (model_index, quant_index, host_index)
+                feasible.append(_Candidate(route, cost, model.preference, status, eta, order, measured.peak_vram_mb))
 
     if not feasible:
         return Plan(None, _unique(reasons))
@@ -279,7 +336,26 @@ def plan(
     )
     host = next(h for h in hosts if h.id == best.route.host_id)
     requires_approval = host.kind != HostKind.LOCAL and (best.cost is None or best.cost > settings.approval_threshold_eur)
-    return Plan(best.route, list(best.route.reasons), best.eta, best.cost, requires_approval)
+    return Plan(best.route, list(best.route.reasons), best.eta, best.cost, requires_approval, best.peak_vram_mb, best.status)
+
+
+def _calibration_reason(host_id: str, measured: Measured) -> str:
+    if measured.source is None:
+        return f"feasibility: calibration on {host_id}: not measured"
+    if measured.exact:
+        return f"feasibility: calibration on {host_id}: {measured.source.status}"
+    return (
+        f"feasibility: calibration on {host_id}: {measured.status or 'unknown'}, judged from the measurement at "
+        f"{measured.source.resolution} ({measured.source.status}); {measured.resolution} was not measured"
+    )
+
+
+def _runtime_reason(eta: float | None, measured: Measured) -> str:
+    if eta is None:
+        return "runtime: unknown until calibrated"
+    if measured.exact or measured.source is None:
+        return f"runtime: {eta:.0f} s"
+    return f"runtime: about {eta:.0f} s, estimated from the calibration at {measured.source.resolution} by pixel count"
 
 
 def _unique(items: list[str]) -> list[str]:

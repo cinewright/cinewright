@@ -94,6 +94,7 @@ from cinewright.api.schemas import (
     Priority,
     Progress,
     ProvenanceAsset,
+    QualityTier,
     QuotaEviction,
     RecipeList,
     Route,
@@ -482,7 +483,14 @@ class Core:
         )
 
     def _calibration_rows(self) -> list[CalibrationResult]:
+        """Every stored calibration row, each with the quality tiers of its model that its resolution measures."""
         rows = self.db.query("SELECT * FROM calibration_results ORDER BY host_id, model_id, quant, resolution")
+        models = {model.id: model for model in self.registry.all()}
+
+        def tiers(model_id: str, resolution: str) -> list[QualityTier]:
+            model = models.get(model_id)
+            return model.tiers_at(resolution) if model is not None else []
+
         return [
             CalibrationResult(
                 host_id=row["host_id"],
@@ -497,6 +505,7 @@ class Core:
                 engine=row["engine"],
                 engine_version=row["engine_version"],
                 measured_at=from_iso(row["measured_at"]),
+                tiers=tiers(row["model_id"], row["resolution"]),
             )
             for row in rows
         ]
@@ -662,7 +671,7 @@ class Core:
             for capability in model.capabilities:
                 for quant in model.quantizations:
                     rows = [c for c in calibration if c.model_id == model.id and c.quant == quant.id]
-                    status = min((r.status for r in rows), key=_STATUS_RANK.__getitem__, default=None)
+                    status = _light(rows)
                     allowed = [] if excluded else [h.id for h in hosts if not _wont_run_everywhere(rows, h.id)]
                     items.append(
                         CapabilityEntry(
@@ -733,6 +742,7 @@ class Core:
             limits=model.limits,
             prompt_dialect=model.prompt_dialect,
             defaults=model.defaults,
+            quality_tiers=model.quality_tiers,
             source=model.source,
             engines=model.engines,
         )
@@ -1194,6 +1204,8 @@ class Core:
             feasible=plan.feasible,
             route=plan.route,
             eta_seconds=plan.eta_seconds,
+            peak_vram_mb=plan.peak_vram_mb,
+            status=plan.status,
             cost_eur=plan.cost_eur,
             requires_approval=plan.requires_approval,
             reasons=plan.reasons,
@@ -1528,7 +1540,7 @@ class Core:
         self._in_background(f"switch the text encoder to {variant}", lambda: self._run_switch(switch))
 
     def add_host(self) -> None:
-        raise NotImplementedFeature("Adding hosts", "phase 3")
+        raise NotImplementedFeature("Adding hosts", "phase 4")
 
     def list_approvals(self) -> ApprovalList:
         rows = self.db.query(
@@ -1552,7 +1564,7 @@ class Core:
         )
 
     def decide_approval(self, approval_id: str, approve: bool) -> None:
-        raise NotImplementedFeature("Approval decisions", "phase 3")
+        raise NotImplementedFeature("Approval decisions", "phase 4")
 
     def list_recipes(self) -> RecipeList:
         return RecipeList(items=[])
@@ -1913,6 +1925,12 @@ class Core:
 def _refuse_benchmark_output(row: sqlite3.Row) -> None:
     if row["kind"] == JobKind.BENCHMARK.value:
         raise Conflict(f"Job {row['id']} is a benchmark, which uploads no outputs; complete it with its measurements.")
+
+
+def _light(rows: list[CalibrationResult]) -> CalibrationStatus | None:
+    """The status a model's traffic light shows: its balanced tier's measurement, else the best of its rows (another resolution)."""
+    balanced = [r for r in rows if QualityTier.BALANCED in r.tiers]
+    return min((r.status for r in balanced or rows), key=_STATUS_RANK.__getitem__, default=None)
 
 
 def _wont_run_everywhere(rows: list[CalibrationResult], host_id: str) -> bool:

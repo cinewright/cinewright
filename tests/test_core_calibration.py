@@ -22,6 +22,8 @@ from cinewright.api.schemas import (
     JobRequest,
     JobState,
     LeaseRequest,
+    QualityTier,
+    TierParams,
     WorkerEvents,
     WorkerRegistration,
 )
@@ -29,6 +31,7 @@ from cinewright.core import calibration
 from cinewright.core.calibration import (
     BENCHMARK_STEPS,
     BENCHMARK_TIME_LIMIT_S,
+    benchmark_resolutions,
     benchmark_steps,
     classify_completed,
     classify_failure,
@@ -126,20 +129,27 @@ def test_benchmarks_run_the_fixed_steps_or_the_model_s_locked_schedule():
     assert benchmark_steps(z_image) == 2  # a model whose default is smaller keeps it
 
 
-def test_a_run_plans_each_installed_quantization_at_its_default_resolution():
+def test_a_run_plans_each_installed_quantization_at_each_quality_tier_resolution_balanced_first():
     registry = Registry.load()
-    installed = {("ltx-2.3-distilled-22b", "int8"), ("wan-2.2-i2v-14b", "int8"), ("z-image-turbo", "bf16"), ("z-image-turbo", "int8")}
+    installed = {("ltx-2.3-distilled-22b", "int8"), ("wan-2.2-i2v-14b", "int8"), ("z-image-turbo", "bf16")}
     served = {("wan2gp", "ltx2_22B_distilled"), ("wan2gp", "i2v_2_2"), ("wan2gp", "z_image")}
     planned, skipped = plan_benchmarks(registry, installed, served)
-    summary = [(b.model.id, b.quant, b.capability, b.resolution, b.steps, b.needs_image) for b in planned]
+    summary = [(b.model.id, b.quant, b.capability, b.resolution, b.steps, b.needs_image, b.tiers) for b in planned]
+    balanced, draft, best = QualityTier.BALANCED, QualityTier.DRAFT, QualityTier.BEST
     assert summary == [
-        ("ltx-2.3-distilled-22b", "int8", Capability.T2V, "1280x704", 8, False),
-        ("wan-2.2-i2v-14b", "int8", Capability.I2V, "832x480", BENCHMARK_STEPS, True),
-        ("z-image-turbo", "bf16", Capability.T2I, "1024x1024", BENCHMARK_STEPS, False),
-        ("z-image-turbo", "int8", Capability.T2I, "1024x1024", BENCHMARK_STEPS, False),
+        ("ltx-2.3-distilled-22b", "int8", Capability.T2V, "1280x704", 8, False, (balanced,)),
+        ("ltx-2.3-distilled-22b", "int8", Capability.T2V, "960x512", 8, False, (draft,)),
+        ("ltx-2.3-distilled-22b", "int8", Capability.T2V, "1920x1088", 8, False, (best,)),
+        ("wan-2.2-i2v-14b", "int8", Capability.I2V, "832x480", BENCHMARK_STEPS, True, (balanced,)),
+        ("wan-2.2-i2v-14b", "int8", Capability.I2V, "672x384", BENCHMARK_STEPS, True, (draft,)),
+        ("wan-2.2-i2v-14b", "int8", Capability.I2V, "1280x720", BENCHMARK_STEPS, True, (best,)),
+        ("z-image-turbo", "bf16", Capability.T2I, "1024x1024", BENCHMARK_STEPS, False, (balanced,)),
+        ("z-image-turbo", "bf16", Capability.T2I, "720x720", BENCHMARK_STEPS, False, (draft,)),
+        ("z-image-turbo", "bf16", Capability.T2I, "1440x1440", BENCHMARK_STEPS, False, (best,)),
     ]
     assert skipped == []
-    i2v = planned[1].request("f" * 64)
+    assert planned[0].label == "LTX-2 2.3 Distilled 1.0 22B int8 (balanced)"
+    i2v = planned[3].request("f" * 64)
     assert (i2v.inputs, i2v.model, i2v.quant, i2v.params.resolution, i2v.params.steps) == (
         ["f" * 64],
         "wan-2.2-i2v-14b",
@@ -149,10 +159,19 @@ def test_a_run_plans_each_installed_quantization_at_its_default_resolution():
     )
 
     planned, skipped = plan_benchmarks(registry, installed, {("wan2gp", "z_image")})
-    assert [b.model.id for b in planned] == ["z-image-turbo", "z-image-turbo"]
+    assert [b.model.id for b in planned] == ["z-image-turbo"] * 3
     assert skipped == [
         "No worker on this computer serves LTX-2 2.3 Distilled 1.0 22B int8 yet, so it was not benchmarked.",
         "No worker on this computer serves Wan2.2 Image2video 14B int8 yet, so it was not benchmarked.",
+    ]
+
+
+def test_tiers_that_share_a_resolution_share_one_benchmark():
+    ltx = Registry.load().get("ltx-2.3-distilled-22b")
+    tiers = {**ltx.quality_tiers, QualityTier.DRAFT: TierParams(resolution="1280x704")}
+    assert benchmark_resolutions(ltx.model_copy(update={"quality_tiers": tiers})) == [
+        ("1280x704", (QualityTier.BALANCED, QualityTier.DRAFT)),
+        ("1920x1088", (QualityTier.BEST,)),
     ]
 
 
@@ -205,7 +224,9 @@ def test_a_run_queues_one_benchmark_job_per_installed_quantization_with_a_fixed_
         (JobKind.BENCHMARK, JobState.QUEUED, "test-image", "Q8_0", "local"),
     ]
     assert jobs[0].request.params.resolution == "512x512" and jobs[0].request.params.steps == 4
-    assert jobs[0].route.reasons == ["calibration: benchmark of Test Image 1B bf16 at 512x512 with 4 steps on local"]
+    assert jobs[0].route.reasons == [
+        "calibration: benchmark of Test Image 1B bf16 (balanced, draft, best) at 512x512 with 4 steps on local"
+    ]
     assert core.calibration().running == run.jobs
 
     leased = lease(core, worker_id)
@@ -282,6 +303,42 @@ def test_a_result_counts_for_every_capability_of_its_quantization_at_that_resolu
     assert client.post(f"{API}/estimate", json={"capability": "t2i", "prompt": "x", "quant": "bf16"}).json()["eta_seconds"] == 10.0
     edit = client.post(f"{API}/estimate", json={"capability": "i2i", "prompt": "x", "quant": "bf16", "inputs": []}).json()
     assert edit["feasible"] and edit["eta_seconds"] == 10.0
+
+
+def test_the_estimate_reports_the_measured_peak_and_status_and_rows_name_their_tiers(calibrating, client):
+    core, worker_id = calibrating
+    core.start_calibration()
+    job = lease(core, worker_id)  # test-image bf16 at 512x512, the resolution of all its tiers
+    core.complete_job(worker_id, job.job_id, measured(job.lease_id, seconds_per_step=2.5, peak_vram_mb=900))
+    assert [r.tiers for r in core.calibration().items] == [[QualityTier.DRAFT, QualityTier.BALANCED, QualityTier.BEST]]
+
+    exact = client.post(f"{API}/estimate", json={"capability": "t2i", "prompt": "x", "quant": "bf16"}).json()
+    assert (exact["eta_seconds"], exact["peak_vram_mb"], exact["status"]) == (10.0, 900, "runs")
+    draft = client.post(f"{API}/estimate", json={"capability": "t2i", "prompt": "x", "quant": "bf16", "params": {"steps": 2}}).json()
+    assert draft["eta_seconds"] == 5.0  # the draft tier's 2 steps at the same resolution
+
+    # 1024x1024 was not measured: a runtime estimated by pixel count, no peak, an unknown status, and reasons that say so.
+    larger = {"capability": "t2i", "prompt": "x", "quant": "bf16", "params": {"resolution": "1024x1024"}}
+    heuristic = client.post(f"{API}/estimate", json=larger).json()
+    assert (heuristic["feasible"], heuristic["eta_seconds"], heuristic["peak_vram_mb"], heuristic["status"]) == (True, 40.0, None, None)
+    assert "runtime: about 40 s, estimated from the calibration at 512x512 by pixel count" in heuristic["reasons"]
+
+
+def test_the_traffic_light_shows_the_balanced_tier_s_row(calibrating):
+    core, worker_id = calibrating
+    core.start_calibration()
+    for _ in range(2):
+        job = lease(core, worker_id)
+        core.complete_job(worker_id, job.job_id, measured(job.lease_id))
+    # An extra row at a resolution no tier uses (a measurement from before the tiers) does not change the light.
+    with core.db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO calibration_results (host_id, model_id, quant, resolution, status, engine, measured_at) "
+            "VALUES ('local', 'test-image', 'bf16', '1024x1024', 'wont_run', 'wan2gp', '2026-12-01T00:00:00Z')"
+        )
+    lights = {(e.capability, e.quant): e.status for e in core.capabilities().items if e.model_id == "test-image"}
+    assert lights[(Capability.T2I, "bf16")] == CalibrationStatus.RUNS
+    assert [r.tiers for r in core.calibration().items if r.resolution == "1024x1024"] == [[]]
 
 
 def test_a_cancelled_benchmark_stores_nothing_and_finished_results_stay(calibrating):

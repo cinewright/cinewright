@@ -1,0 +1,124 @@
+{
+  "v": 3,
+  "attachments": {},
+  "boards": {
+    "Apps.dc.html": {
+      "expand": "fill",
+      "h": 1300,
+      "is_interactive": true,
+      "title": "Apps",
+      "w": 1440,
+      "x": 6080,
+      "y": 0
+    },
+    "Cast.dc.html": {
+      "expand": "fill",
+      "h": 1340,
+      "is_interactive": true,
+      "title": "Cast",
+      "w": 1440,
+      "x": 4560,
+      "y": 0
+    },
+    "Library.dc.html": {
+      "expand": "fill",
+      "h": 1260,
+      "is_interactive": true,
+      "title": "Library",
+      "w": 1440,
+      "x": 7600,
+      "y": 0
+    },
+    "Main.dc.html": {
+      "expand": "fill",
+      "h": 1560,
+      "is_interactive": true,
+      "title": "Home",
+      "w": 1440,
+      "x": 37,
+      "y": 0
+    },
+    "Presets.dc.html": {
+      "expand": "fill",
+      "h": 1160,
+      "is_interactive": true,
+      "title": "Presets",
+      "w": 1440,
+      "x": 3040,
+      "y": 0
+    },
+    "Rail.dc.html": {
+      "h": 1000,
+      "title": "Rail (component)",
+      "w": 232,
+      "x": -312,
+      "y": 0
+    },
+    "Video.dc.html": {
+      "expand": "fill",
+      "h": 1720,
+      "is_interactive": true,
+      "title": "Create · Video",
+      "w": 1440,
+      "x": 1520,
+      "y": 0
+    }
+  },
+  "createdOnFiles": {
+    "at": "2026-12-01T21:53:49Z",
+    "v": 1
+  },
+  "designSystems": [
+    {
+      "artifact": "https://claude.ai/code/artifact/9eae8aa4-f60b-45c7-9103-06dba75a568e",
+      "copiedAt": "2026-12-01T21:53:49Z",
+      "namespace": "cinewright",
+      "title": "Cinewright",
+      "version": null
+    }
+  ],
+  "launch": {
+    "view": "canvas"
+  },
+  "noteOrder": [
+    "t1",
+    "ia",
+    "assets"
+  ],
+  "notes": {
+    "assets": {
+      "fill": "gray",
+      "text": "Preview images are placeholder illustrations for real results.",
+      "w": 340,
+      "x": -712,
+      "y": 520
+    },
+    "ia": {
+      "fill": "purple",
+      "size": 24,
+      "text": "Navigation\n\nBefore (11 items, all at one level): Setup, Generate, Queue, Library, Cast, Recipes, Presets, Hosts, Models, Settings\n\nNow:\nHome\nCreate: Image, Video, Audio\nDiscover: Presets, Apps\nYours: Cast, Library\n\nQueue → bar at the bottom + feed in Create\nModels, Hosts, Setup, Settings → \"System\"\nRecipes → foundation of Presets and Apps\nModel choice → \"Engine: Auto\"",
+      "w": 340,
+      "x": -712,
+      "y": 0
+    },
+    "t1": {
+      "kind": "title1",
+      "maxW": 8000,
+      "text": "Cinewright: Create first, system second",
+      "w": 240,
+      "x": 0,
+      "y": -300
+    }
+  },
+  "order": [
+    "Main.dc.html",
+    "Video.dc.html",
+    "Presets.dc.html",
+    "Cast.dc.html",
+    "Apps.dc.html",
+    "Library.dc.html",
+    "Rail.dc.html"
+  ],
+  "pages": [],
+  "title": "Cinewright · Content-first UI"
+}
