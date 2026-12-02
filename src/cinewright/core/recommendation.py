@@ -17,16 +17,19 @@ The rule, with its thresholds below:
    run, in the order the router ranks models of equal cost: the descriptor's `preference` (higher first), then registry
    order. A model whose licence excludes the configured country (`router.geo_excluded`) is never recommended. A model
    picked for several capabilities is installed once, with one quantization.
-4. Text encoder variant: `bf16` only when the largest bf16 text encoder file of the picked models fits into the VRAM with
-   `VRAM_RESERVE_MB` left (WanGP loads the text encoder onto the GPU on its own, before the transformer), it fits into
-   the RAM next to the largest picked transformer with `RAM_RESERVE_MB` left, and the download with the bf16 files
-   leaves `DISK_RESERVE_MB` free on the drive. Otherwise `int8`, which takes about half the space.
-5. Disk: the download counts the transformer files and the shared files (`requires`, in the host's text encoder variant,
-   the recommended one while none is chosen) of every picked quantization, each file once, and leaves out files the
-   model store already holds or has downloaded. While it does not leave `DISK_RESERVE_MB` free, the picked quantization
-   whose next smaller quantization saves the most steps down to it. When nothing can step down any more, what is
-   missing is the shortfall, and nothing should be installed. Nothing left to download always fits, so installing the
-   recommendation, which fills the drive, does not change it.
+4. Text encoder variant, judged against the quantizations finally picked (after step 5): `bf16` only when the largest
+   bf16 text encoder file of the picked models fits into the VRAM with `VRAM_RESERVE_MB` left (WanGP loads the text
+   encoder onto the GPU on its own, before the transformer), it fits into the RAM next to the largest picked
+   transformer with `RAM_RESERVE_MB` left, and the download with the bf16 files leaves `DISK_RESERVE_MB` free on the
+   drive. Otherwise `int8`, which takes about half the space.
+5. Disk, before step 4: the download counts the transformer files and the shared files (`requires`, in the host's text
+   encoder variant, int8 while none is chosen, so the text encoder never costs a model a larger quantization) of every
+   picked quantization, each file once, and leaves out files the model store already holds or has downloaded. While it
+   does not leave `DISK_RESERVE_MB` free, the picked quantization whose step down to its next smaller quantization
+   takes the most off the whole download steps down; a step that takes nothing off, such as from an installed
+   quantization to one not installed, is never taken. When no step is left, what is missing is the shortfall, and
+   nothing should be installed. Nothing left to download always fits, so installing the recommendation, which fills
+   the drive, does not change it, nor does installing part of it.
 """
 
 from __future__ import annotations
@@ -234,22 +237,33 @@ def recommend(
             chosen[capability] = pick
     used = {pick.model.id: pick for pick in chosen.values() if pick is not None}
 
-    variant, variant_reason = _variant(registry, used.values(), vram_mb, ram_mb, free_disk_bytes, missing_bytes)
-    install_variant = stored_variant if stored_variant in TEXT_ENCODER_VARIANTS else variant
+    stored = stored_variant if stored_variant in TEXT_ENCODER_VARIANTS else None
+    # Step 5 runs first, with the stored variant or, while none is stored, the smaller int8: the text encoder never
+    # costs a model a larger quantization. Step 4 then judges bf16 against the quantizations finally picked.
+    install_variant = stored or DEFAULT_TEXT_ENCODER_VARIANT
     reserve = DISK_RESERVE_MB * MIB
 
     def download() -> int:
         return missing_bytes(_planned(registry, used.values(), install_variant))
 
-    while used and not _fits(download(), free_disk_bytes):
-        steps = [
-            (pick.option.weights_mb - pick.options[pick.index + 1].weights_mb, pick)
-            for pick in used.values()
-            if pick.index + 1 < len(pick.options)
-        ]
+    def saving(pick: _Pick, before: int) -> int:
+        """What stepping `pick` down to its next smaller quantization takes off the whole download."""
+        pick.index += 1
+        try:
+            return before - download()
+        finally:
+            pick.index -= 1
+
+    while used and not _fits(before := download(), free_disk_bytes):
+        steps = [(saving(pick, before), pick) for pick in used.values() if pick.index + 1 < len(pick.options)]
+        # A step that saves nothing, such as from an installed quantization to one not installed, is no step.
+        steps = [step for step in steps if step[0] > 0]
         if not steps:
             break
         max(steps, key=lambda step: step[0])[1].index += 1
+
+    variant, variant_reason = _variant(registry, used.values(), vram_mb, ram_mb, free_disk_bytes, missing_bytes)
+    install_variant = stored or variant
     needed = download() if used else 0
     shortfall = 0 if _fits(needed, free_disk_bytes) else needed + reserve - free_disk_bytes
 

@@ -41,7 +41,7 @@ function InstallStatus({ install, live }: { install: Install; live: ModelInstall
 }
 
 /** `state` is GET /recommendations; `hostId` names the local host; `results` are the calibration results, which replace
- * the recommendation once they exist. */
+ * the recommendation once they exist; only the host's own results count. */
 export function RecommendedModels({
   state,
   hostId,
@@ -114,7 +114,9 @@ export function RecommendedModels({
               <tbody>
                 {recommendation.capabilities.map((choice) => {
                   const install = recommendation.installs.find((item) => item.model_id === choice.model_id);
-                  const measured = bestResult(results.filter((r) => r.model_id === choice.model_id && r.quant === choice.quant));
+                  const measured = bestResult(
+                    results.filter((r) => r.host_id === hostId && r.model_id === choice.model_id && r.quant === choice.quant),
+                  );
                   return (
                     <tr key={choice.capability}>
                       <td>

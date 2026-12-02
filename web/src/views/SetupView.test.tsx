@@ -498,6 +498,16 @@ describe('SetupView recommended models', () => {
     await within(panel).findByText('Runs');
     expect(within(panel).getAllByText('Recommended (not measured)')).toHaveLength(2); // LTX-2.3 was never measured
   });
+
+  it('replaces the recommendation only with calibration results of its own host', async () => {
+    renderRecommended(() => ({ ...RECOMMENDATION, installs: RECOMMENDATION.installs.map((install) => ({ ...install, installed: true, install_state: 'installed' as const })) }), [
+      { ...MEASURED, host_id: 'workstation', quant: 'bf16' }, // Z-Image bf16, measured on another host
+      { ...MEASURED, model_id: 'ltx-2.3-distilled-22b', quant: 'bf16' },
+    ]);
+    const panel = await screen.findByRole('region', { name: 'Recommended models' });
+    expect(await within(panel).findAllByText('Runs')).toHaveLength(2); // LTX-2.3 for t2v and i2v
+    expect(within(panel).getAllByText('Recommended (not measured)')).toHaveLength(1); // Z-Image, measured elsewhere only
+  });
 });
 
 describe('SetupView recommended models opened during an install', () => {

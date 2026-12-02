@@ -790,7 +790,10 @@ class Core:
         for host in self._hosts():
             profile = self._stored_hardware(host.id)
             if profile is not None:
-                items.append(self._recommend(host.id, host.name, profile, country, variants.get(host.id)))
+                # The local store's installs in progress keep the variant they started with while none is stored, so
+                # the download is sized with theirs, not with a recommended variant that changed since.
+                variant = self.models.pinned_variant() if host.id == LOCAL_HOST_ID else variants.get(host.id)
+                items.append(self._recommend(host.id, host.name, profile, country, variant))
         return RecommendationList(items=items)
 
     def _recommend(self, host_id: str, name: str, profile: HardwareProfile, country: str, variant: str | None) -> HostRecommendation:

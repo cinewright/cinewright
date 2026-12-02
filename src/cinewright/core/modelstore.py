@@ -508,14 +508,9 @@ class ModelStore:
         only when it registers, and the default may change meanwhile (free disk drops as they download), so every install
         started before that stays on one variant.
         """
-        row = self.db.query_one("SELECT text_encoder_variant FROM hosts WHERE id = ?", (self.host_id,))
-        value = row["text_encoder_variant"] if row is not None else None
-        if value in TEXT_ENCODER_VARIANTS:
-            return value
-        with self._lock:
-            active = next(iter(self._active.values()), None)
-        if active is not None:
-            return active.variant
+        pinned = self.pinned_variant()
+        if pinned is not None:
+            return pinned
         default = self._default_variant()
         return default if default in TEXT_ENCODER_VARIANTS else DEFAULT_TEXT_ENCODER_VARIANT
 
@@ -523,6 +518,18 @@ class ModelStore:
         """The host's text encoder variant as stored: None until one is chosen or installed."""
         row = self.db.query_one("SELECT text_encoder_variant FROM hosts WHERE id = ?", (self.host_id,))
         return row["text_encoder_variant"] if row is not None else None
+
+    def pinned_variant(self) -> str | None:
+        """The variant installs download with whatever the default: the stored one, else that of installs in progress.
+
+        None while neither exists; `text_encoder_variant` then falls back to `default_variant`.
+        """
+        value = self.stored_variant()
+        if value in TEXT_ENCODER_VARIANTS:
+            return value
+        with self._lock:
+            active = next(iter(self._active.values()), None)
+        return active.variant if active is not None else None
 
     def has_installs(self) -> bool:
         return self.db.query_one("SELECT 1 FROM installed_models WHERE state = 'installed' LIMIT 1") is not None
@@ -948,12 +955,17 @@ class ModelStore:
                 if key in needed and row["state"] == "installed":  # a failed install's leftovers serve no job
                     raise ModelStoreError("in_use", f"A queued or running job needs {name} {key[1]}, so it was not removed.")
             leftovers = []
+            # While the host has no variant stored, a failed install may have staged either: the default it started
+            # with follows the recommendation, which can have changed since.
+            stored = self.stored_variant()
+            variants = [stored] if stored in TEXT_ENCODER_VARIANTS else list(TEXT_ENCODER_VARIANTS)
             for key in keys:
                 self._unregister(key)
-                try:
-                    leftovers += self.plan(*key)
-                except ModelStoreError:
-                    pass  # no longer in the registry: nothing of it is staged under a known name
+                for variant in variants:
+                    try:
+                        leftovers += self.plan(*key, variant)
+                    except ModelStoreError:
+                        pass  # no longer in the registry: nothing of it is staged under a known name
             self._collect_garbage()
             self._discard_downloads(leftovers)
             if model is not None:
@@ -1119,11 +1131,14 @@ class ModelStore:
         """Path keys that must stay although no installed quantization references them.
 
         The files of active installs and a switch, `extra`, and the files of the quantization of every waiting or running
-        job, with the host's text encoder variant and, until the worker restarted after a switch, the previous one.
+        job, with the host's text encoder variant (both while none is stored, as the default can change) and, until the
+        worker restarted after a switch, the previous one.
         """
         keep = {key for key, count in self._reserved.items() if count > 0}
         keep.update(file.key for file in extra)
-        variants = {self.text_encoder_variant(), *([self._previous_variant] if self._previous_variant else [])}
+        stored = self.stored_variant()
+        current = {stored} if stored in TEXT_ENCODER_VARIANTS else set(TEXT_ENCODER_VARIANTS)
+        variants = {*current, *([self._previous_variant] if self._previous_variant else [])}
         for model_id, quant in self.needed_by_jobs():
             for variant in variants:
                 try:

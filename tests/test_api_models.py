@@ -71,7 +71,7 @@ def detect_without_gpu(data_dir: Path, host_id: str = "local") -> HardwareProfil
 class Store:
     """A core with the fixture registry, the fake hub, faked free space and a stub supervisor, served by a TestClient."""
 
-    def __init__(self, config: Config, clock: FakeClock) -> None:
+    def __init__(self, config: Config, clock: FakeClock, detect: Callable[..., HardwareProfile] = detect_without_gpu) -> None:
         self.registry, self.contents = fixture_registry()
         self.hub = FakeHub(self.contents)
         self.gate: threading.Event | None = None  # while set to an unset event, downloads wait
@@ -80,7 +80,7 @@ class Store:
         self.core = Core(
             config,
             registry=self.registry,
-            detect=detect_without_gpu,
+            detect=detect,
             clock=clock,
             download_transport=httpx.MockTransport(self._handle),
             free_disk=lambda path: self.free,
@@ -178,6 +178,22 @@ def store(config: Config, clock: FakeClock) -> Store:
 
 
 # ---------------------------------------------------------------------- install
+
+
+def test_the_first_install_on_a_host_with_a_gpu_downloads_the_recommended_variant_and_stores_it(config, clock):
+    environment = Store(config, clock, detect=fake_detect)
+    with environment.client:
+        recommended = environment.client.get(f"{API}/recommendations").json()["items"][0]
+        assert recommended["host_id"] == "local" and recommended["text_encoder_variant"] == "bf16"  # tiny stand-in files
+        assert environment.local_host()["text_encoder_variant"] is None
+
+        state = environment.install("z-image-turbo", "int8")
+
+        assert state["install_state"] == "installed"
+        assert QWEN3_BF16 in environment.placed() and QWEN3_INT8 not in environment.placed()
+        assert state["size_bytes"] == environment.size("z-image-turbo", "int8", "bf16")
+        assert environment.local_host()["text_encoder_variant"] == "bf16"  # the first install stores its variant
+    environment.core.close()
 
 
 def test_installing_z_image_int8_places_its_files_merges_wgp_config_and_reports_progress(store):

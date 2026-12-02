@@ -20,7 +20,7 @@ from cinewright.app import create_app
 from cinewright.config import Config
 from cinewright.core.clock import to_iso
 from cinewright.core.core import Core
-from cinewright.core.modelstore import plan_files
+from cinewright.core.modelstore import ModelStoreError, plan_files
 from cinewright.core.recommendation import DISK_RESERVE_MB, recommend
 from cinewright.core.registry import Registry
 
@@ -178,6 +178,46 @@ def test_too_little_free_disk_steps_down_quantizations_then_reports_the_shortfal
     assert rec.shortfall_bytes == smallest + reserve - 40 * GB > 0
 
 
+def test_an_installed_quantization_stays_chosen_when_the_rest_steps_down():
+    registry = Registry.load()
+    reserve = DISK_RESERVE_MB * MIB
+    # LTX-2.3 bf16 is installed (its files, the int8 text encoder included, are in the store); Z-Image is not.
+    present = {f.key for f in plan_files(registry, LTX, "bf16", "int8")}
+
+    def missing(files):
+        return sum(f.size_bytes for f in files if f.key not in present)
+
+    z_int8 = missing(plan_files(registry, Z_IMAGE, "int8", "int8"))
+    z_bf16 = missing(plan_files(registry, Z_IMAGE, "bf16", "int8"))
+    free = z_int8 + reserve  # room for Z-Image int8 next to the installed LTX-2.3 bf16, not for Z-Image bf16
+    assert z_bf16 + reserve > free
+
+    states = {(LTX, "bf16"): InstallState.INSTALLED}
+    rec = run("rtx-16gb-ram-64gb", free=free, stored_variant="int8", missing_bytes=missing, install_states=states)
+
+    # Stepping LTX-2.3 down would download its smaller quantization on top, so only Z-Image steps down.
+    assert choices(rec)["t2v"] == (LTX, "bf16", True) and choices(rec)["t2i"] == (Z_IMAGE, "int8", False)
+    assert rec.download_bytes == z_int8 and rec.shortfall_bytes == 0
+    assert [(i.model_id, i.installed) for i in rec.installs] == [(LTX, True), (Z_IMAGE, False)]
+
+
+def test_the_text_encoder_variant_is_judged_against_the_quantizations_finally_picked():
+    registry = Registry.load()
+    reserve = DISK_RESERVE_MB * MIB
+    # Room for LTX-2.3 Q8_0 and Z-Image bf16 with the bf16 text encoders, not for LTX-2.3 bf16 even with the int8 ones.
+    stepped = [(LTX, "Q8_0"), (Z_IMAGE, "bf16")]
+    free = download(registry, stepped, "bf16") + reserve
+    assert download(registry, [(LTX, "bf16"), (Z_IMAGE, "bf16")], "int8") + reserve > free
+
+    rec = run("rtx-32gb-ram-128gb", free=free)
+
+    # The disk steps LTX-2.3 down first (with int8, so the text encoder costs no model a larger quantization); the
+    # bf16 text encoders then fit next to the stepped-down choice.
+    assert choices(rec)["t2v"] == (LTX, "Q8_0", False) and choices(rec)["t2i"] == (Z_IMAGE, "bf16", False)
+    assert rec.text_encoder_variant == "bf16"
+    assert rec.download_bytes == download(registry, stepped, "bf16") and rec.shortfall_bytes == 0
+
+
 def test_files_already_in_the_store_need_no_space():
     registry = Registry.load()
     full = run("rtx-16gb-ram-64gb")
@@ -274,6 +314,28 @@ def test_the_recommended_variant_is_the_default_while_the_host_has_none(local_co
 
     local_core.db.execute("UPDATE hosts SET text_encoder_variant = 'int8' WHERE id = 'local'")
     assert local_core.models.text_encoder_variant() == "int8"  # a chosen variant wins
+
+
+def test_an_install_in_progress_sizes_the_local_download_with_its_variant(local_core):
+    def set_profile(name: str) -> None:
+        local_core.db.execute(
+            "UPDATE hardware_profiles SET profile = ? WHERE host_id = 'local'",
+            (profile(name).model_copy(update={"host_id": "local"}).model_dump_json(),),
+        )
+
+    set_profile("rtx-32gb-ram-128gb")
+    install = local_core.models.prepare_install(Z_IMAGE, "bf16")
+    assert install.variant == "bf16"
+    set_profile("rtx-16gb-ram-64gb")  # the recommended variant flips to int8 while the first install downloads
+
+    local = local_core.recommendations().items[0]
+
+    registry = Registry.load()
+    assert local.text_encoder_variant == "int8"  # the recommendation, as displayed
+    assert local.download_bytes == download(registry, [(LTX, "bf16"), (Z_IMAGE, "bf16")], "bf16")  # what the store installs
+    assert local.installs[1].size_bytes == download(registry, [(Z_IMAGE, "bf16")], "bf16")
+    with pytest.raises(ModelStoreError):
+        local_core.models.run_install(install, cancelled=lambda: True)
 
 
 def test_installs_in_progress_keep_the_variant_they_started_with(tmp_path):
