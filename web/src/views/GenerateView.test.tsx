@@ -525,6 +525,50 @@ describe('GenerateView', () => {
     expect(second).toStrictEqual({ ...first, params: { ...first?.params, frames: 113 } });
   });
 
+  it('creates with a quality tier, an aspect ratio, a length and variations, showing each tier time and the variations side by side', async () => {
+    const tiers = [
+      { quality: 'draft', feasible: true, eta_seconds: 48, params: { resolution: '960x512' }, reasons: [] },
+      { quality: 'balanced', feasible: true, eta_seconds: 100, params: { resolution: '1280x704' }, reasons: [] },
+      { quality: 'best', feasible: false, eta_seconds: null, params: { resolution: '1920x1088' }, reasons: [] },
+    ];
+    const second = { id: 'job-2', generation_id: JOB_ID, variation: 1, state: 'queued' };
+    const { calls } = renderView({
+      'GET /api/v1/capabilities': () => ({ items: [entry('t2v', LTX, LTX_NAME, LTX_LIMITS)] }),
+      'GET /api/v1/models': () => ({ items: [model(LTX, LTX_NAME, ['t2v'])] }),
+      'POST /api/v1/estimate': () => ({ ...feasible(LTX), tiers }),
+      'POST /api/v1/jobs': (body) => ({ ...job(body as JobRequest), generation_id: JOB_ID }),
+      'GET /api/v1/jobs': () => ({
+        items: [{ ...job({} as JobRequest), ...second }, { ...job({} as JobRequest), generation_id: JOB_ID }],
+        next_cursor: null,
+      }),
+    });
+    await screen.findByRole('option', { name: LTX_NAME });
+    enterPrompt();
+    pinModel(LTX);
+
+    // Each tier shows its resolution and the time measured on this PC; one that does not fit says so.
+    const quality = screen.getByRole('group', { name: 'Quality' });
+    await waitFor(() => expect(within(quality).getByText('01:40')).toBeTruthy());
+    expect(within(quality).getByText('00:48')).toBeTruthy();
+    expect(within(quality).getByText("Won't run")).toBeTruthy();
+    expect(within(quality).getByText('960x512')).toBeTruthy();
+
+    fireEvent.click(within(quality).getByRole('radio', { name: /Draft/ }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Aspect ratio' })).getByRole('button', { name: '9:16' }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Length' })).getByRole('button', { name: '5 s' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Variations' }), { target: { value: '2' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+
+    await screen.findByRole('region', { name: 'Job' });
+    const submitted = calls.find((call) => call.method === 'POST' && call.path === '/api/v1/jobs')?.body as JobRequest;
+    expect(submitted).toMatchObject({ quality: 'draft', aspect: '9:16', count: 2, params: { frames: 121 } }); // 5 s at 24 fps on 17 + 8n
+    expect(calls.filter((call) => call.path === '/api/v1/estimate').every((call) => call.query?.tiers === 'true')).toBe(true);
+    const strip = await screen.findByRole('region', { name: 'Variations' });
+    expect(within(strip).getByText('Variation 1')).toBeTruthy();
+    expect(within(strip).getByText('Variation 2')).toBeTruthy();
+    expect(calls.some((call) => call.path === '/api/v1/jobs' && call.method === 'GET' && call.query?.generation_id === JOB_ID)).toBe(true);
+  });
+
   /** Submit a t2v job that runs and sends a preview frame; `routes` join the routes the form needs. */
   async function submitWithPreview(routes: Routes) {
     const { calls, source } = renderView({

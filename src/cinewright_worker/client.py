@@ -57,19 +57,20 @@ class WorkerClient:
         self.token = registered["token"]
         return registered
 
-    def heartbeat(self, health: dict[str, Any]) -> list[str]:
-        """`POST /worker/heartbeat`; returns the job ids the core wants cancelled."""
-        return list(self._json("POST", "/heartbeat", {"health": health}).get("cancel", []))
+    def heartbeat(self, health: dict[str, Any]) -> dict[str, list[str]]:
+        """`POST /worker/heartbeat`; returns the job ids the core wants cancelled (`cancel`) and preempted (`preempt`)."""
+        ack = self._json("POST", "/heartbeat", {"health": health}) or {}
+        return {"cancel": list(ack.get("cancel", [])), "preempt": list(ack.get("preempt", []))}
 
     def lease(self, wait_seconds: float) -> dict[str, Any] | None:
         """`POST /worker/lease` long-poll; returns the `WorkerJob` or None when no job came up."""
         body = self._json("POST", "/lease", {"wait_seconds": wait_seconds}, timeout=wait_seconds + LEASE_TIMEOUT_MARGIN)
         return body["job"] if body else None
 
-    def post_events(self, job_id: str, lease_id: str, events: list[dict[str, Any]]) -> bool:
-        """`POST /worker/jobs/{id}/events` (1 to 100 events); returns `cancel_requested`."""
-        body = self._json("POST", f"/jobs/{_quote(job_id)}/events", {"lease_id": lease_id, "events": events})
-        return bool(body.get("cancel_requested"))
+    def post_events(self, job_id: str, lease_id: str, events: list[dict[str, Any]]) -> dict[str, bool]:
+        """`POST /worker/jobs/{id}/events` (1 to 100 events); returns `cancel_requested` and `preempt_requested`."""
+        body = self._json("POST", f"/jobs/{_quote(job_id)}/events", {"lease_id": lease_id, "events": events}) or {}
+        return {"cancel_requested": bool(body.get("cancel_requested")), "preempt_requested": bool(body.get("preempt_requested"))}
 
     def upload_output(self, job_id: str, name: str, path: str, media_type: str) -> dict[str, Any]:
         """`PUT /worker/jobs/{id}/outputs/{name}` with the raw file as body; returns `OutputUploaded`."""

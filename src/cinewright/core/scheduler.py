@@ -1,9 +1,22 @@
 """Persistent job queue in SQLite with pull leases.
 
 A worker leases the next `queued` job whose route it can serve (same host and engine, engine model
-in the worker's list): interactive before batch, then oldest first. A lease lasts `lease_seconds`
-and is extended by every authenticated worker call for the job and by the worker's heartbeat; an
-expired lease puts the job back into the queue, or fails it after `max_attempts` leases.
+in the worker's list): interactive before batch, then oldest first. Among batch jobs, those of the
+model and quantization the worker ran last go first, so the engine need not load another model; at
+most `max_bundled` leases in a row pass an older batch job this way. Interactive jobs are never
+reordered. A lease lasts `lease_seconds` and is extended by every authenticated worker call for the
+job and by the worker's heartbeat; an expired lease puts the job back into the queue, or fails it
+after `max_attempts` leases.
+
+Preemption (#6): while a worker runs a batch job and a queued interactive job that it serves may be
+leased, the core asks it to preempt (`preemptions`, sent in the heartbeat and events
+acknowledgements). The worker stops the engine job and fails it with code `preempted`, and
+`requeue_preempted` puts it back into the queue without counting the attempt. The engine cannot
+pause a job, so it restarts from its first step at its next lease.
+
+Retryable failures the worker reports wait `retry_backoff` before the next lease (`jobs.not_before`);
+expired or abandoned leases, shutdowns (the core's, and a worker's own: `worker_stopped`) and
+preemptions requeue at once.
 
 A worker runs one job at a time and asks for a lease only when it is idle, so a job still leased
 to a worker that asks for a new one was dropped without a report: it is released as abandoned
@@ -21,13 +34,18 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-from cinewright.api.schemas import EventKind, JobError, JobState, Route
+from cinewright.api.schemas import EventKind, JobError, JobState, Priority, Route
 from cinewright.core.clock import to_iso
 from cinewright.core.notify import Notifier
 from cinewright.core.registry import Registry
 
 LEASE_SECONDS = 120.0
 MAX_ATTEMPTS = 3
+RETRY_BACKOFF_S = 10.0  # wait before the first retry of a retryable failure; doubles with every further attempt
+MAX_RETRY_BACKOFF_S = 120.0
+MAX_BUNDLED_LEASES = 4  # leases in a row that may pass an older batch job for the model the worker ran last
+PREEMPTED = "preempted"  # error code of a batch job the worker stopped for an interactive job
+WORKER_STOPPED = "worker_stopped"  # error code of a job the worker stopped because it was stopped itself
 ACTIVE_STATES = (JobState.LEASED.value, JobState.RUNNING.value)
 
 Emit = Callable[[str, EventKind, dict[str, Any]], None]
@@ -64,6 +82,7 @@ JOB_COLUMNS = frozenset(
         "lease_expires_at",
         "started_at",
         "finished_at",
+        "not_before",
     }
 )
 
@@ -73,7 +92,9 @@ class Tx:
     """A write transaction: the connection, its timestamp and the events to publish after commit.
 
     `emit` stores an event in `job_events`; `broadcast` publishes one to live subscribers only. `unsuccessful` lists the
-    jobs that failed or were cancelled in it, whose uploads the core drops before commit.
+    jobs that failed or were cancelled in it, whose uploads the core drops before commit. `after_commit` holds changes
+    of in-memory state that must only happen once the transaction committed; the core runs them right after the
+    commit, still serialized with every other write transaction, and drops them on a rollback.
     """
 
     conn: sqlite3.Connection
@@ -82,6 +103,7 @@ class Tx:
     broadcast: Emit
     wake_workers: bool = False
     unsuccessful: list[str] = field(default_factory=list)
+    after_commit: list[Callable[[], None]] = field(default_factory=list)
 
 
 def transition(tx: Tx, job_id: str, state: JobState, data: dict[str, Any] | None = None, **columns: Any) -> None:
@@ -102,12 +124,32 @@ def transition(tx: Tx, job_id: str, state: JobState, data: dict[str, Any] | None
         tx.unsuccessful.append(job_id)
 
 
+def retry_backoff(attempts: int, base: float = RETRY_BACKOFF_S) -> float:
+    """Seconds a job waits after its `attempts`-th lease failed retryably: `base`, doubled per further attempt, capped."""
+    return min(base * 2 ** max(0, attempts - 1), MAX_RETRY_BACKOFF_S)
+
+
 class Scheduler:
-    def __init__(self, registry: Registry, *, lease_seconds: float = LEASE_SECONDS, max_attempts: int = MAX_ATTEMPTS) -> None:
+    def __init__(
+        self,
+        registry: Registry,
+        *,
+        lease_seconds: float = LEASE_SECONDS,
+        max_attempts: int = MAX_ATTEMPTS,
+        retry_backoff_s: float = RETRY_BACKOFF_S,
+        max_bundled: int = MAX_BUNDLED_LEASES,
+    ) -> None:
         self.registry = registry
         self.lease_seconds = lease_seconds
         self.max_attempts = max_attempts
+        self.retry_backoff_s = retry_backoff_s
+        self.max_bundled = max_bundled
         self.wakeup = Notifier()
+        # Per worker: the (model id, quantization) of its latest lease, and how many leases in a row passed an older batch
+        # job for it. Kept in memory and changed only after a lease committed (`Tx.after_commit`), which the core runs
+        # while it still holds the lock that serializes its write transactions.
+        self._loaded: dict[str, tuple[str, str]] = {}
+        self._bundled: dict[str, int] = {}
 
     def serves(self, worker: WorkerRecord, route: Route) -> bool:
         binding = self.registry.binding(route.model_id, route.quant, route.engine)
@@ -122,13 +164,11 @@ class Scheduler:
         """Lease the next job the worker serves; first release its abandoned jobs unless `abandon` is False."""
         if abandon:
             self.abandon(tx, worker.id)
-        rows = tx.conn.execute(
-            "SELECT id, route FROM jobs WHERE state = 'queued' "
-            "ORDER BY CASE priority WHEN 'interactive' THEN 0 ELSE 1 END, created_at, rowid"
-        ).fetchall()
-        job_id = next((row["id"] for row in rows if self.serves(worker, Route.model_validate_json(row["route"]))), None)
-        if job_id is None:
+        candidates = [(row, route) for row, route in self._ready(tx) if self.serves(worker, route)]
+        if not candidates:
             return None
+        job_id, remember = self._pick(worker.id, candidates)
+        tx.after_commit.append(remember)  # a rolled-back lease leaves the bundling state as it was
         transition(
             tx,
             job_id,
@@ -138,8 +178,80 @@ class Scheduler:
             lease_id=uuid4().hex,
             lease_expires_at=self.expiry(tx.now),
             attempts=tx.conn.execute("SELECT attempts + 1 FROM jobs WHERE id = ?", (job_id,)).fetchone()[0],
+            not_before=None,
         )
         return tx.conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+
+    @staticmethod
+    def _ready(tx: Tx, priority: Priority | None = None) -> list[tuple[sqlite3.Row, Route]]:
+        """Queued jobs a worker may lease now (no retry backoff left), in lease order: interactive first, then oldest."""
+        wanted = priority.value if priority is not None else None
+        rows = tx.conn.execute(
+            "SELECT id, priority, route FROM jobs WHERE state = 'queued' AND (not_before IS NULL OR not_before <= ?) "
+            "AND (? IS NULL OR priority = ?) ORDER BY CASE priority WHEN 'interactive' THEN 0 ELSE 1 END, created_at, rowid",
+            (to_iso(tx.now), wanted, wanted),
+        ).fetchall()
+        return [(row, Route.model_validate_json(row["route"])) for row in rows]
+
+    def _pick(self, worker_id: str, candidates: list[tuple[sqlite3.Row, Route]]) -> tuple[str, Callable[[], None]]:
+        """The job to lease from the worker's candidates (in lease order); bundles batch jobs by the model it ran last.
+
+        An interactive candidate always comes first and is taken as it is. Among batch jobs, the oldest one of the worker's
+        latest model and quantization goes before older jobs of other models, at most `max_bundled` times in a row.
+        Returns the job id and the change of the bundling state, to apply once the lease committed.
+        """
+        first, route = candidates[0]
+        chosen = first
+        bundled = self._bundled.get(worker_id, 0)
+        if first["priority"] == Priority.BATCH.value:
+            loaded = self._loaded.get(worker_id)
+            same = next((c for c in candidates if (c[1].model_id, c[1].quant) == loaded), None)
+            if same is not None and same[0] is not first and bundled < self.max_bundled:
+                chosen, route = same
+                bundled += 1
+            else:
+                bundled = 0
+        model = (route.model_id, route.quant)
+
+        def remember() -> None:
+            self._loaded[worker_id] = model
+            self._bundled[worker_id] = bundled
+
+        return chosen["id"], remember
+
+    def forget_workers(self, keep: set[str]) -> None:
+        """Drop the bundling state of every worker not in `keep`; run it only where `remember` may run (after commit)."""
+        for worker_id in set(self._loaded) - keep:
+            del self._loaded[worker_id]
+        for worker_id in set(self._bundled) - keep:
+            del self._bundled[worker_id]
+
+    def preemptions(self, tx: Tx, worker: WorkerRecord) -> list[str]:
+        """The worker's active batch jobs to stop for an interactive job: one it serves is queued and may be leased now.
+
+        A job whose cancellation was requested is not preempted; the cancel goes first.
+        """
+        active = tx.conn.execute(
+            "SELECT id FROM jobs WHERE worker_id = ? AND state IN (?, ?) AND priority = ? AND cancel_requested = 0",
+            (worker.id, *ACTIVE_STATES, Priority.BATCH.value),
+        ).fetchall()
+        if not active or not any(self.serves(worker, route) for _, route in self._ready(tx, Priority.INTERACTIVE)):
+            return []
+        return [row["id"] for row in active]
+
+    def requeue_preempted(self, tx: Tx, row: sqlite3.Row) -> None:
+        """Return a batch job its worker stopped for an interactive job to the queue at once; the attempt does not count."""
+        cleared = {"worker_id": None, "lease_id": None, "lease_expires_at": None}
+        attempts = max(0, row["attempts"] - 1)
+        transition(tx, row["id"], JobState.QUEUED, {"reason": PREEMPTED}, progress=None, attempts=attempts, not_before=None, **cleared)
+
+    @staticmethod
+    def next_ready_in(conn: sqlite3.Connection, now: datetime) -> float | None:
+        """Seconds until the earliest retry backoff of a queued job ends; None when no queued job waits for one."""
+        row = conn.execute("SELECT MIN(not_before) AS at FROM jobs WHERE state = 'queued' AND not_before > ?", (to_iso(now),)).fetchone()
+        if row is None or row["at"] is None:
+            return None
+        return max(0.0, (datetime.fromisoformat(row["at"]) - now).total_seconds())
 
     def expiry(self, now: datetime) -> str:
         return to_iso(now + timedelta(seconds=self.lease_seconds))
@@ -153,8 +265,13 @@ class Scheduler:
         else:
             tx.conn.execute("UPDATE jobs SET lease_expires_at = ? WHERE id = ? AND worker_id = ?", (self.expiry(tx.now), job_id, worker_id))
 
-    def release(self, tx: Tx, row: sqlite3.Row, reason: str, error: JobError) -> JobState:
-        """Take a job away from its worker: cancel it if requested, requeue it, or fail it after too many attempts."""
+    def release(self, tx: Tx, row: sqlite3.Row, reason: str, error: JobError, *, backoff: bool = False) -> JobState:
+        """Take a job away from its worker: cancel it if requested, requeue it, or fail it after too many attempts.
+
+        With `backoff` (a retryable failure the worker reported) a requeued job waits `retry_backoff` before its next
+        lease; its state event then carries `retry_at`. A `worker_stopped` failure never waits.
+        """
+        backoff = backoff and error.code != WORKER_STOPPED
         cleared = {"worker_id": None, "lease_id": None, "lease_expires_at": None}
         if row["cancel_requested"]:
             transition(tx, row["id"], JobState.CANCELLED, {"reason": reason}, finished_at=to_iso(tx.now), **cleared)
@@ -171,7 +288,12 @@ class Scheduler:
                 **cleared,
             )
             return JobState.FAILED
-        transition(tx, row["id"], JobState.QUEUED, {"reason": reason}, progress=None, **cleared)
+        if backoff:
+            retry_at = to_iso(tx.now + timedelta(seconds=retry_backoff(row["attempts"], self.retry_backoff_s)))
+            data = {"reason": reason, "retry_at": retry_at}
+            transition(tx, row["id"], JobState.QUEUED, data, progress=None, not_before=retry_at, **cleared)
+        else:
+            transition(tx, row["id"], JobState.QUEUED, {"reason": reason}, progress=None, **cleared)
         return JobState.QUEUED
 
     def abandon(self, tx: Tx, worker_id: str) -> int:

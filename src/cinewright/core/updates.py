@@ -256,12 +256,18 @@ class ReleaseFeed:
             raise UpdateCheckFailed("GitHub's answer about the latest release is not an object.")
         return data
 
-    def attestation_bundles(self, sha256: str) -> list[Mapping[str, Any]]:
+    def attestation_bundles(self, sha256: str, tag: str = "") -> list[Mapping[str, Any]]:
+        """The build provenance bundles GitHub holds for `sha256`.
+
+        None yet (HTTP 404 or an empty list) counts as release `tag` still being published, like an installer without a
+        SHA-256: GitHub may answer so for a while after a release, and it must not throw away an update verified before.
+        """
+        missing = f"GitHub has no build provenance attestation for the installer of {tag or 'the latest release'} yet; it may still be being published."
         try:
             data = self._get_json(ATTESTATIONS_URL.format(sha256=sha256))
         except UpdateCheckFailed as exc:
             if "HTTP 404" in str(exc):
-                raise UpdateRefused("no_attestation", "GitHub has no build provenance attestation for the installer.") from exc
+                raise ReleaseIncomplete(missing, tag) from exc
             raise
         items = [item for item in (data.get("attestations") if isinstance(data, Mapping) else None) or [] if isinstance(item, Mapping)]
         bundles = [item["bundle"] for item in items if isinstance(item.get("bundle"), Mapping)]
@@ -273,7 +279,7 @@ class ReleaseFeed:
                 "GitHub sent the installer's build provenance attestation only as a link, which this version does not download.",
             )
         if not bundles:
-            raise UpdateRefused("no_attestation", "GitHub has no build provenance attestation for the installer.")
+            raise ReleaseIncomplete(missing, tag)
         return bundles
 
     def download(self, release: Release, target: Path) -> Path:
@@ -722,8 +728,8 @@ class Updater:
                 installer = updates_dir(self.paths) / release.asset_name
                 staged = self._stage(release, installer)
                 try:
-                    self.verifier.verify(release.sha256, release.asset_name, self.feed.attestation_bundles(release.sha256))
-                except UpdateRefused:
+                    self.verifier.verify(release.sha256, release.asset_name, self.feed.attestation_bundles(release.sha256, release.tag))
+                except (UpdateRefused, UpdateCheckFailed):
                     if staged is not None:
                         _unlink(staged)
                     raise

@@ -133,7 +133,7 @@ export function QueueView() {
       {!list.loading && !list.error && jobs.length === 0 ? (
         <EmptyState title="No jobs yet">
           <p>
-            Jobs from Generate and from agents over MCP appear here. <a href="#/generate">Open Generate</a>
+            Jobs from Create and from agents over MCP appear here. <a href="#/create/video">Open Create</a>
           </p>
         </EmptyState>
       ) : null}

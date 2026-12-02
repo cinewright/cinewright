@@ -90,7 +90,7 @@ def test_full_job_flow_as_a_worker(client):
         },
         headers=auth,
     )
-    assert events.status_code == 200 and events.json() == {"cancel_requested": False}
+    assert events.status_code == 200 and events.json() == {"cancel_requested": False, "preempt_requested": False}
     running = Job.model_validate(client.get(f"{API}/jobs/{job.id}").json())
     assert running.state == JobState.RUNNING
     assert running.progress.percent == 25 and running.started_at is not None
@@ -222,7 +222,7 @@ def test_worker_protocol_refusals(client):
     assert_problem(not_uploaded, 409)
 
 
-def test_failure_and_retry(client):
+def test_failure_and_retry(client, clock):
     auth = register_worker(client)
     job = submit(client)
     granted = lease(client, auth).job
@@ -233,6 +233,9 @@ def test_failure_and_retry(client):
     )
     assert retry.status_code == 204
     assert client.get(f"{API}/jobs/{job.id}").json()["state"] == "queued"
+    waiting = client.post(f"{API}/worker/lease", json={"wait_seconds": 0}, headers=auth)
+    assert waiting.status_code == 204  # the retry waits for its backoff
+    clock.advance(client.app.state.core.scheduler.retry_backoff_s)
     granted = lease(client, auth).job
     final = client.post(
         f"{API}/worker/jobs/{job.id}/fail",
@@ -257,8 +260,9 @@ def test_cancel_queued_and_running_jobs(client):
     ack = client.post(
         f"{API}/worker/jobs/{running.id}/events", json={"lease_id": granted.lease_id, "events": [{"kind": "log", "data": {}}]}, headers=auth
     )
-    assert ack.json() == {"cancel_requested": True}
-    assert client.post(f"{API}/worker/heartbeat", json={"health": {"state": "busy"}}, headers=auth).json() == {"cancel": [running.id]}
+    assert ack.json() == {"cancel_requested": True, "preempt_requested": False}
+    heartbeat = client.post(f"{API}/worker/heartbeat", json={"health": {"state": "busy"}}, headers=auth).json()
+    assert heartbeat == {"cancel": [running.id], "preempt": []}
     stopped = client.post(
         f"{API}/worker/jobs/{running.id}/fail",
         json={"lease_id": granted.lease_id, "error": {"code": "cancelled", "message": "Cancelled at step 2"}},

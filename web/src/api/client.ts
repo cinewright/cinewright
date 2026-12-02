@@ -246,13 +246,18 @@ export const api = {
   removeModel: (modelId: string, quant?: string) =>
     request<void>('DELETE', '/api/v1/models/{model_id}', { params: { model_id: modelId }, query: { quant } }),
 
-  estimate: (job: JobRequest, signal?: AbortSignal) => request<Estimate>('POST', '/api/v1/estimate', { body: job, signal }),
+  /** With `tiers`, also one estimate per quality tier (`Estimate.tiers`), for the Quality choice's times. */
+  estimate: (job: JobRequest, signal?: AbortSignal, tiers = false) =>
+    request<Estimate>('POST', '/api/v1/estimate', { body: job, signal, query: tiers ? { tiers: 'true' } : {} }),
   submitJob: (job: JobRequest) => request<Job>('POST', '/api/v1/jobs', { body: job }),
   /** The first page of jobs in one state, e.g. the running ones before quitting. */
   jobsInState: (state: JobState, signal?: AbortSignal) =>
     request<Schemas['JobList']>('GET', '/api/v1/jobs', { query: { state, limit: PAGE }, signal }),
-  jobs: (cursor?: string, signal?: AbortSignal) =>
-    request<Schemas['JobList']>('GET', '/api/v1/jobs', { query: { cursor, limit: PAGE }, signal }),
+  jobs: (cursor?: string, signal?: AbortSignal, state?: JobState) =>
+    request<Schemas['JobList']>('GET', '/api/v1/jobs', { query: { cursor, limit: PAGE, state }, signal }),
+  /** The jobs of one generation: the variations of one request (#139). */
+  generation: (generationId: string, signal?: AbortSignal) =>
+    request<Schemas['JobList']>('GET', '/api/v1/jobs', { query: { generation_id: generationId, limit: '10' }, signal }),
   job: (jobId: string, signal?: AbortSignal) => request<Job>('GET', '/api/v1/jobs/{job_id}', { params: { job_id: jobId }, signal }),
   cancelJob: (jobId: string) => request<Job>('POST', '/api/v1/jobs/{job_id}/cancel', { params: { job_id: jobId } }),
 

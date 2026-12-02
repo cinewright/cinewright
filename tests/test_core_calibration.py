@@ -351,7 +351,8 @@ def test_a_cancelled_benchmark_stores_nothing_and_finished_results_stay(calibrat
 
     run = core.start_calibration()
     running = lease(core, worker_id)
-    assert core.cancel_job(run.jobs[1]).state == JobState.CANCELLED  # still queued
+    [queued] = [job_id for job_id in run.jobs if job_id != running.job_id]
+    assert core.cancel_job(queued).state == JobState.CANCELLED  # still queued
     core.cancel_job(running.job_id)  # leased: the worker stops it and reports it cancelled
     core.fail_job(worker_id, running.job_id, JobFailure(lease_id=running.lease_id, error={"code": "cancelled", "message": "Cancelled."}))
     assert core.get_job(running.job_id).state == JobState.CANCELLED
@@ -368,6 +369,8 @@ def test_cancelling_one_benchmark_keeps_the_result_of_its_finished_sibling_in_th
 
     clock.advance(60)
     run = core.start_calibration()
+    # The worker ran Q8_0 last, which bundling would lease first; as if it had run bf16, the run's order holds.
+    core.scheduler._loaded[worker_id] = ("test-image", "bf16")
     finished = lease(core, worker_id)  # bf16 completes with a new measurement
     core.complete_job(worker_id, finished.job_id, measured(finished.lease_id, seconds_per_step=3.0))
     cancelled = lease(core, worker_id)  # Q8_0 is cancelled while it runs
@@ -421,6 +424,51 @@ def test_other_failures_and_retries_store_nothing(calibrating):
     core.fail_job(worker_id, retried.job_id, JobFailure(lease_id=retried.lease_id, error=error))
     assert [core.get_job(job_id).state for job_id in run.jobs] == [JobState.FAILED, JobState.QUEUED]
     assert core.calibration().items == []
+
+
+def test_a_benchmark_stopped_by_its_worker_s_shutdown_requeues_without_a_backoff(calibrating):
+    core, worker_id = calibrating
+    core.start_calibration()
+    stopped = lease(core, worker_id)
+    error = {"code": "worker_stopped", "message": "The worker stopped.", "retryable": True}
+    core.fail_job(worker_id, stopped.job_id, JobFailure(lease_id=stopped.lease_id, error=error))
+    assert core.get_job(stopped.job_id).state == JobState.QUEUED
+    assert core.db.query_one("SELECT not_before FROM jobs WHERE id = ?", (stopped.job_id,))["not_before"] is None
+    assert lease(core, worker_id).job_id == stopped.job_id  # at once, before the sibling benchmark
+    assert core.calibration().items == []
+
+
+def test_an_interactive_job_preempts_a_benchmark_which_stores_nothing_and_measures_again_from_scratch(calibrating):
+    # Benchmarks run at batch priority (#6): a user's job stops a running one, which goes back to the queue. That attempt
+    # stores neither a result nor `wont_run`, does not end the job `cancelled`, and does not use up an attempt.
+    core, worker_id = calibrating
+    run = core.start_calibration()
+    benchmark = lease(core, worker_id)
+    assert benchmark.time_limit_s == BENCHMARK_TIME_LIMIT_S
+    request = JobRequest.model_validate({"capability": "t2i", "prompt": "a lighthouse", "quant": "bf16"})
+    interactive_id = core.submit_job(request, ClientKind.UI, None).id
+    ack = core.worker_events(worker_id, benchmark.job_id, WorkerEvents(lease_id=benchmark.lease_id, events=[{"kind": "log", "data": {}}]))
+    assert ack.preempt_requested
+    error = {"code": "preempted", "message": "The batch job made way for an interactive job.", "retryable": True}
+    core.fail_job(worker_id, benchmark.job_id, JobFailure(lease_id=benchmark.lease_id, error=error))
+
+    job = core.get_job(benchmark.job_id)
+    assert (job.state, job.error, job.finished_at) == (JobState.QUEUED, None, None)
+    assert core.calibration().items == [] and core.calibration().running == run.jobs
+    assert core.db.query_one("SELECT attempts FROM jobs WHERE id = ?", (benchmark.job_id,))["attempts"] == 0
+
+    interactive = lease(core, worker_id)
+    assert interactive.job_id == interactive_id
+    sha256 = core.store_output(worker_id, interactive_id, "image.png", "image/png", stage(core, PNG)).sha256
+    outputs = [{"sha256": sha256, "media_type": "image/png", "name": "image.png"}]
+    core.complete_job(worker_id, interactive_id, JobCompletion(lease_id=interactive.lease_id, outputs=outputs))
+    # The next lease starts the benchmark afresh: the worker counts its whole time limit again from this lease.
+    again = lease(core, worker_id)
+    assert again.job_id == benchmark.job_id and again.lease_id != benchmark.lease_id
+    assert again.time_limit_s == BENCHMARK_TIME_LIMIT_S
+    core.complete_job(worker_id, again.job_id, measured(again.lease_id))
+    assert core.get_job(again.job_id).state == JobState.SUCCEEDED
+    assert rows(core)[again.quant][0] == CalibrationStatus.RUNS
 
 
 def test_runs_are_refused_while_one_is_going_without_installs_or_without_a_worker(core):

@@ -1,4 +1,4 @@
-// Cast, Recipes and Presets arrive with phase 2; until then each view is an empty state.
+// Presets, Apps and Cast arrive with phase 2 and audio with Studio (phase 3); until then each view is an empty state.
 
 import { EmptyState } from '../components/Feedback';
 
@@ -8,15 +8,20 @@ const COPY = {
     display: 'Cast arrives in phase 2',
     body: 'Cast entries keep a character consistent across jobs. Entries with real faces are Biometric and run only on hosts you approve.',
   },
-  recipes: {
-    title: 'Recipes',
-    display: 'Recipes arrive in phase 2',
-    body: 'A recipe is a versioned chain of generation steps that runs as one job and is recorded in each asset’s provenance.',
-  },
   presets: {
     title: 'Presets',
     display: 'Presets arrive in phase 2',
-    body: 'Presets are camera moves and styles built on recipes. They will appear as tiles in Generate.',
+    body: 'Presets are camera moves, effects and styles built on recipes. Each one runs from Create with a click.',
+  },
+  apps: {
+    title: 'Apps',
+    display: 'Apps arrive in phase 2',
+    body: 'An app is a ready-made workflow: bring your material, get a finished piece. Simple apps come first, complex ones with Studio.',
+  },
+  audio: {
+    title: 'Create audio',
+    display: 'Audio arrives with Studio',
+    body: 'Music, speech and lip-sync models arrive in phase 3; sound generated with a video comes in phase 2.',
   },
 } as const;
 

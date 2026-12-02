@@ -91,7 +91,9 @@ class FakeGitHub:
         self.body = body
         self.redirect = redirect
         self.urls: list[str] = []
-        self.attestations: dict[str, Any] = {"attestations": [{"bundle": {"mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json"}}]}
+        self.attestations: dict[str, Any] | None = {
+            "attestations": [{"bundle": {"mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json"}}]
+        }
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         url = str(request.url)
@@ -103,7 +105,7 @@ class FakeGitHub:
         if url == self.redirect:
             return httpx.Response(200, content=self.body)
         if url.startswith(ATTESTATIONS_URL.format(sha256="")):
-            return httpx.Response(200, json=self.attestations)
+            return httpx.Response(404) if self.attestations is None else httpx.Response(200, json=self.attestations)
         return httpx.Response(404)
 
     def feed(self) -> ReleaseFeed:
@@ -615,12 +617,20 @@ def test_a_failed_attestation_check_refuses_the_update(core: Core):
     assert "another workflow" in updater.status().detail
 
 
-def test_a_release_without_attestation_is_refused(core: Core):
-    github = FakeGitHub(release_json("0.4.0"))
-    github.attestations = {"attestations": []}
-    updater, _ = make_updater(core, github)
-    assert updater.check() is UpdateCheckResult.REFUSED
-    assert "no build provenance attestation" in updater.status().detail
+@pytest.mark.parametrize("answer", [None, {"attestations": []}], ids=["http-404", "empty-list"])
+def test_a_release_without_attestation_yet_fails_and_keeps_a_verified_update(core: Core, answer):
+    # GitHub may answer so for a while after a release: like a release still being published, not a refusal.
+    github = FakeGitHub(release_json("0.3.5"))
+    updater, launched = make_updater(core, github)
+    assert updater.check() is UpdateCheckResult.READY
+    github.release = release_json("0.4.0")
+    github.attestations = answer
+    assert updater.check() is UpdateCheckResult.FAILED
+    assert updater.ready_version == "0.3.5" and launched == []
+    folder = core.paths.root / "updates"
+    assert sorted(p.name for p in folder.iterdir() if p.name.startswith("CinewrightSetup-")) == ["CinewrightSetup-0.3.5.exe"]
+    status = updater.status()
+    assert "no build provenance attestation" in status.detail and "v0.4.0" in status.detail
 
 
 GOOD_CLAIMS = {
