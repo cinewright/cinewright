@@ -284,6 +284,9 @@ class Core:
         self._closed = False
         self._leasing = True
         self._retired: set[str] = set()  # workers replaced by a restart of the local worker: they get no new job
+        # Batch jobs the core asked their worker to preempt, with the lease it asked for: only those may come back as
+        # `preempted` without using up an attempt. Lost on a restart; a `preempted` failure is then an ordinary retry.
+        self._preempt_sent: dict[str, str] = {}
         self.provisioner = (
             provisioner
             if provisioner is not None
@@ -948,7 +951,7 @@ class Core:
             finished = {"finished_at": to_iso(tx.now), "lease_id": None, "lease_expires_at": None, "error": error.model_dump_json()}
             if row["cancel_requested"] or error.code == "cancelled":
                 transition(tx, job_id, JobState.CANCELLED, {"error": error.model_dump()}, **finished)
-            elif _preempted(row, error):  # no result, no `wont_run`: it measures again from scratch at its next lease
+            elif self._preempted(row, error):  # no result, no `wont_run`: it measures again from scratch at its next lease
                 self.scheduler.requeue_preempted(tx, row)
             elif error.retryable:
                 self.scheduler.release(tx, row, error.code, error, backoff=True)
@@ -1610,7 +1613,25 @@ class Core:
                 "SELECT id FROM jobs WHERE worker_id = ? AND state IN (?, ?) AND cancel_requested = 1", (worker_id, *ACTIVE_STATES)
             ).fetchall()
             preempt = self.scheduler.preemptions(tx, self._worker_record(tx.conn, worker_id))
+            self._note_preemptions(tx, preempt)
         return HeartbeatAck(cancel=[row["id"] for row in rows], preempt=preempt)
+
+    def _note_preemptions(self, tx: Tx, job_ids: list[str]) -> None:
+        """Remember, once committed, that the core asked for these jobs' current leases to be preempted."""
+        if not job_ids:
+            return
+        rows = [tx.conn.execute("SELECT id, lease_id FROM jobs WHERE id = ?", (job_id,)).fetchone() for job_id in job_ids]
+        leases = {row["id"]: row["lease_id"] for row in rows if row is not None and row["lease_id"]}
+        tx.after_commit.append(lambda: self._preempt_sent.update(leases))
+
+    def _preempted(self, row: sqlite3.Row, error: JobError) -> bool:
+        """Whether a failure is a batch job its worker stopped because the core asked it to (`Scheduler.preemptions`).
+
+        A `preempted` failure the core never asked for this lease, or one marked not retryable, is an ordinary failure:
+        it uses up an attempt, so a worker that keeps reporting `preempted` cannot keep a job in the queue for ever.
+        """
+        asked = self._preempt_sent.pop(row["id"], None) == row["lease_id"]
+        return asked and error.code == PREEMPTED and error.retryable and row["priority"] == Priority.BATCH.value
 
     async def lease(self, worker_id: str, request: LeaseRequest, gone: Callable[[], Awaitable[bool]] | None = None) -> Lease | None:
         """Long-poll for a job. `gone` reports whether the requesting worker disconnected; a later check then takes no job.
@@ -1727,6 +1748,8 @@ class Core:
                     tx.emit(job_id, EventKind(event.kind), data)
             self.scheduler.extend(tx, worker_id, job_id)
             preempt = job_id in self.scheduler.preemptions(tx, self._worker_record(tx.conn, worker_id))
+            if preempt:
+                self._note_preemptions(tx, [job_id])
         return WorkerEventsAck(cancel_requested=bool(row["cancel_requested"]), preempt_requested=preempt)
 
     def check_output(self, worker_id: str, job_id: str) -> None:
@@ -1853,7 +1876,7 @@ class Core:
             finished = {"finished_at": to_iso(tx.now), "lease_id": None, "lease_expires_at": None, "error": error.model_dump_json()}
             if row["cancel_requested"] or error.code == "cancelled":
                 transition(tx, job_id, JobState.CANCELLED, {"error": error.model_dump()}, **finished)
-            elif _preempted(row, error):
+            elif self._preempted(row, error):
                 self.scheduler.requeue_preempted(tx, row)
             elif error.retryable:
                 self.scheduler.release(tx, row, error.code, error, backoff=True)
@@ -1885,11 +1908,6 @@ class Core:
             except sqlite3.Error:
                 log.exception("Restarting the local worker after a model change failed")
             await asyncio.sleep(interval)
-
-
-def _preempted(row: sqlite3.Row, error: JobError) -> bool:
-    """Whether a failure is a batch job its worker stopped for an interactive job (`Scheduler.preemptions`)."""
-    return error.code == PREEMPTED and row["priority"] == Priority.BATCH.value
 
 
 def _refuse_benchmark_output(row: sqlite3.Row) -> None:

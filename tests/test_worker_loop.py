@@ -7,6 +7,7 @@ contract the core enforces.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import logging
@@ -236,20 +237,18 @@ def core():
 
 
 def start_loop(core: FakeCore, tmp_path, adapter: MockAdapter | None = None, **options) -> tuple[WorkerLoop, threading.Thread, list]:
-    loop = WorkerLoop(
-        adapter or MockAdapter(step_seconds=0.002),
-        WorkerClient(core.url, timeout=5),
-        options.pop("enrollment_token", ENROLLMENT_TOKEN),
-        lease_wait=0.2,
-        poll_interval=0.01,
-        event_interval=0.02,
-        preview_interval=0,
-        heartbeat_interval=0.02,
-        register_timeout=2,
-        retry_interval=0.05,
-        work_dir=str(tmp_path),
-        **options,
-    )
+    settings = {
+        "lease_wait": 0.2,
+        "poll_interval": 0.01,
+        "event_interval": 0.02,
+        "preview_interval": 0,
+        "heartbeat_interval": 0.02,
+        "register_timeout": 2,
+        "retry_interval": 0.05,
+        "work_dir": str(tmp_path),
+    }
+    token = options.pop("enrollment_token", ENROLLMENT_TOKEN)
+    loop = WorkerLoop(adapter or MockAdapter(step_seconds=0.002), WorkerClient(core.url, timeout=5), token, **(settings | options))
     result: list = []
     thread = threading.Thread(target=lambda: result.append(loop.run()), daemon=True)
     thread.start()
@@ -379,6 +378,19 @@ def test_preemption_from_heartbeat(core, tmp_path):
     assert (error.code, error.retryable) == ("preempted", True)
 
 
+def test_a_preemption_reaches_the_worker_while_the_engine_is_inside_a_long_step(core, tmp_path):
+    # Progress does not change during a step, so the worker has no events to post; the heartbeat thread is far away.
+    # The worker asks the core itself every `event_interval`, so the request arrives during the step, not after it.
+    core.heartbeat_preempt = ["job-1"]
+    core.queue.append(make_job(params={"steps": 2}))
+    started = time.monotonic()
+    _, thread, _ = start_loop(core, tmp_path, adapter=MockAdapter(step_seconds=5.0), once=True, heartbeat_interval=60)
+    wait_closed(core, thread)
+    assert time.monotonic() - started < 3  # well inside the first step of 5 s
+    assert core.completed == []
+    assert [(f.error.code, f.error.retryable) for f in core.failed] == [("preempted", True)]
+
+
 def test_a_cancel_wins_over_a_preemption(core, tmp_path):
     core.cancel_on_events = core.preempt_on_events = True
     core.queue.append(make_job(params={"steps": 200}))
@@ -439,6 +451,34 @@ def test_after_a_preemption_the_engine_did_not_confirm_in_time_the_next_job_wait
     assert [(f.error.code, f.error.retryable) for f in core.failed] == [("preempted", True)]  # reported after cancel_timeout
     assert [c.lease_id for c in core.completed] == ["lease-job-2"]
     assert adapter.refused == []  # leased only once the engine had stopped, so no engine_busy failure and no backoff
+
+
+class HungAdapter(LateStoppingAdapter):
+    """An engine that reports itself busy for ever, as a Wan2GP job whose event stream never ends would."""
+
+    def health(self):
+        return dataclasses.replace(super().health(), state="busy")
+
+
+def test_an_engine_that_stays_busy_does_not_keep_the_worker_from_leasing_for_ever(core, tmp_path, caplog):
+    core.queue.append(make_job("job-1", params={"steps": 3}))
+    core.queue.append(make_job("job-2", params={"steps": 3}))
+    adapter = HungAdapter(stop_delay=0, step_seconds=0.01)
+    started = time.monotonic()
+    with caplog.at_level(logging.WARNING, logger="cinewright_worker"):
+        loop, thread, _ = start_loop(core, tmp_path, adapter=adapter, engine_idle_timeout=1.0)
+        deadline = time.monotonic() + 10
+        while len(core.failed) < 2:
+            assert time.monotonic() < deadline, "the worker stopped leasing behind a busy engine"
+            time.sleep(0.01)
+        elapsed = time.monotonic() - started
+        loop.stop.set()
+        thread.join(5)
+    # Leased after the bound, so each job fails where the user sees it, and the second lease did not wait the bound again.
+    assert [(f.error.code, f.error.retryable) for f in core.failed] == [("engine_busy", True), ("engine_busy", True)]
+    assert adapter.refused == ["job-1", "job-2"]
+    assert 1.0 <= elapsed < 1.9
+    assert any(record.levelno == logging.ERROR and "stayed busy" in record.getMessage() for record in caplog.records)
 
 
 def test_a_preempt_id_left_from_an_earlier_lease_does_not_stop_the_job_again(core, tmp_path):

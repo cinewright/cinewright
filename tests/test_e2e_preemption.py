@@ -1,10 +1,12 @@
 """Preemption and bundling end to end over real HTTP with the mock engine (#6), including the issue's two CI checks.
 
 The real app runs on uvicorn with the real registry (`live_core` of `test_e2e_mock`), and an in-process worker loop
-drives the mock adapter as a stand-in for Wan2GP, with steps slow enough that a job runs for a few seconds. A batch
-job runs; an interactive job arrives; the batch job stops at its next step boundary, goes back to the queue, runs again
-from its first step after the interactive job and succeeds, also after being interrupted `MAX_ATTEMPTS` times. Batch
-jobs of the quantization the worker runs go before an older batch job of another one.
+drives the mock adapter as a stand-in for Wan2GP, with steps slow enough that a job runs for a few seconds. Like
+Wan2GP, the adapter stops a cancelled job only once the step that runs ends, and the worker runs with the production
+heartbeat interval, so a preemption has to reach it during that step. A batch job runs; an interactive job arrives;
+the batch job stops at the end of the step that ran then, goes back to the queue, runs again from its first step
+after the interactive job and succeeds, also after being interrupted `MAX_ATTEMPTS` times. Batch jobs of the
+quantization the worker runs go before an older batch job of another one.
 """
 
 from __future__ import annotations
@@ -29,9 +31,24 @@ from cinewright_worker.loop import WorkerLoop
 API = "/api/v1"
 MODEL, QUANT = "z-image-turbo", "int8"
 TIMEOUT_S = 60
-STEP_SECONDS = 0.2
-BATCH_STEPS = 12  # about 2.4 s per run of the batch job
+STEP_SECONDS = 0.5
+BATCH_STEPS = 8  # about 4 s per run of the batch job
 INTERACTIVE_STEPS = 2
+
+
+class StepBoundaryMockAdapter(MockAdapter):
+    """Stops a cancelled job only when the step that runs has ended, as Wan2GP does; the plain mock stops at once."""
+
+    def cancel(self, engine_job_id: str) -> None:
+        record = self._record(engine_job_id)
+        step = record.status.step
+
+        def at_step_end() -> None:
+            while record.status.step == step and record.status.state in ("queued", "running"):
+                time.sleep(0.005)
+            record.cancel.set()
+
+        threading.Thread(target=at_step_end, daemon=True).start()
 
 
 @pytest.fixture
@@ -39,14 +56,14 @@ def worker(live_core: LiveCore, tmp_path) -> Iterator[None]:
     mark_installed(live_core.core, (MODEL, QUANT))
     stop = threading.Event()
     loop = WorkerLoop(
-        MockAdapter(models=MOCK_STAND_IN_MODELS, engine="wan2gp", step_seconds=STEP_SECONDS),
+        StepBoundaryMockAdapter(models=MOCK_STAND_IN_MODELS, engine="wan2gp", step_seconds=STEP_SECONDS),
         WorkerClient(live_core.url, timeout=10),
         live_core.enrollment_token,
         stop_event=stop,
         lease_wait=1.0,
         poll_interval=0.02,
         event_interval=0.05,
-        heartbeat_interval=1.0,
+        heartbeat_interval=10.0,  # the production default: the heartbeat thread cannot carry the preemption in time
         work_dir=str(tmp_path),
     )
     thread = threading.Thread(target=loop.run, daemon=True, name="mock-worker")
@@ -131,8 +148,8 @@ def test_an_interactive_job_preempts_a_running_batch_job_which_then_runs_again_a
     assert states == ["queued", "leased", "running", "queued", "leased", "running", "succeeded"]
     assert [data.get("reason") for kind, data in events if kind == "state" and data["state"] == "queued"] == [None, "preempted"]
     first, second = runs(events)
-    # Stopped at the next step boundary, give or take the steps that passed while the core's answer travelled.
-    assert first[-1] <= at_submit + 2 < BATCH_STEPS
+    # The interactive job arrived during step at_submit + 1; the batch job stopped when that step ended.
+    assert first[-1] <= at_submit + 1 < BATCH_STEPS
     assert second[0] == 1 and second[-1] == BATCH_STEPS  # from its first step again, to its last
     assert batch.error is None
 

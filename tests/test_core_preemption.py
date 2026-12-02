@@ -61,6 +61,8 @@ def fail(core, worker_id, job, code: str, *, retryable: bool) -> None:
 
 
 def preempt(core, worker_id, job) -> None:
+    """Report `job` as preempted as the worker loop does: after reading an acknowledgement (here the heartbeat)."""
+    heartbeat(core, worker_id)
     fail(core, worker_id, job, "preempted", retryable=True)
 
 
@@ -174,6 +176,49 @@ def test_preempted_reported_for_an_interactive_job_is_an_ordinary_retryable_fail
     preempt(core, worker, job)
     assert attempts(core, job_id) == 1  # the attempt counts
     assert "retry_at" in state_events(core, job_id)[-1]
+
+
+def test_a_preempted_failure_the_core_did_not_ask_for_uses_up_attempts_and_ends_failed(core, clock):
+    # A worker or adapter that keeps reporting `preempted` (a bug, or an engine error code that happens to collide) must
+    # not keep a batch job in the queue for ever: without a preemption request for that lease it is an ordinary retry.
+    worker = register(core)
+    batch_id = submit(core, "batch")
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        job = lease(core, worker)
+        assert job is not None and job.job_id == batch_id
+        assert heartbeat(core, worker).preempt == []  # no interactive job waits: the core asks for nothing
+        fail(core, worker, job, "preempted", retryable=True)
+        assert attempts(core, batch_id) == attempt
+        clock.advance(retry_backoff(attempt, core.scheduler.retry_backoff_s))
+    job = core.get_job(batch_id)
+    assert job.state == JobState.FAILED and job.error.code == "preempted"
+    assert [("retry_at" in e) for e in state_events(core, batch_id) if e["state"] == "queued"] == [False, True, True]
+
+
+def test_a_preemption_asked_for_an_earlier_lease_does_not_spare_the_next_lease_its_attempt(core, clock):
+    worker = register(core)
+    batch_id = submit(core, "batch")
+    first = lease(core, worker)
+    interactive_id = submit(core, "interactive")
+    assert events_ack(core, worker, first).preempt_requested
+    core.cancel_job(interactive_id)  # the interactive job went away before the worker stopped the batch job
+    fail(core, worker, first, "engine_busy", retryable=True)  # and the batch job ended for another reason
+    assert attempts(core, batch_id) == 1
+    clock.advance(retry_backoff(1, core.scheduler.retry_backoff_s))
+    second = lease(core, worker)
+    assert second.job_id == batch_id
+    fail(core, worker, second, "preempted", retryable=True)  # never asked for this lease
+    assert attempts(core, batch_id) == 2
+
+
+def test_a_preempted_failure_marked_not_retryable_ends_the_job_failed(core):
+    worker = register(core)
+    batch_id = submit(core, "batch")
+    batch = lease(core, worker)
+    submit(core, "interactive")
+    assert events_ack(core, worker, batch).preempt_requested
+    fail(core, worker, batch, "preempted", retryable=False)
+    assert core.get_job(batch_id).state == JobState.FAILED
 
 
 def test_a_preempted_batch_job_takes_its_place_by_age_among_batch_jobs(core):
