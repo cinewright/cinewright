@@ -432,7 +432,7 @@ class SmokeRun:
             "capability": job.capability,
             "prompt": job.prompt,
             "model": job.model_id,
-            "inputs": [start_image] if job.capability == "i2v" and start_image else [],
+            "inputs": [{"sha256": start_image, "role": "start"}] if job.capability == "i2v" and start_image else [],
             "params": {**job.params, "seed": SEED},
         }
         result = JobResult(model_id=job.model_id, capability=job.capability, seed=SEED, params=dict(job.params), state="not_submitted")

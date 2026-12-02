@@ -68,7 +68,7 @@ def test_full_job_flow_as_a_worker(client):
     input_sha = Asset.model_validate(upload.json()).sha256
 
     auth = register_worker(client)
-    job = submit(client, capability="i2i", inputs=[input_sha])
+    job = submit(client, capability="i2i", inputs=[{"sha256": input_sha, "role": "start"}])
     assert job.state == JobState.QUEUED
     assert job.route.model_id == "test-image"
 
@@ -116,7 +116,16 @@ def test_full_job_flow_as_a_worker(client):
     assert provenance.model.engine_version == "test-1"  # from the worker registration
     assert provenance.model.file_sha256 == ["a" * 64]
     # The registry defaults the job ran with; an image has no frames or fps, and the worker reported no extras.
-    expected = {"resolution": "512x512", "steps": 4, "frames": None, "fps": None, "guidance": None, "extra": None}
+    expected = {
+        "resolution": "512x512",
+        "steps": 4,
+        "frames": None,
+        "fps": None,
+        "guidance": None,
+        "extra": None,
+        "quality": "balanced",
+        "aspect": None,
+    }
     assert provenance.params.model_dump() == expected
     assert (provenance.prompt, provenance.seed, provenance.parents, provenance.job_id) == (
         "a lighthouse at dusk",
@@ -409,3 +418,55 @@ def test_uploads_are_stored_off_the_event_loop(client, monkeypatch):
         *("stage_upload", "write", "finish", "add_asset"),
         *("check_output", "stage_upload", "write", "finish", "store_output", "check_output"),  # store_output checks again
     ]
+
+
+def test_inputs_name_their_role_and_phase_1_accepts_start_only(client):
+    sha = client.post(f"{API}/assets", content=PNG, headers={"Content-Type": "image/png"}).json()["sha256"]
+    body = {"capability": "i2i", "prompt": "a lighthouse"}
+
+    # The shape of earlier releases, a bare hash, is refused with a problem that shows the new shape.
+    for path in ("/estimate", "/jobs"):
+        problem = assert_problem(client.post(f"{API}{path}", json={**body, "inputs": [sha]}), 422, "urn:cinewright:problem:invalid")
+        assert '{"sha256": "<sha256>", "role": "start"}' in str(problem.model_dump())
+
+    # End frames and reference images arrive with phase 2.
+    for role in ("end", "reference"):
+        refused = client.post(f"{API}/jobs", json={**body, "inputs": [{"sha256": sha, "role": role}]})
+        problem = assert_problem(refused, 501, "urn:cinewright:problem:not-implemented")
+        assert problem.detail == f"Inputs with the role {role} arrives in phase 2."
+    assert_problem(client.post(f"{API}/estimate", json={**body, "inputs": [{"sha256": sha, "role": "end"}]}), 501)
+
+    two = [{"sha256": sha, "role": "start"}, {"sha256": sha, "role": "start"}]
+    assert assert_problem(client.post(f"{API}/jobs", json={**body, "inputs": two}), 422).detail == (
+        "A job takes at most one start input; name one asset with the role start."
+    )
+    register_worker(client)
+    job = submit(client, **body, inputs=[{"sha256": sha, "role": "start"}])
+    assert [(item.sha256, item.role) for item in job.request.inputs] == [(sha, "start")]
+
+
+def test_count_queues_one_job_per_variation_with_consecutive_seeds_under_one_generation(client):
+    register_worker(client)
+    first = submit(client, capability="t2i", prompt="a lighthouse", count=3, params={"seed": 41})
+    group = client.get(f"{API}/jobs", params={"generation_id": first.generation_id}).json()["items"]
+    jobs = sorted((Job.model_validate(item) for item in group), key=lambda job: job.variation)
+    assert [job.variation for job in jobs] == [0, 1, 2] and jobs[0].id == first.id == first.generation_id
+    assert {job.generation_id for job in jobs} == {first.generation_id}
+    seeds = [client.app.state.core.db.query_one("SELECT seed FROM jobs WHERE id = ?", (job.id,))["seed"] for job in jobs]
+    assert seeds == [41, 42, 43]
+    # A single request is a generation of its own.
+    single = submit(client, capability="t2i", prompt="a harbour")
+    assert single.generation_id == single.id and single.variation == 0
+
+    # Cancel one variation, then the rest of the group at once.
+    assert client.post(f"{API}/jobs/{jobs[1].id}/cancel").json()["state"] == "cancelled"
+    cancelled = client.post(f"{API}/generations/{first.generation_id}/cancel")
+    assert cancelled.status_code == 200
+    assert [(item["variation"], item["state"]) for item in cancelled.json()["items"]] == [
+        (0, "cancelled"),
+        (1, "cancelled"),
+        (2, "cancelled"),
+    ]
+    assert client.get(f"{API}/jobs/{single.id}").json()["state"] == "queued"  # another generation stays
+    assert_problem(client.post(f"{API}/generations/{'0' * 32}/cancel"), 404)
+    assert_problem(client.post(f"{API}/jobs", json={"capability": "t2i", "prompt": "x", "count": 5}), 422)

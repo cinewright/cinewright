@@ -36,6 +36,7 @@ def anyio_backend():
 def job(state: str = "queued") -> dict:
     return schemas.Job(
         id="job-1",
+        generation_id="job-1",
         state=state,
         request=schemas.JobRequest.model_validate(REQUEST),
         progress=schemas.Progress(phase="inference", step=4, total_steps=8, percent=50),
@@ -100,6 +101,9 @@ class FakeAPI:
                 "detail": "Recipes arrive in phase 2.",
             }
             return httpx.Response(501, json=body, headers={"Content-Type": "application/problem+json"})
+        if route == ("GET", "/api/v1/jobs") and request.url.params.get("generation_id") == "job-1":
+            items = [{**job(), "id": f"job-{n}", "variation": n - 1} for n in (2, 1)]  # newest first, as the core lists them
+            return httpx.Response(200, json={"items": items, "next_cursor": None})
         if route == ("GET", "/api/v1/cast"):
             return httpx.Response(200, json=schemas.CastList(items=[]).model_dump(mode="json"))
         return httpx.Response(404, json={"title": "Not found", "status": 404})
@@ -141,7 +145,12 @@ async def test_each_tool_calls_its_api_route(api):
     app = make_app(api)
     assert await call(app, "list_capabilities") == {"items": []}
     assert (await call(app, "estimate", {"request": REQUEST}))["feasible"] is True
-    assert await call(app, "submit", {"request": REQUEST}) == {"job_id": "job-1", "state": "queued"}
+    assert await call(app, "submit", {"request": REQUEST}) == {
+        "job_id": "job-1",
+        "state": "queued",
+        "generation_id": "job-1",
+        "job_ids": ["job-1"],
+    }
     status = await call(app, "job_status", {"job_id": "job-1"})
     assert status == {
         "id": "job-1",
@@ -168,10 +177,36 @@ async def test_each_tool_calls_its_api_route(api):
     submitted = api.requests[2]
     assert submitted.headers[CLIENT_HEADER] == "mcp"
     assert "authorization" not in submitted.headers and "x-cinewright-agent" not in submitted.headers  # no HTTP request here
-    assert json.loads(submitted.content) == {**REQUEST, "inputs": [], "priority": "interactive", "data_class": "private"} | {
-        "params": {**REQUEST["params"], "extra": {}}
-    }
+    assert json.loads(submitted.content) == {
+        **REQUEST,
+        "inputs": [],
+        "priority": "interactive",
+        "data_class": "private",
+        "quality": "balanced",
+        "count": 1,
+    } | {"params": {**REQUEST["params"], "extra": {}}}
     assert CLIENT_HEADER not in api.requests[1].headers  # only submit creates jobs
+
+
+@pytest.mark.anyio
+async def test_estimate_asks_for_one_estimate_per_quality_tier_when_told_to(api):
+    app = make_app(api)
+    request = {**REQUEST, "quality": "draft", "aspect": "9:16"}
+    await call(app, "estimate", {"request": request, "tiers": True})
+    sent = api.requests[-1]
+    assert (sent.url.path, sent.url.params.get("tiers")) == ("/api/v1/estimate", "true")
+    body = json.loads(sent.content)
+    assert (body["quality"], body["aspect"]) == ("draft", "9:16")
+    await call(app, "estimate", {"request": REQUEST})
+    assert "tiers" not in api.requests[-1].url.params
+
+
+@pytest.mark.anyio
+async def test_submit_with_variations_returns_every_job_of_the_generation(api):
+    result = await call(make_app(api), "submit", {"request": {**REQUEST, "count": 2}})
+    assert result == {"job_id": "job-1", "state": "queued", "generation_id": "job-1", "job_ids": ["job-1", "job-2"]}
+    assert json.loads(api.requests[0].content)["count"] == 2
+    assert (api.requests[1].url.path, api.requests[1].url.params["generation_id"]) == ("/api/v1/jobs", "job-1")
 
 
 @pytest.mark.anyio
@@ -352,7 +387,12 @@ async def test_http_round_trip_passes_the_requests_token_on(api):
             "/mcp", json=rpc("tools/call", {"name": "submit", "arguments": {"request": REQUEST}}, id=3), headers=session
         )
         result = sse_messages(called)[0]["result"]
-        assert result["isError"] is False and result["structuredContent"] == {"job_id": "job-1", "state": "queued"}
+        assert result["isError"] is False and result["structuredContent"] == {
+            "job_id": "job-1",
+            "state": "queued",
+            "generation_id": "job-1",
+            "job_ids": ["job-1"],
+        }
         submitted = api.requests[-1]
         assert submitted.url.path == "/api/v1/jobs"
         assert (submitted.headers[CLIENT_HEADER], submitted.headers["authorization"]) == ("mcp", "Bearer cwa_token")
