@@ -91,6 +91,31 @@ class QualityTier(StrEnum):
     BEST = "best"
 
 
+MAX_VARIATIONS = 4  # most variations one request queues (`JobRequest.count`)
+
+
+class InputRole(StrEnum):
+    """What a job input is for: `start` frame or image (phase 1); `end` frame and `reference` image arrive in phase 2."""
+
+    START = "start"
+    END = "end"
+    REFERENCE = "reference"
+
+
+class Aspect(StrEnum):
+    """Aspect ratio of a job's frame; the router picks the model's listed resolution of that shape nearest the tier's size."""
+
+    LANDSCAPE = "16:9"
+    PORTRAIT = "9:16"
+    SQUARE = "1:1"
+    WIDE = "21:9"
+
+    @property
+    def ratio(self) -> float:
+        width, _, height = self.value.partition(":")
+        return int(width) / int(height)
+
+
 class HostKind(StrEnum):
     LOCAL = "local"
     REMOTE_OWN = "remote_own"
@@ -635,11 +660,16 @@ class RecipeRef(Contract):
     version: int = Field(ge=1)
 
 
+class JobInput(Contract):
+    sha256: Sha256 = Field(description="The input asset (uploaded with POST /assets)")
+    role: InputRole = Field(description="What the input is for; phase 1 accepts `start` only")
+
+
 class JobRequest(Contract):
     capability: Capability
     prompt: str = Field(min_length=1, max_length=4000)
     negative_prompt: str | None = Field(default=None, max_length=4000)
-    inputs: list[Sha256] = Field(default_factory=list, description="Input assets (images, clips, audio)")
+    inputs: list[JobInput] = Field(default_factory=list, description="Input assets with their roles (images, clips, audio)")
     params: JobParams = Field(default_factory=JobParams)
     model: ModelId | None = Field(default=None, description="Pin a registry model; null lets the router choose")
     quant: str | None = None
@@ -648,6 +678,36 @@ class JobRequest(Contract):
     budget_eur: float | None = Field(default=None, ge=0)
     deadline: datetime | None = None
     recipe: RecipeRef | None = Field(default=None, description="Phase 2; rejected with 501 until recipes exist")
+    quality: QualityTier = Field(
+        default=QualityTier.BALANCED,
+        description="Quality tier: the router takes resolution and steps from the model's `quality_tiers`; explicit `params` win",
+    )
+    aspect: Aspect | None = Field(
+        default=None,
+        description="Aspect ratio: the model's listed resolution of this shape nearest the tier's pixel count; null keeps the "
+        "tier's own resolution; an explicit `params.resolution` wins",
+    )
+    count: int = Field(
+        default=1,
+        ge=1,
+        le=MAX_VARIATIONS,
+        description="Variations: one job each under a shared `generation_id`, with consecutive seeds from the resolved seed",
+    )
+
+    @field_validator("inputs", mode="before")
+    @classmethod
+    def _input_objects(cls, value: Any) -> Any:
+        if isinstance(value, list) and any(isinstance(item, str) for item in value):
+            raise ValueError(
+                'each input is an object with the asset and its role, e.g. {"sha256": "<sha256>", "role": "start"}; '
+                "a bare sha256 is the shape of earlier releases"
+            )
+        return value
+
+    @property
+    def input_hashes(self) -> list[str]:
+        """The SHA-256 of every input, in order."""
+        return [item.sha256 for item in self.inputs]
 
 
 class Route(Contract):
@@ -674,6 +734,8 @@ class JobError(Contract):
 class Job(Contract):
     id: str
     kind: JobKind = Field(default=JobKind.GENERATION, description="`benchmark` for the jobs of a calibration run; they make no outputs")
+    generation_id: str = Field(description="The generation the job belongs to: the variations of one request share it")
+    variation: int = Field(default=0, ge=0, description="Index in its generation, from 0; its seed is the first variation's plus this")
     state: JobState
     request: JobRequest
     route: Route | None = None
@@ -764,6 +826,19 @@ class SystemEvent(Contract):
     created_at: datetime
 
 
+class TierEstimate(Contract):
+    """The estimate of a request at one quality tier."""
+
+    quality: QualityTier
+    feasible: bool
+    route: Route | None = None
+    eta_seconds: float | None = None
+    peak_vram_mb: int | None = None
+    status: CalibrationStatus | None = None
+    params: JobParams | None = None
+    reasons: list[str] = Field(default_factory=list)
+
+
 class Estimate(Contract):
     feasible: bool
     route: Route | None = None
@@ -773,6 +848,12 @@ class Estimate(Contract):
     )
     status: CalibrationStatus | None = Field(
         default=None, description="Calibration status of the route at the job's resolution; null when not calibrated"
+    )
+    params: JobParams | None = Field(
+        default=None, description="The parameters the job would run with on the route: request, quality tier and aspect resolved"
+    )
+    tiers: list[TierEstimate] = Field(
+        default_factory=list, description="One estimate per quality tier when asked for (`tiers=true`); empty otherwise"
     )
     cost_eur: float | None = None
     requires_approval: bool = False
@@ -810,6 +891,8 @@ class ProvenanceParams(Contract):
         default=None,
         description="The entries of `params.extra` the worker passed on to the engine as asked; null when it did not report them",
     )
+    quality: QualityTier | None = Field(default=None, description="The request's quality tier; null in records of earlier releases")
+    aspect: Aspect | None = Field(default=None, description="The request's aspect ratio; null when it named none")
 
 
 class ProvenanceLora(Contract):

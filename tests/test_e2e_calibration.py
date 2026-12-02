@@ -99,7 +99,7 @@ def test_a_calibration_run_benchmarks_every_installed_quantization_with_the_mock
     assert [job.request.params.resolution for job in i2v_jobs] == ["832x480", "672x384", "1280x720"]
     assert all(len(job.request.inputs) == 1 for job in i2v_jobs)  # the start image, at each benchmark's resolution
     i2v = i2v_jobs[0]
-    image = live_core.http.get(f"{API}/assets/{i2v.request.inputs[0]}").json()
+    image = live_core.http.get(f"{API}/assets/{i2v.request.inputs[0].sha256}").json()
     assert image["media_type"] == "image/png" and image["provenance"]["job_id"] is None
     assert all(len(job.request.inputs) == 0 for job in queued if job.route.model_id != "wan-2.2-i2v-14b")
 
@@ -134,13 +134,17 @@ def test_a_calibration_run_benchmarks_every_installed_quantization_with_the_mock
     for entry in (e for e in lights if (e["model_id"], e["quant"]) in by_quant):
         assert entry["status"] == by_quant[(entry["model_id"], entry["quant"])].status, entry
     # Estimates on LTX at its default resolution get an ETA from the measurement (the locked 8 steps), whatever the
-    # capability or clip length.
+    # capability; a shorter clip is scaled by its frames against the benchmark's 241.
     ltx = by_quant[("ltx-2.3-distilled-22b", "int8")]
-    for body in ({"capability": "t2v"}, {"capability": "t2v", "params": {"frames": 121}}, {"capability": "t2i"}):
+    for body, scale in (
+        ({"capability": "t2v"}, 1),
+        ({"capability": "t2v", "params": {"frames": 121}}, 121 / 241),
+        ({"capability": "t2i"}, 1),
+    ):
         estimate = live_core.http.post(f"{API}/estimate", json={**body, "prompt": "a bay", "model": ltx.model_id}).json()
-        assert estimate["feasible"] and estimate["eta_seconds"] == pytest.approx(ltx.seconds_per_step * 8), (body, estimate)
+        assert estimate["feasible"] and estimate["eta_seconds"] == pytest.approx(ltx.seconds_per_step * 8 * scale), (body, estimate)
     assets = live_core.http.get(f"{API}/assets").json()["items"]
-    starts = {job.request.inputs[0] for job in i2v_jobs}
+    starts = {job.request.inputs[0].sha256 for job in i2v_jobs}
     assert {asset["sha256"] for asset in assets} == starts and len(assets) == 3  # benchmarks create no assets
 
     second = start(live_core)

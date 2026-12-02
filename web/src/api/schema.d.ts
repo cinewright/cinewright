@@ -319,6 +319,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/generations/{generation_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Generation
+         * @description Cancel every variation of a generation that has not ended; returns its jobs in variation order.
+         */
+        post: operations["cancelGeneration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/hardware": {
         parameters: {
             query?: never;
@@ -921,6 +941,12 @@ export interface components {
             /** Items */
             items: components["schemas"]["Approval"][];
         };
+        /**
+         * Aspect
+         * @description Aspect ratio of a job's frame; the router picks the model's listed resolution of that shape nearest the tier's size.
+         * @enum {string}
+         */
+        Aspect: "16:9" | "9:16" | "1:1" | "21:9";
         /** Asset */
         Asset: {
             /**
@@ -1183,6 +1209,8 @@ export interface components {
             eta_seconds?: number | null;
             /** Feasible */
             feasible: boolean;
+            /** @description The parameters the job would run with on the route: request, quality tier and aspect resolved */
+            params?: components["schemas"]["JobParams"] | null;
             /**
              * Peak Vram Mb
              * @description Peak VRAM the calibration measured at the job's resolution; null when not measured there
@@ -1198,6 +1226,11 @@ export interface components {
             route?: components["schemas"]["Route"] | null;
             /** @description Calibration status of the route at the job's resolution; null when not calibrated */
             status?: components["schemas"]["CalibrationStatus"] | null;
+            /**
+             * Tiers
+             * @description One estimate per quality tier when asked for (`tiers=true`); empty otherwise
+             */
+            tiers?: components["schemas"]["TierEstimate"][];
         };
         /**
          * EventKind
@@ -1401,6 +1434,12 @@ export interface components {
             text_encoder_variant: "bf16" | "int8";
         };
         /**
+         * InputRole
+         * @description What a job input is for: `start` frame or image (phase 1); `end` frame and `reference` image arrive in phase 2.
+         * @enum {string}
+         */
+        InputRole: "start" | "end" | "reference";
+        /**
          * InstallRefusal
          * @description An install refused before any byte was downloaded or removed (409); `detail` gives cause and consequence.
          */
@@ -1459,6 +1498,11 @@ export interface components {
             eta_seconds?: number | null;
             /** Finished At */
             finished_at?: string | null;
+            /**
+             * Generation Id
+             * @description The generation the job belongs to: the variations of one request share it
+             */
+            generation_id: string;
             /** Id */
             id: string;
             /**
@@ -1474,6 +1518,12 @@ export interface components {
             /** Started At */
             started_at?: string | null;
             state: components["schemas"]["JobState"];
+            /**
+             * Variation
+             * @description Index in its generation, from 0; its seed is the first variation's plus this
+             * @default 0
+             */
+            variation: number;
         };
         /** JobCompletion */
         JobCompletion: {
@@ -1550,6 +1600,16 @@ export interface components {
             /** Lease Id */
             lease_id: string;
         };
+        /** JobInput */
+        JobInput: {
+            /** @description What the input is for; phase 1 accepts `start` only */
+            role: components["schemas"]["InputRole"];
+            /**
+             * Sha256
+             * @description The input asset (uploaded with POST /assets)
+             */
+            sha256: string;
+        };
         /**
          * JobKind
          * @description What a job does: `generation` makes outputs; `benchmark` measures a model on the local host for calibration.
@@ -1608,18 +1668,26 @@ export interface components {
         };
         /** JobRequest */
         JobRequest: {
+            /** @description Aspect ratio: the model's listed resolution of this shape nearest the tier's pixel count; null keeps the tier's own resolution; an explicit `params.resolution` wins */
+            aspect?: components["schemas"]["Aspect"] | null;
             /** Budget Eur */
             budget_eur?: number | null;
             capability: components["schemas"]["Capability"];
+            /**
+             * Count
+             * @description Variations: one job each under a shared `generation_id`, with consecutive seeds from the resolved seed
+             * @default 1
+             */
+            count: number;
             /** @default private */
             data_class: components["schemas"]["DataClass"];
             /** Deadline */
             deadline?: string | null;
             /**
              * Inputs
-             * @description Input assets (images, clips, audio)
+             * @description Input assets with their roles (images, clips, audio)
              */
-            inputs?: string[];
+            inputs?: components["schemas"]["JobInput"][];
             /**
              * Model
              * @description Pin a registry model; null lets the router choose
@@ -1632,6 +1700,11 @@ export interface components {
             priority: components["schemas"]["Priority"];
             /** Prompt */
             prompt: string;
+            /**
+             * @description Quality tier: the router takes resolution and steps from the model's `quality_tiers`; explicit `params` win
+             * @default balanced
+             */
+            quality: components["schemas"]["QualityTier"];
             /** Quant */
             quant?: string | null;
             /** @description Phase 2; rejected with 501 until recipes exist */
@@ -2053,6 +2126,8 @@ export interface components {
          *     them, for example to a distilled model's fixed steps; a clip's frame count lies on the model's frame grid.
          */
         ProvenanceParams: {
+            /** @description The request's aspect ratio; null when it named none */
+            aspect?: components["schemas"]["Aspect"] | null;
             /**
              * Extra
              * @description The entries of `params.extra` the worker passed on to the engine as asked; null when it did not report them
@@ -2072,6 +2147,8 @@ export interface components {
             frames?: number | null;
             /** Guidance */
             guidance?: number | null;
+            /** @description The request's quality tier; null in records of earlier releases */
+            quality?: components["schemas"]["QualityTier"] | null;
             /** Resolution */
             resolution?: string | null;
             /** Steps */
@@ -2322,6 +2399,24 @@ export interface components {
              * @enum {string}
              */
             variant: "bf16" | "int8";
+        };
+        /**
+         * TierEstimate
+         * @description The estimate of a request at one quality tier.
+         */
+        TierEstimate: {
+            /** Eta Seconds */
+            eta_seconds?: number | null;
+            /** Feasible */
+            feasible: boolean;
+            params?: components["schemas"]["JobParams"] | null;
+            /** Peak Vram Mb */
+            peak_vram_mb?: number | null;
+            quality: components["schemas"]["QualityTier"];
+            /** Reasons */
+            reasons?: string[];
+            route?: components["schemas"]["Route"] | null;
+            status?: components["schemas"]["CalibrationStatus"] | null;
         };
         /**
          * TierParams
@@ -3290,7 +3385,10 @@ export interface operations {
     };
     estimate: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Also estimate the request at each quality tier (`Estimate.tiers`) */
+                tiers?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -3373,6 +3471,68 @@ export interface operations {
                 };
                 content: {
                     "text/event-stream": components["schemas"]["JobEvent"] | components["schemas"]["SystemEvent"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    cancelGeneration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                generation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobList"];
                 };
             };
             /** @description Not Found */
@@ -3719,6 +3879,8 @@ export interface operations {
                 state?: components["schemas"]["JobState"] | null;
                 cursor?: string | null;
                 limit?: number;
+                /** @description Only the jobs of this generation (the variations of one request) */
+                generation_id?: string | null;
             };
             header?: never;
             path?: never;

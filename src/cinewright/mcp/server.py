@@ -63,7 +63,7 @@ INSTRUCTIONS = (
     "submit returns a job id; job_status reports progress and output hashes, and the latest preview frame while "
     "the job runs; fetch_asset returns an asset's provenance and content URL, and small images as image content. "
     "For image-to-video or image-to-image, send the start image with upload_asset first (base64 content, at most "
-    "25 MiB), then submit with the returned sha256 in request.inputs, poll job_status until the job has ended, "
+    "25 MiB), then submit with the returned sha256 in request.inputs as {sha256, role: start}, poll job_status until the job has ended, "
     "and fetch its outputs with fetch_asset."
 )
 
@@ -146,14 +146,22 @@ def _tool_functions(api: httpx.AsyncClient | None, public_url: str) -> list[Call
         """List what this installation can generate: capability, model, quantization, limits and calibration status."""
         return await call("GET", "/capabilities")
 
-    async def estimate(request: JobRequest) -> dict[str, Any]:
-        """Check a job request without starting it: feasibility, chosen model and host, runtime and cost."""
-        return await call("POST", "/estimate", body=_body(request))
+    async def estimate(
+        request: JobRequest,
+        tiers: Annotated[bool, Field(description="Also estimate the request at each quality tier (draft, balanced, best)")] = False,
+    ) -> dict[str, Any]:
+        """Check a job request without starting it: feasibility, chosen model and host, parameters, runtime, peak VRAM and cost."""
+        path = "/estimate?tiers=true" if tiers else "/estimate"
+        return await call("POST", path, body=_body(request))
 
     async def submit(request: JobRequest, ctx: Context) -> dict[str, Any]:
-        """Start a job. Jobs run asynchronously; returns the job id and its state."""
+        """Start a job, or one per variation (request.count); returns the job ids, the first one's state and the generation."""
         job = await call("POST", "/jobs", body=_body(request), headers=_attribution(ctx))
-        return {"job_id": job["id"], "state": job["state"]}
+        job_ids = [job["id"]]
+        if request.count > 1:
+            path = f"/jobs?generation_id={urllib.parse.quote(job['generation_id'], safe='')}&limit={request.count}"
+            job_ids = [item["id"] for item in reversed((await call("GET", path))["items"])]
+        return {"job_id": job["id"], "state": job["state"], "generation_id": job["generation_id"], "job_ids": job_ids}
 
     async def upload_asset(
         content_base64: ContentBase64,
@@ -161,7 +169,7 @@ def _tool_functions(api: httpx.AsyncClient | None, public_url: str) -> list[Call
         ctx: Context,
         data_class: Annotated[DataClass, Field(description="Data class of the input: biometric for faces and voices")] = DataClass.PRIVATE,
     ) -> dict[str, Any]:
-        """Store an input file sent as base64, e.g. an I2V start image; returns the sha256 to name in submit's request.inputs."""
+        """Store an input file sent as base64, e.g. an I2V start image; returns the sha256 for submit's request.inputs."""
         if media_type not in UPLOAD_MEDIA_TYPES:  # the input schema refuses it already; this guards direct calls
             raise ToolError(f"Unsupported media type {media_type}; use one of {', '.join(sorted(UPLOAD_MEDIA_TYPES))}.")
         content = _decode_upload(content_base64)
