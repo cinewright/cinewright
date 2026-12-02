@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from typing import Any, get_args
+from typing import Annotated, Any, get_args
 
 from fastapi import APIRouter, Header, Query, Request
 from fastapi.openapi.utils import get_openapi
@@ -76,8 +76,12 @@ def sse_frame(event: JobEvent | SystemEvent) -> bytes:
 
 
 @router.post("/estimate", response_model=Estimate, operation_id="estimate")
-def estimate(request: JobRequest, core: Core) -> Estimate:
-    return core.estimate(request)
+def estimate(
+    request: JobRequest,
+    core: Core,
+    tiers: Annotated[bool, Query(description="Also estimate the request at each quality tier (`Estimate.tiers`)")] = False,
+) -> Estimate:
+    return core.estimate(request, tiers)
 
 
 @router.post(
@@ -105,8 +109,9 @@ def list_jobs(
     state: JobState | None = Query(default=None),
     cursor: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
+    generation_id: str | None = Query(default=None, description="Only the jobs of this generation (the variations of one request)"),
 ) -> JobList:
-    return core.list_jobs(state, cursor, limit)
+    return core.list_jobs(state, cursor, limit, generation_id)
 
 
 @router.get("/jobs/{job_id}", response_model=Job, operation_id="getJob")
@@ -123,6 +128,12 @@ def get_job_preview(job_id: str, core: Core) -> JobPreview:
 @router.post("/jobs/{job_id}/cancel", response_model=Job, operation_id="cancelJob")
 def cancel_job(job_id: str, core: Core) -> Job:
     return core.cancel_job(job_id)
+
+
+@router.post("/generations/{generation_id}/cancel", response_model=JobList, operation_id="cancelGeneration")
+def cancel_generation(generation_id: str, core: Core) -> JobList:
+    """Cancel every variation of a generation that has not ended; returns its jobs in variation order."""
+    return core.cancel_generation(generation_id)
 
 
 @router.get(

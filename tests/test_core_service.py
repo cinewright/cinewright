@@ -91,7 +91,9 @@ def test_asset_pagination(core):
 def test_job_data_class_is_the_strictest_of_request_and_inputs(core):
     core.register_worker(REGISTRATION, core.enrollment_token)
     face = core.add_asset(stage(core, b"face"), "image/png", DataClass.BIOMETRIC)
-    job = core.submit_job(request(capability="i2i", inputs=[face.sha256], data_class="public"), ClientKind.UI, None)
+    job = core.submit_job(
+        request(capability="i2i", inputs=[{"sha256": face.sha256, "role": "start"}], data_class="public"), ClientKind.UI, None
+    )
     row = core.db.query_one("SELECT data_class, seed FROM jobs WHERE id = ?", (job.id,))
     assert row["data_class"] == "biometric"
     assert 0 <= row["seed"] < 2**31
@@ -100,7 +102,7 @@ def test_job_data_class_is_the_strictest_of_request_and_inputs(core):
 
 def test_submit_rejects_unknown_inputs_recipes_and_infeasible_requests(core):
     with pytest.raises(Invalid):
-        core.submit_job(request(inputs=["0" * 64]), ClientKind.UI, None)
+        core.submit_job(request(inputs=[{"sha256": "0" * 64, "role": "start"}]), ClientKind.UI, None)
     with pytest.raises(NotImplementedFeature) as recipe:
         core.submit_job(request(recipe={"id": "r", "version": 1}), ClientKind.UI, None)
     assert recipe.value.extensions == {"feature": "Recipes", "phase": "phase 2"}

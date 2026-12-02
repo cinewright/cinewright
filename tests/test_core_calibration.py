@@ -150,8 +150,9 @@ def test_a_run_plans_each_installed_quantization_at_each_quality_tier_resolution
     assert skipped == []
     assert planned[0].label == "LTX-2 2.3 Distilled 1.0 22B int8 (balanced)"
     i2v = planned[3].request("f" * 64)
-    assert (i2v.inputs, i2v.model, i2v.quant, i2v.params.resolution, i2v.params.steps) == (
+    assert (i2v.input_hashes, [item.role for item in i2v.inputs], i2v.model, i2v.quant, i2v.params.resolution, i2v.params.steps) == (
         ["f" * 64],
+        ["start"],
         "wan-2.2-i2v-14b",
         "int8",
         "832x480",

@@ -39,6 +39,7 @@ from pydantic import ValidationError
 from cinewright import __version__
 from cinewright.api.schemas import (
     API_PREFIX,
+    MAX_VARIATIONS,
     Agent,
     AgentCreate,
     AgentCreated,
@@ -67,6 +68,7 @@ from cinewright.api.schemas import (
     HostKind,
     HostList,
     HostPatch,
+    InputRole,
     InstallState,
     Job,
     JobCompletion,
@@ -105,6 +107,7 @@ from cinewright.api.schemas import (
     SystemEventKind,
     SystemInfo,
     TextEncoderSwitch,
+    TierEstimate,
     WorkerEvents,
     WorkerEventsAck,
     WorkerHealth,
@@ -858,8 +861,8 @@ class Core:
         router.effective_params(request, benchmark.model, seed)  # registry defaults must form valid parameters before queueing
         job_id = uuid4().hex
         tx.conn.execute(
-            "INSERT INTO jobs (id, kind, state, priority, capability, data_class, request, route, seed, client, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO jobs (id, kind, state, priority, capability, data_class, request, route, seed, client, created_at, generation_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 job_id,
                 JobKind.BENCHMARK.value,
@@ -872,6 +875,7 @@ class Core:
                 seed,
                 ClientKind.UI.value,
                 to_iso(tx.now),
+                job_id,
             ),
         )
         tx.emit(job_id, EventKind.STATE, {"state": JobState.QUEUED.value})
@@ -1175,7 +1179,7 @@ class Core:
     def _data_class(self, request: JobRequest) -> DataClass:
         """The strictest data class of the request and its input assets."""
         classes = [request.data_class]
-        for sha256 in dict.fromkeys(request.inputs):
+        for sha256 in dict.fromkeys(request.input_hashes):
             row = self.db.query_one("SELECT data_class FROM assets WHERE sha256 = ?", (sha256,))
             if row is None:
                 raise Invalid(f"Input asset {sha256} does not exist; upload it first.")
@@ -1185,6 +1189,11 @@ class Core:
     def _plan(self, request: JobRequest) -> tuple[router.Plan, DataClass]:
         if request.recipe is not None:
             raise NotImplementedFeature("Recipes", "phase 2")
+        later = sorted({item.role.value for item in request.inputs if item.role != InputRole.START})
+        if later:
+            raise NotImplementedFeature(f"Inputs with the role {' and '.join(later)}", "phase 2")
+        if sum(item.role == InputRole.START for item in request.inputs) > 1:
+            raise Invalid("A job takes at most one start input; name one asset with the role start.")
         data_class = self._data_class(request)
         plan = router.plan(
             request,
@@ -1198,77 +1207,122 @@ class Core:
         )
         return plan, data_class
 
-    def estimate(self, request: JobRequest) -> Estimate:
+    def estimate(self, request: JobRequest, tiers: bool = False) -> Estimate:
+        """The request's estimate; with `tiers`, also one per quality tier (the request at that tier, all else equal)."""
         plan, _ = self._plan(request)
+        per_tier = []
+        if tiers:
+            for tier in QualityTier:
+                tier_plan = plan if tier == request.quality else self._plan(request.model_copy(update={"quality": tier}))[0]
+                per_tier.append(
+                    TierEstimate(
+                        quality=tier,
+                        feasible=tier_plan.feasible,
+                        route=tier_plan.route,
+                        eta_seconds=tier_plan.eta_seconds,
+                        peak_vram_mb=tier_plan.peak_vram_mb,
+                        status=tier_plan.status,
+                        params=tier_plan.params,
+                        reasons=tier_plan.reasons,
+                    )
+                )
         return Estimate(
             feasible=plan.feasible,
             route=plan.route,
             eta_seconds=plan.eta_seconds,
             peak_vram_mb=plan.peak_vram_mb,
             status=plan.status,
+            params=plan.params,
+            tiers=per_tier,
             cost_eur=plan.cost_eur,
             requires_approval=plan.requires_approval,
             reasons=plan.reasons,
         )
 
     def submit_job(self, request: JobRequest, client: ClientKind, agent: str | None) -> Job:
+        """Queue the request's jobs, one per variation (`count`), and return the first; the others share its generation."""
         # Store lock before the transaction: no removal or eviction takes the routed quantization away until it is queued.
         with self.models.routing():
-            job_id = self._queue_job(request, client, agent)
-        return self.get_job(job_id)
+            job_ids = self._queue_job(request, client, agent)
+        return self.get_job(job_ids[0])
 
-    def _queue_job(self, request: JobRequest, client: ClientKind, agent: str | None) -> str:
-        """Route the request and store the job; returns its id."""
+    def _queue_job(self, request: JobRequest, client: ClientKind, agent: str | None) -> list[str]:
+        """Route the request and store one job per variation under one generation id; returns the job ids in order.
+
+        Variation `i` runs with the resolved seed plus `i`; a random seed leaves room for the increments below 2**31.
+        """
         plan, data_class = self._plan(request)
         if plan.route is None:
             raise Infeasible("No model and host can run this request; the reasons list each candidate.", plan.reasons)
         model = self._require_model(plan.route.model_id)
-        seed = request.params.seed if request.params.seed is not None else secrets.randbelow(2**31)
-        router.effective_params(request, model, seed)  # registry defaults must form valid parameters before queueing
-        job_id = uuid4().hex
-        state = JobState.AWAITING_APPROVAL if plan.requires_approval else JobState.QUEUED
+        base_seed = request.params.seed if request.params.seed is not None else secrets.randbelow(2**31 - MAX_VARIATIONS)
+        router.effective_params(request, model, base_seed)  # registry defaults must form valid parameters before queueing
+        generation_id = uuid4().hex
+        job_ids = [generation_id if variation == 0 else uuid4().hex for variation in range(request.count)]
         with self._tx() as tx:
-            for sha256 in dict.fromkeys(request.inputs):  # an input deleted since the plan checked it (`delete_asset`)
+            for sha256 in dict.fromkeys(request.input_hashes):  # an input deleted since the plan checked it (`delete_asset`)
                 if tx.conn.execute("SELECT 1 FROM assets WHERE sha256 = ?", (sha256,)).fetchone() is None:
                     raise Invalid(f"Input asset {sha256} does not exist; upload it first.")
             agent_id = self._agent_id(tx, agent) if agent else None
-            if agent_id is not None:  # the token's quota and budget; refused before anything is stored
-                agents.check_limits(tx.conn, agent_id, plan.cost_eur, tx.now)
+            for variation, job_id in enumerate(job_ids):
+                seed = base_seed + variation
+                self._insert_variation(tx, job_id, generation_id, variation, request, plan, data_class, seed, client, agent_id)
+        return job_ids
+
+    def _insert_variation(
+        self,
+        tx: Tx,
+        job_id: str,
+        generation_id: str,
+        variation: int,
+        request: JobRequest,
+        plan: router.Plan,
+        data_class: DataClass,
+        seed: int,
+        client: ClientKind,
+        agent_id: str | None,
+    ) -> None:
+        """Store one variation's job; an agent's quota and budget count each one, so a refusal stores none of the request."""
+        assert plan.route is not None
+        state = JobState.AWAITING_APPROVAL if plan.requires_approval else JobState.QUEUED
+        if agent_id is not None:  # the token's quota and budget; refused before anything is stored
+            agents.check_limits(tx.conn, agent_id, plan.cost_eur, tx.now)
+        tx.conn.execute(
+            "INSERT INTO jobs (id, state, priority, capability, data_class, request, route, seed, client, agent_id, eta_seconds, "
+            "cost_eur, created_at, generation_id, variation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                job_id,
+                state.value,
+                request.priority.value,
+                request.capability.value,
+                data_class.value,
+                request.model_dump_json(),
+                plan.route.model_dump_json(),
+                seed,
+                client.value,
+                agent_id,
+                plan.eta_seconds,
+                plan.cost_eur,
+                to_iso(tx.now),
+                generation_id,
+                variation,
+            ),
+        )
+        if plan.requires_approval:
             tx.conn.execute(
-                "INSERT INTO jobs (id, state, priority, capability, data_class, request, route, seed, client, agent_id, eta_seconds, "
-                "cost_eur, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO approvals (id, job_id, reason, estimated_cost_eur, host_id, state, created_at) "
+                "VALUES (?, ?, ?, ?, ?, 'pending', ?)",
                 (
+                    uuid4().hex,
                     job_id,
-                    state.value,
-                    request.priority.value,
-                    request.capability.value,
-                    data_class.value,
-                    request.model_dump_json(),
-                    plan.route.model_dump_json(),
-                    seed,
-                    client.value,
-                    agent_id,
-                    plan.eta_seconds,
+                    f"Runs on {plan.route.host_id}, which is not local; cost above the approval threshold or unknown.",
                     plan.cost_eur,
+                    plan.route.host_id,
                     to_iso(tx.now),
                 ),
             )
-            if plan.requires_approval:
-                tx.conn.execute(
-                    "INSERT INTO approvals (id, job_id, reason, estimated_cost_eur, host_id, state, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, 'pending', ?)",
-                    (
-                        uuid4().hex,
-                        job_id,
-                        f"Runs on {plan.route.host_id}, which is not local; cost above the approval threshold or unknown.",
-                        plan.cost_eur,
-                        plan.route.host_id,
-                        to_iso(tx.now),
-                    ),
-                )
-            tx.emit(job_id, EventKind.STATE, {"state": state.value})
-            tx.wake_workers = state == JobState.QUEUED
-        return job_id
+        tx.emit(job_id, EventKind.STATE, {"state": state.value})
+        tx.wake_workers = state == JobState.QUEUED
 
     @staticmethod
     def _agent_id(tx: Tx, name: str) -> str:
@@ -1296,6 +1350,8 @@ class Core:
         return Job(
             id=row["id"],
             kind=JobKind(row["kind"]),
+            generation_id=row["generation_id"],
+            variation=row["variation"],
             state=JobState(row["state"]),
             request=JobRequest.model_validate_json(row["request"]),
             route=Route.model_validate_json(row["route"]) if row["route"] else None,
@@ -1310,12 +1366,15 @@ class Core:
             finished_at=from_iso(row["finished_at"]),
         )
 
-    def list_jobs(self, state: JobState | None, cursor: str | None, limit: int) -> JobList:
+    def list_jobs(self, state: JobState | None, cursor: str | None, limit: int, generation_id: str | None = None) -> JobList:
         where: list[str] = []
         params: list[object] = []
         if state is not None:
             where.append("jobs.state = ?")
             params.append(state.value)
+        if generation_id is not None:
+            where.append("jobs.generation_id = ?")
+            params.append(generation_id)
         if cursor:
             created_at, job_id = _decode_cursor(cursor)
             where.append("(jobs.created_at < ? OR (jobs.created_at = ? AND jobs.id < ?))")
@@ -1347,6 +1406,21 @@ class Core:
             elif state != JobState.CANCELLED:
                 raise Conflict(f"Job {job_id} already {state.value}, so it cannot be cancelled.")
         return self.get_job(job_id)
+
+    def cancel_generation(self, generation_id: str) -> JobList:
+        """Cancel every job of the generation that has not ended; the ended ones stay as they are. Its jobs in order."""
+        rows = self.db.query("SELECT id, state FROM jobs WHERE generation_id = ? ORDER BY variation", (generation_id,))
+        if not rows:
+            raise NotFound(f"Generation {generation_id} does not exist.")
+        for row in rows:
+            if row["state"] in _UNFINISHED_STATES:
+                try:
+                    self.cancel_job(row["id"])
+                except Conflict:  # it ended meanwhile
+                    pass
+        outputs = self._job_outputs([row["id"] for row in rows])
+        jobs = self.db.query(_JOB_SELECT + " WHERE jobs.generation_id = ? ORDER BY jobs.variation", (generation_id,))
+        return JobList(items=[self._job(row, outputs.get(row["id"], [])) for row in jobs])
 
     def job_preview(self, job_id: str) -> JobPreview:
         kept = self.event_log.kept_previews(job_id)
@@ -1425,7 +1499,7 @@ class Core:
                 raise NotFound(f"Asset {sha256} does not exist.")
             job = conn.execute(
                 "SELECT id, state FROM jobs WHERE state IN (?, ?, ?, ?) "
-                "AND EXISTS (SELECT 1 FROM json_each(jobs.request, '$.inputs') WHERE json_each.value = ?) "
+                "AND EXISTS (SELECT 1 FROM json_each(jobs.request, '$.inputs') WHERE json_extract(json_each.value, '$.sha256') = ?) "
                 "ORDER BY created_at LIMIT 1",
                 (*_UNFINISHED_STATES, sha256),
             ).fetchone()
@@ -1696,7 +1770,7 @@ class Core:
         model = self._require_model(route.model_id)
         binding = self.registry.binding(route.model_id, route.quant, route.engine)
         inputs = []
-        for sha256 in request.inputs:
+        for sha256 in request.input_hashes:
             asset = conn.execute("SELECT media_type FROM assets WHERE sha256 = ?", (sha256,)).fetchone()
             # Path only: the worker resolves it against its own core URL, which may name the loopback
             # address differently (localhost vs 127.0.0.1) than the core's configuration.
@@ -1721,7 +1795,7 @@ class Core:
 
     def worker_input_path(self, worker_id: str, sha256: str) -> Path:
         rows = self.db.query("SELECT request FROM jobs WHERE worker_id = ? AND state IN (?, ?)", (worker_id, *ACTIVE_STATES))
-        if any(sha256 in JobRequest.model_validate_json(row["request"]).inputs for row in rows) and self.blobs.exists(sha256):
+        if any(sha256 in JobRequest.model_validate_json(row["request"]).input_hashes for row in rows) and self.blobs.exists(sha256):
             return self.blobs.path(sha256)
         raise NotFound(f"Input {sha256} belongs to no job leased to this worker.")
 
@@ -1824,7 +1898,7 @@ class Core:
             params = None
             if model is not None:
                 effective = router.effective_params(request, model, row["seed"])
-                params = provenance_params(effective, request.capability, completion.accepted_extra)
+                params = provenance_params(effective, request.capability, completion.accepted_extra, request.quality, request.aspect)
             worker = self._worker_record(tx.conn, worker_id)
             host = tx.conn.execute("SELECT * FROM hosts WHERE id = ?", (route.host_id,)).fetchone()
             agent = tx.conn.execute("SELECT name FROM agents WHERE id = ?", (row["agent_id"],)).fetchone() if row["agent_id"] else None

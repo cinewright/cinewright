@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from cinewright.api.schemas import (
+    Aspect,
     Asset,
     Capability,
     ClientKind,
@@ -32,6 +33,7 @@ from cinewright.api.schemas import (
     ProvenanceHost,
     ProvenanceModel,
     ProvenanceParams,
+    QualityTier,
     Route,
 )
 from cinewright.core.clock import from_iso, to_iso
@@ -177,7 +179,13 @@ def input_provenance(
     )
 
 
-def provenance_params(params: JobParams, capability: Capability, accepted_extra: Sequence[str] | None) -> ProvenanceParams:
+def provenance_params(
+    params: JobParams,
+    capability: Capability,
+    accepted_extra: Sequence[str] | None,
+    quality: QualityTier | None = None,
+    aspect: Aspect | None = None,
+) -> ProvenanceParams:
     """The parameters a job requested, from its effective parameters (`router.effective_params`); the engine may still
     adjust them (a distilled model's fixed steps). The router routes a clip only with a frame count on the model's grid.
 
@@ -193,6 +201,8 @@ def provenance_params(params: JobParams, capability: Capability, accepted_extra:
         fps=None if image else params.fps,
         guidance=params.guidance,
         extra=extra,
+        quality=quality,
+        aspect=aspect,
     )
 
 
@@ -231,7 +241,7 @@ def output_provenance(
         params=params,
         host=ProvenanceHost(id=host["id"], name=host["name"], kind=HostKind(host["kind"]), gpu=gpu),
         created_at=created_at,
-        parents=list(request.inputs),
+        parents=request.input_hashes,
         job_id=job_id,
         client=ProvenanceClient(kind=client, agent=agent),
     )

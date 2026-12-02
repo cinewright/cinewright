@@ -112,7 +112,9 @@ def test_every_route_returns_its_declared_model_or_a_problem(client):
     ).json()
     idle_auth = {"Authorization": f"Bearer {idle['token']}"}
     call("POST", "/worker/heartbeat", 200, schemas.HeartbeatAck, json={"health": {"state": "ready"}}, headers=auth)
-    job = call("POST", "/jobs", 202, schemas.Job, json={**job_body, "capability": "i2i", "inputs": [sha]}).json()
+    job = call(
+        "POST", "/jobs", 202, schemas.Job, json={**job_body, "capability": "i2i", "inputs": [{"sha256": sha, "role": "start"}]}
+    ).json()
     call("DELETE", "/assets/{sha256}", 409, path=f"/assets/{sha}")  # the queued job's input
     call("GET", "/jobs", 200, schemas.JobList)
     call("GET", "/jobs/{job_id}", 200, schemas.Job, path=f"/jobs/{job['id']}")

@@ -109,7 +109,13 @@ def test_an_i2v_job_runs_the_installed_int8_and_its_provenance_records_it(served
         image = core.add_asset(stage(core, PNG), "image/png", DataClass.PRIVATE).sha256
         extra = {"denoising_strength": 0.7, "guidance_phases": 1}
         request = JobRequest.model_validate(
-            {"capability": "i2v", "prompt": "The lighthouse beam sweeps", "model": LTX, "inputs": [image], "params": {"extra": extra}}
+            {
+                "capability": "i2v",
+                "prompt": "The lighthouse beam sweeps",
+                "model": LTX,
+                "inputs": [{"sha256": image, "role": "start"}],
+                "params": {"extra": extra},
+            }
         )
         wait_for(lambda: core.estimate(request).feasible, "the worker to register")
         job = core.submit_job(request, ClientKind.UI, None)
@@ -138,6 +144,8 @@ def test_an_i2v_job_runs_the_installed_int8_and_its_provenance_records_it(served
         "fps": 24,
         "guidance": None,
         "extra": {"guidance_phases": 1},
+        "quality": "balanced",
+        "aspect": None,
     }
 
 
@@ -172,7 +180,9 @@ def test_an_i2i_request_is_refused_before_it_reaches_wan2gp(served, tmp_path, mo
         image = core.add_asset(stage(core, PNG), "image/png", DataClass.PRIVATE).sha256
         t2i = JobRequest.model_validate({"capability": "t2i", "prompt": "The lighthouse at night", "model": LTX})
         wait_for(lambda: core.estimate(t2i).feasible, "the worker to register")
-        pinned = JobRequest.model_validate({"capability": "i2i", "prompt": "The lighthouse at night", "model": LTX, "inputs": [image]})
+        pinned = JobRequest.model_validate(
+            {"capability": "i2i", "prompt": "The lighthouse at night", "model": LTX, "inputs": [{"sha256": image, "role": "start"}]}
+        )
         unpinned = pinned.model_copy(update={"model": None})
 
         assert core.estimate(pinned).reasons == [f"feasibility: {LTX} does not offer i2i"]

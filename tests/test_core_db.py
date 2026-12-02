@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 
 import pytest
 
-from cinewright.db.database import Database
+from cinewright.api.schemas import JobRequest
+from cinewright.db.database import Database, bundled_migrations
 
 
 def test_bundled_migrations_apply_once(tmp_path):
@@ -18,7 +20,9 @@ def test_bundled_migrations_apply_once(tmp_path):
             "0003_model_store",
             "0004_job_kind",
             "0005_agent_tokens",
-            "0006_retry_backoff",
+            "0006_input_roles",
+            "0007_generations",
+            "0008_retry_backoff",
         ]
         assert db.migrate() == []
         assert db.query_one("PRAGMA journal_mode")[0] == "wal"
@@ -68,5 +72,31 @@ def test_transactions_roll_back_on_error_and_nest(tmp_path):
             with db.transaction() as inner:
                 inner.execute("INSERT INTO settings (key, value) VALUES ('b', '2')")
         assert db.query_one("SELECT COUNT(*) FROM settings")[0] == 2
+    finally:
+        db.close()
+
+
+def test_migration_0006_names_every_stored_input_as_the_start_input(tmp_path):
+    # A database of release 0.4 (migrations up to 0005) with an image-to-video job whose inputs are bare hashes.
+    earlier = tmp_path / "earlier"
+    earlier.mkdir()
+    for path in sorted(bundled_migrations().glob("*.sql")):
+        if path.name < "0006":
+            (earlier / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    db = Database(tmp_path / "db" / "test.sqlite3")
+    try:
+        db.migrate(earlier)
+        old = {"capability": "i2v", "prompt": "a lighthouse", "inputs": ["a" * 64, "b" * 64], "params": {}}
+        for job_id, request in (("old", old), ("none", {**old, "capability": "t2v", "inputs": []})):
+            db.execute(
+                "INSERT INTO jobs (id, state, priority, capability, data_class, request, client, created_at) "
+                "VALUES (?, 'queued', 'interactive', 'i2v', 'private', ?, 'ui', '2026-12-01T00:00:00Z')",
+                (job_id, json.dumps(request)),
+            )
+        assert db.migrate() == ["0006_input_roles", "0007_generations", "0008_retry_backoff"]
+        stored = {row["id"]: json.loads(row["request"]) for row in db.query("SELECT id, request FROM jobs")}
+        assert stored["old"]["inputs"] == [{"sha256": "a" * 64, "role": "start"}, {"sha256": "b" * 64, "role": "start"}]
+        assert stored["none"]["inputs"] == []
+        assert JobRequest.model_validate(stored["old"]).input_hashes == ["a" * 64, "b" * 64]
     finally:
         db.close()
