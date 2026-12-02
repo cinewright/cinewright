@@ -1290,6 +1290,16 @@
         "title": "HostPatch",
         "type": "object"
       },
+      "InputRole": {
+        "description": "What a job input is for: `start` frame or image (phase 1); `end` frame and `reference` image arrive in phase 2.",
+        "enum": [
+          "start",
+          "end",
+          "reference"
+        ],
+        "title": "InputRole",
+        "type": "string"
+      },
       "InstallRefusal": {
         "additionalProperties": true,
         "description": "An install refused before any byte was downloaded or removed (409); `detail` gives cause and consequence.",
@@ -1652,6 +1662,27 @@
         "title": "JobFailure",
         "type": "object"
       },
+      "JobInput": {
+        "additionalProperties": false,
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/InputRole",
+            "description": "What the input is for; phase 1 accepts `start` only"
+          },
+          "sha256": {
+            "description": "The input asset (uploaded with POST /assets)",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sha256",
+          "role"
+        ],
+        "title": "JobInput",
+        "type": "object"
+      },
       "JobKind": {
         "description": "What a job does: `generation` makes outputs; `benchmark` measures a model on the local host for calibration.",
         "enum": [
@@ -1857,11 +1888,9 @@
             "title": "Deadline"
           },
           "inputs": {
-            "description": "Input assets (images, clips, audio)",
+            "description": "Input assets with their roles (images, clips, audio)",
             "items": {
-              "description": "Lowercase hex SHA-256",
-              "pattern": "^[0-9a-f]{64}$",
-              "type": "string"
+              "$ref": "#/components/schemas/JobInput"
             },
             "title": "Inputs",
             "type": "array"

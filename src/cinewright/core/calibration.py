@@ -36,6 +36,8 @@ from cinewright.api.schemas import (
     Capability,
     DataClass,
     EngineBinding,
+    InputRole,
+    JobInput,
     JobParams,
     JobRequest,
     ModelDescriptor,
@@ -84,7 +86,7 @@ class Benchmark:
 
     def request(self, start_image: str | None) -> JobRequest:
         """The job request: pinned to model and quantization, the benchmark's resolution and steps, batch priority."""
-        inputs = [start_image] if self.needs_image and start_image else []
+        inputs = [JobInput(sha256=start_image, role=InputRole.START)] if self.needs_image and start_image else []
         return JobRequest(
             capability=self.capability,
             prompt=BENCHMARK_PROMPT,

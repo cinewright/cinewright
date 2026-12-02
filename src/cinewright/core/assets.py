@@ -241,7 +241,7 @@ def output_provenance(
         params=params,
         host=ProvenanceHost(id=host["id"], name=host["name"], kind=HostKind(host["kind"]), gpu=gpu),
         created_at=created_at,
-        parents=list(request.inputs),
+        parents=request.input_hashes,
         job_id=job_id,
         client=ProvenanceClient(kind=client, agent=agent),
     )

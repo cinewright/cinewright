@@ -118,7 +118,7 @@ def test_delete_is_refused_while_a_job_that_has_not_ended_uses_the_asset_as_inpu
     core = client.app.state.core
     input_sha = upload(client)
     auth = register_worker(client)
-    job = submit(client, capability="i2i", inputs=[input_sha])
+    job = submit(client, capability="i2i", inputs=[{"sha256": input_sha, "role": "start"}])
     assert job.state == JobState.QUEUED
 
     def refused(state_word: str) -> None:
@@ -150,7 +150,7 @@ def test_a_derived_asset_still_loads_after_its_parent_was_deleted(client):
     core = client.app.state.core
     input_sha = upload(client)
     auth = register_worker(client)
-    _, output_sha = run_job(client, auth, capability="i2i", inputs=[input_sha])
+    _, output_sha = run_job(client, auth, capability="i2i", inputs=[{"sha256": input_sha, "role": "start"}])
     assert core.db.query("SELECT parent_sha256 FROM asset_parents WHERE asset_sha256 = ?", (output_sha,))[0][0] == input_sha
 
     assert delete(client, input_sha).status_code == 204
@@ -290,7 +290,7 @@ def test_a_file_the_os_refuses_to_delete_keeps_the_asset_and_its_records(client,
     core = client.app.state.core
     input_sha = upload(client)
     auth = register_worker(client)
-    job_id, output_sha = run_job(client, auth, capability="i2i", inputs=[input_sha])
+    job_id, output_sha = run_job(client, auth, capability="i2i", inputs=[{"sha256": input_sha, "role": "start"}])
     attempts: list[str] = []
     remove = BlobStore.remove
 
@@ -351,7 +351,7 @@ def test_a_job_whose_input_was_deleted_after_routing_is_refused(core, monkeypatc
     sha256 = core.add_asset(stage(core, PNG), "image/png", DataClass.PRIVATE).sha256
     registration = WorkerRegistration(host_id="local", engine="wan2gp", models=["test_image"], health={"state": "ready"})
     core.register_worker(registration, core.enrollment_token)
-    request = JobRequest.model_validate({"capability": "i2i", "prompt": "a lighthouse", "inputs": [sha256]})
+    request = JobRequest.model_validate({"capability": "i2i", "prompt": "a lighthouse", "inputs": [{"sha256": sha256, "role": "start"}]})
     planned = core._plan(request)
     assert planned[0].route is not None
 

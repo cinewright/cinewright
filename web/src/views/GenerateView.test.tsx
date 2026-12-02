@@ -292,7 +292,7 @@ describe('GenerateView', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
     const panel = await screen.findByRole('region', { name: 'Job' });
     const submitted = calls.find((call) => call.method === 'POST' && call.path === '/api/v1/jobs')?.body as JobRequest;
-    expect(submitted).toMatchObject({ capability: 'i2v', model: LTX, prompt: 'Harbour at night', inputs: [INPUT_SHA] });
+    expect(submitted).toMatchObject({ capability: 'i2v', model: LTX, prompt: 'Harbour at night', inputs: [{ sha256: INPUT_SHA, role: 'start' }] });
     // Resolution, frames and frame rate stay the model's defaults unless set.
     expect(submitted.params).toStrictEqual({ seed: null });
     expect(within(panel).getByRole('progressbar').getAttribute('aria-label')).toBe('Starting');
@@ -368,7 +368,7 @@ describe('GenerateView', () => {
     expect(uploads(calls).map((call) => call.query)).toStrictEqual([{ data_class: 'private' }, { data_class: 'biometric' }]);
     expect(uploads(calls)[1]?.rawBody).toBe(file);
     expect(await screen.findByRole('button', { name: 'Generate' })).toBeTruthy();
-    await waitFor(() => expect(estimates(calls).at(-1)).toMatchObject({ data_class: 'biometric', inputs: [INPUT_SHA] }));
+    await waitFor(() => expect(estimates(calls).at(-1)).toMatchObject({ data_class: 'biometric', inputs: [{ sha256: INPUT_SHA, role: 'start' }] }));
 
     // A looser class, or the same one again, needs no upload: the core never loosens a stored class.
     fireEvent.click(screen.getByRole('radio', { name: 'Public' }));
@@ -949,7 +949,7 @@ describe('GenerateView', () => {
     fireEvent.change(screen.getByLabelText('Input image file'), { target: { files: [new File([new Uint8Array([137, 80, 78, 71])], 'in.png', { type: 'image/png' })] } });
 
     expect(await screen.findByRole('button', { name: 'No model can run this request' })).toBeTruthy();
-    expect(estimates(calls).at(-1)).toMatchObject({ capability: 'i2i', model: null, inputs: [INPUT_SHA] });
+    expect(estimates(calls).at(-1)).toMatchObject({ capability: 'i2i', model: null, inputs: [{ sha256: INPUT_SHA, role: 'start' }] });
     expect(screen.getByText('feasibility: no registry model offers i2i')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
   });

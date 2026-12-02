@@ -67,6 +67,7 @@ from cinewright.api.schemas import (
     HostKind,
     HostList,
     HostPatch,
+    InputRole,
     InstallState,
     Job,
     JobCompletion,
@@ -1167,7 +1168,7 @@ class Core:
     def _data_class(self, request: JobRequest) -> DataClass:
         """The strictest data class of the request and its input assets."""
         classes = [request.data_class]
-        for sha256 in dict.fromkeys(request.inputs):
+        for sha256 in dict.fromkeys(request.input_hashes):
             row = self.db.query_one("SELECT data_class FROM assets WHERE sha256 = ?", (sha256,))
             if row is None:
                 raise Invalid(f"Input asset {sha256} does not exist; upload it first.")
@@ -1177,6 +1178,11 @@ class Core:
     def _plan(self, request: JobRequest) -> tuple[router.Plan, DataClass]:
         if request.recipe is not None:
             raise NotImplementedFeature("Recipes", "phase 2")
+        later = sorted({item.role.value for item in request.inputs if item.role != InputRole.START})
+        if later:
+            raise NotImplementedFeature(f"Inputs with the role {' and '.join(later)}", "phase 2")
+        if sum(item.role == InputRole.START for item in request.inputs) > 1:
+            raise Invalid("A job takes at most one start input; name one asset with the role start.")
         data_class = self._data_class(request)
         plan = router.plan(
             request,
@@ -1239,7 +1245,7 @@ class Core:
         job_id = uuid4().hex
         state = JobState.AWAITING_APPROVAL if plan.requires_approval else JobState.QUEUED
         with self._tx() as tx:
-            for sha256 in dict.fromkeys(request.inputs):  # an input deleted since the plan checked it (`delete_asset`)
+            for sha256 in dict.fromkeys(request.input_hashes):  # an input deleted since the plan checked it (`delete_asset`)
                 if tx.conn.execute("SELECT 1 FROM assets WHERE sha256 = ?", (sha256,)).fetchone() is None:
                     raise Invalid(f"Input asset {sha256} does not exist; upload it first.")
             agent_id = self._agent_id(tx, agent) if agent else None
@@ -1436,7 +1442,7 @@ class Core:
                 raise NotFound(f"Asset {sha256} does not exist.")
             job = conn.execute(
                 "SELECT id, state FROM jobs WHERE state IN (?, ?, ?, ?) "
-                "AND EXISTS (SELECT 1 FROM json_each(jobs.request, '$.inputs') WHERE json_each.value = ?) "
+                "AND EXISTS (SELECT 1 FROM json_each(jobs.request, '$.inputs') WHERE json_extract(json_each.value, '$.sha256') = ?) "
                 "ORDER BY created_at LIMIT 1",
                 (*_UNFINISHED_STATES, sha256),
             ).fetchone()
@@ -1683,7 +1689,7 @@ class Core:
         model = self._require_model(route.model_id)
         binding = self.registry.binding(route.model_id, route.quant, route.engine)
         inputs = []
-        for sha256 in request.inputs:
+        for sha256 in request.input_hashes:
             asset = conn.execute("SELECT media_type FROM assets WHERE sha256 = ?", (sha256,)).fetchone()
             # Path only: the worker resolves it against its own core URL, which may name the loopback
             # address differently (localhost vs 127.0.0.1) than the core's configuration.
@@ -1708,7 +1714,7 @@ class Core:
 
     def worker_input_path(self, worker_id: str, sha256: str) -> Path:
         rows = self.db.query("SELECT request FROM jobs WHERE worker_id = ? AND state IN (?, ?)", (worker_id, *ACTIVE_STATES))
-        if any(sha256 in JobRequest.model_validate_json(row["request"]).inputs for row in rows) and self.blobs.exists(sha256):
+        if any(sha256 in JobRequest.model_validate_json(row["request"]).input_hashes for row in rows) and self.blobs.exists(sha256):
             return self.blobs.path(sha256)
         raise NotFound(f"Input {sha256} belongs to no job leased to this worker.")
 
