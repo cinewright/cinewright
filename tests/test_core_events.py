@@ -172,7 +172,9 @@ def test_a_preview_committed_between_subscribe_and_snapshot_arrives_once(core, m
     assert events[-1].data == preview_event(2)["data"]
 
 
-def test_a_new_stream_sends_the_kept_preview_of_each_running_job_it_covers(core):
+def test_a_new_stream_sends_the_kept_preview_of_each_running_job_it_covers(core, monkeypatch):
+    # Two jobs running at once on two workers; one GPU holder per host (#170) would keep the second one waiting.
+    monkeypatch.setattr(core, "_gpu_turn", lambda tx, worker: True)
     first, second = leased_job(core), leased_job(core)
     report(core, *first, preview_event(1))
     report(core, *second, preview_event(2))

@@ -178,6 +178,9 @@ log = logging.getLogger(__name__)
 LOCAL_HOST_ID = "local"
 LOCAL_HOST_NAME = "Local"
 WORKER_STALE_SECONDS = 120.0  # a worker without contact for this long serves no new routes
+# How long a worker that holds the GPU has to free it for another engine on its host before the waiting job fails (#170).
+GPU_RELEASE_TIMEOUT_S = 120.0
+GPU_RELEASE_TIMEOUT = "gpu_release_timeout"  # error code of the job that waited for it
 WORKER_POLL_SECONDS = 1.0
 MAINTENANCE_INTERVAL_S = 5.0
 # Cores before migration 0002 recorded uploads as log events carrying this key; uploads now live in
@@ -315,6 +318,9 @@ class Core:
         # Batch jobs the core asked their worker to preempt, with the lease it asked for: only those may come back as
         # `preempted` without using up an attempt. Lost on a restart; a `preempted` failure is then an ordinary retry.
         self._preempt_sent: dict[str, str] = {}
+        # One GPU holder per host (#170): per worker asked to release its model, when it was asked and for which waiting
+        # worker. Changed only inside write transactions, which the core serializes.
+        self._release_asked: dict[str, tuple[datetime, str]] = {}
         self.provisioner = (
             provisioner
             if provisioner is not None
@@ -2159,7 +2165,70 @@ class Core:
             ).fetchall()
             preempt = self.scheduler.preemptions(tx, self._worker_record(tx.conn, worker_id))
             self._note_preemptions(tx, preempt)
-        return HeartbeatAck(cancel=[row["id"] for row in rows], preempt=preempt)
+            # Asked while it still reports a model and runs no job; a heartbeat without a model is the confirmation.
+            held = heartbeat.health.loaded_model is not None
+            release = held and worker_id in self._release_asked and not self._has_active_job(tx.conn, worker_id)
+        return HeartbeatAck(cancel=[row["id"] for row in rows], preempt=preempt, release=release)
+
+    @staticmethod
+    def _has_active_job(conn: sqlite3.Connection, worker_id: str) -> bool:
+        row = conn.execute("SELECT 1 FROM jobs WHERE worker_id = ? AND state IN (?, ?)", (worker_id, *ACTIVE_STATES)).fetchone()
+        return row is not None
+
+    def _gpu_workers(self, tx: Tx, host_id: str) -> dict[str, bool]:
+        """The workers of a host that may hold its GPU: seen within `WORKER_STALE_SECONDS`, not retired by a restart (its
+        process ends, which frees the memory). Maps each to whether it holds the GPU: it runs a job or reports a model."""
+        cutoff = to_iso(tx.now - timedelta(seconds=WORKER_STALE_SECONDS))
+        rows = tx.conn.execute("SELECT id, health FROM workers WHERE host_id = ? AND last_seen_at >= ?", (host_id, cutoff)).fetchall()
+        return {
+            row["id"]: self._has_active_job(tx.conn, row["id"]) or WorkerHealth.model_validate_json(row["health"]).loaded_model is not None
+            for row in rows
+            if row["id"] not in self._retired
+        }
+
+    def _gpu_turn(self, tx: Tx, worker: WorkerRecord) -> bool:
+        """Whether the worker may lease now with respect to its host's GPU (#170): one engine process holds it at a time.
+
+        Another worker of the host that holds the GPU blocks the lease. When this worker has a job to lease, the core asks
+        each idle holder to release its model (`HeartbeatAck.release`); it confirms with a heartbeat that reports no model,
+        and this worker's next lease request gets the job. A holder that runs a job is never asked: it is asked once the job
+        ended. A worker asked to release leases nothing until the waiting worker leased (or no longer waits), so it cannot
+        take the GPU back first. A holder that has not confirmed after `GPU_RELEASE_TIMEOUT_S` fails the waiting job with
+        `gpu_release_timeout`, and the next job asks again. With one worker per host nothing changes.
+        """
+        workers = self._gpu_workers(tx, worker.host_id)
+        asked = self._release_asked.get(worker.id)
+        if asked is not None:
+            waiter = asked[1]
+            if waiter in workers and self.scheduler.next_candidate(tx, self._worker_record(tx.conn, waiter)) is not None:
+                return False
+            del self._release_asked[worker.id]  # the waiting worker went away or has nothing to run any more
+        holders = [worker_id for worker_id, holds in workers.items() if holds and worker_id != worker.id]
+        if not holders:
+            return True
+        waiting = self.scheduler.next_candidate(tx, worker)
+        if waiting is None:
+            return False
+        for holder in holders:
+            if self._has_active_job(tx.conn, holder):
+                continue
+            request = self._release_asked.get(holder)
+            if request is None or request[1] != worker.id:
+                self._release_asked[holder] = (tx.now, worker.id)
+            elif (tx.now - request[0]).total_seconds() >= GPU_RELEASE_TIMEOUT_S:
+                self._fail_release_timeout(tx, waiting)
+                del self._release_asked[holder]
+        return False
+
+    def _fail_release_timeout(self, tx: Tx, row: sqlite3.Row) -> None:
+        timeout = f"{GPU_RELEASE_TIMEOUT_S:g}"
+        error = JobError(
+            code=GPU_RELEASE_TIMEOUT,
+            message=f"Another engine on this computer did not free the GPU within {timeout} s, so this job could not start; "
+            "the next job asks it again.",
+        )
+        log.error("A worker did not free the GPU within %s s; failed job %s.", timeout, row["id"])
+        transition(tx, row["id"], JobState.FAILED, {"error": error.model_dump()}, error=error.model_dump_json(), finished_at=to_iso(tx.now))
 
     def _note_preemptions(self, tx: Tx, job_ids: list[str]) -> None:
         """Remember, once committed, that the core asked for these jobs' current leases to be preempted."""
@@ -2220,9 +2289,16 @@ class Core:
             return None
         with self._tx() as tx:
             worker = self._worker_record(tx.conn, worker_id)
-            row = self.scheduler.lease_next(tx, worker, abandon=abandon, loaded=loaded)
+            if abandon:  # before the GPU check: a job this worker dropped holds no GPU
+                self.scheduler.abandon(tx, worker.id)
+            if not self._gpu_turn(tx, worker):
+                return None
+            row = self.scheduler.lease_next(tx, worker, abandon=False, loaded=loaded)
             if row is None:
                 return None
+            for holder, (_, waiter) in list(self._release_asked.items()):
+                if waiter == worker.id:  # the waiting worker has the GPU now; the released ones may lease again
+                    del self._release_asked[holder]
             job = self._worker_job(tx.conn, row)
         if worker.host_id == LOCAL_HOST_ID and job.kind == JobKind.GENERATION:
             self.models.mark_used(job.model_id, job.quant)  # after the transaction: lock order; a benchmark is no use
@@ -2482,6 +2558,9 @@ class Core:
                 if (job_id, lease_id) not in leases:
                     del self._preempt_sent[job_id]
             self.scheduler.forget_workers(keep)
+            for holder, (_, waiter) in list(self._release_asked.items()):
+                if holder not in keep or waiter not in keep:
+                    del self._release_asked[holder]
 
         tx.after_commit.append(forget)
 

@@ -95,6 +95,7 @@ class MockAdapter:
         self._lock = threading.Lock()
         self.loaded: tuple[str, str] | None = None  # (engine model, quantization) the engine holds
         self.loads: list[tuple[str, str]] = []  # every model it loaded, in order
+        self.releases: list[tuple[str, str]] = []  # every model `release` freed, in order
 
     def capabilities(self) -> list[EngineModel]:
         return [
@@ -136,6 +137,13 @@ class MockAdapter:
         return EngineHealth(
             state="busy" if busy else "ready", engine_version=MOCK_VERSION, detail="Mock engine for tests", loaded_model=self.loaded
         )
+
+    def release(self) -> None:
+        if any(record.status.state in ("queued", "running") for record in list(self._jobs.values())):
+            raise EngineError("engine_busy", "The mock engine runs a job and cannot release its model now.")
+        if self.loaded is not None:
+            self.releases.append(self.loaded)
+            self.loaded = None
 
     def translate_prompt(self, intent: str, engine_model: str) -> str:
         return intent

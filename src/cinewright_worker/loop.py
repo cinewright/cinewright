@@ -127,6 +127,7 @@ class WorkerLoop:
         self._cancel_ids: set[str] = set()
         self._preempt_ids: set[str] = set()
         self._lock = threading.Lock()
+        self._engine = threading.Lock()  # held for a whole job and for a release, so a release never runs during a job
         self._busy = False
         self._finished = threading.Event()
         self._peak_vram_valid = False  # whether a peak VRAM reading now measures the current job alone
@@ -211,8 +212,31 @@ class WorkerLoop:
                 log.warning("Heartbeat failed: %s", exc)
                 continue
             self._apply_heartbeat(ack)
+            if ack.get("release") and self._release():
+                try:  # confirm at once: the heartbeat now reports no model, which hands the GPU on
+                    self._apply_heartbeat(self.client.heartbeat(self._health()))
+                except (ProtocolError, *TRANSIENT_ERRORS) as exc:
+                    log.warning("Heartbeat after the release failed: %s", exc)
 
-    def _apply_heartbeat(self, ack: dict[str, list[str]]) -> None:
+    def _release(self) -> bool:
+        """Free the engine's model for another engine on this host (#170); returns whether it was released.
+
+        Skipped while a job runs: the core asks only an idle worker, and asks again in its next acknowledgement. A failed
+        release is logged and not confirmed, so the core's timeout fails the waiting job visibly.
+        """
+        if not self._engine.acquire(blocking=False):
+            return False
+        try:
+            self.adapter.release()
+        except Exception as exc:  # noqa: BLE001 - reported to the core by not confirming the release
+            log.error("The engine could not release its model for another engine on this computer: %s", exc)
+            return False
+        finally:
+            self._engine.release()
+        log.info("Released the engine's model for another engine on this computer.")
+        return True
+
+    def _apply_heartbeat(self, ack: dict[str, Any]) -> None:
         with self._lock:
             self._cancel_ids.update(ack["cancel"])
             # Replaced, not added to: each heartbeat lists what the core wants preempted now. An id of a job that was
@@ -294,6 +318,7 @@ class WorkerLoop:
         self._peak_vram_valid = reset_peak_vram()
         self._peak_vram = None
         work = tempfile.mkdtemp(prefix="cinewright-job-", dir=self.work_dir)
+        self._engine.acquire()  # waits for a release that runs now; the core gives no lease while it asked for one
         try:
             self._execute(job, work)
         except LeaseLost:
@@ -302,6 +327,7 @@ class WorkerLoop:
             log.exception("Job %s crashed in the worker.", job_id)
             self._fail(job, "engine_failed", f"The worker failed while running the job: {exc}")
         finally:
+            self._engine.release()
             self._busy = False
             with self._lock:
                 self._cancel_ids.discard(job_id)
