@@ -1,6 +1,6 @@
 # Cinewright web UI
 
-React 18 + TypeScript + Vite. `npm run build` writes the UI to `../src/cinewright/web_dist/`, which the core serves at `/`. Routing uses the URL hash (`#/queue`), so the server needs no history fallback. `#/library/<sha256>` opens the Library with that asset selected.
+React 18 + TypeScript + Vite. `npm run build` writes the UI to `../src/cinewright/web_dist/`, which the core serves at `/`. Routing uses the URL hash (`#/create/video`, `#/system/models`), so the server needs no history fallback. `#/library/<sha256>` opens the Library with that asset selected, `#/library?q=<words>` with that search. Routes of the earlier navigation redirect to their new place, keeping sub-path and query (`src/lib/route.ts`).
 
 | Script | Does |
 | --- | --- |
