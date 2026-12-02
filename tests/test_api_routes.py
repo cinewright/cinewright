@@ -66,7 +66,7 @@ def test_every_route_returns_its_declared_model_or_a_problem(client):
     wait_for_install_state(client, "test-image", "Q8_0", "failed")  # the test core has no network
     call("DELETE", "/models/{model_id}", 204, path="/models/test-image?quant=Q8_0")
     call("GET", "/calibration", 200, schemas.CalibrationReport)
-    call("POST", "/calibration/runs", 501)
+    call("POST", "/calibration/runs", 409)  # no worker yet
     call("GET", "/hosts", 200, schemas.HostList)
     call("PATCH", "/hosts/{host_id}", 202, path="/hosts/local", json={"text_encoder_variant": "bf16"})
     call("PATCH", "/hosts/{host_id}", 404, path="/hosts/unknown", json={"text_encoder_variant": "bf16"})
@@ -152,6 +152,7 @@ def test_every_route_returns_its_declared_model_or_a_problem(client):
     lease = call("POST", "/worker/lease", 200, schemas.Lease, json={}, headers=auth).json()["job"]
     failure = {"lease_id": lease["lease_id"], "error": {"code": "engine_failed", "message": "The engine stopped at step 1"}}
     call("POST", "/worker/jobs/{job_id}/fail", 204, path=f"/worker/jobs/{third['id']}/fail", json=failure, headers=auth)
+    call("POST", "/calibration/runs", 202, schemas.CalibrationRun)
 
     with client.stream("GET", f"{API}/events", params={"job_id": job["id"]}) as stream:
         assert stream.status_code == 200 and stream.headers["content-type"].startswith("text/event-stream")
@@ -170,7 +171,6 @@ def test_every_route_returns_its_declared_model_or_a_problem(client):
 
 def test_not_implemented_routes_name_feature_and_phase(client):
     for method, path, feature, phase in [
-        ("POST", "/calibration/runs", "Calibration runs", "phase 1"),
         ("POST", "/hosts", "Adding hosts", "phase 3"),
         ("POST", "/approvals/x/approve", "Approval decisions", "phase 3"),
         ("POST", "/approvals/x/decline", "Approval decisions", "phase 3"),

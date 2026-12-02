@@ -5,8 +5,12 @@ post progress and preview events in batches, honour cancel requests (events ackn
 heartbeat), upload the outputs and complete with the `params.extra` keys the adapter reports as passed on, or
 report a failure. A cancelled job is reported as a
 failure with code `cancelled`; a job interrupted by the worker's own shutdown as `worker_stopped`
-(retryable). Completing or failing a job is retried with backoff on connection errors and 5xx answers
-until the core accepts it, answers 404/409 (it already closed the job), or `close_timeout` (about the
+(retryable). A benchmark job (calibration, `kind` `benchmark`) runs the same way, but uploads nothing: it
+completes with the measurements of `benchmark.BenchmarkProbe` and its peak VRAM, is polled at least every
+`benchmark.POLL_INTERVAL_S` so the probe times fast steps, and is stopped and failed with code
+`time_limit` once it ran longer than its `time_limit_s`, counted from `submit` (the blocking `prepare` and `submit`
+calls are not timed, as a deadline could not stop them). Completing or failing a job is retried with backoff
+on connection errors and 5xx answers until the core accepts it, answers 404/409 (it already closed the job), or `close_timeout` (about the
 lease time) has passed; only then does the worker ask for the next lease. Tokens never appear in log
 lines.
 """
@@ -25,6 +29,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from cinewright_worker import benchmark
 from cinewright_worker.adapter import EngineAdapter, EngineHealth, EngineJob, EngineStatus
 from cinewright_worker.client import TRANSIENT_ERRORS, ProtocolError, WorkerClient
 from cinewright_worker.engines import EXTENSIONS, GENERIC_MEDIA_TYPE
@@ -100,6 +105,7 @@ class WorkerLoop:
         self._busy = False
         self._finished = threading.Event()
         self._peak_vram_valid = False  # whether a peak VRAM reading now measures the current job alone
+        self._peak_vram: int | None = None  # the current job's one peak VRAM reading, once taken
 
     # ------------------------------------------------------------------ main loop
 
@@ -197,6 +203,7 @@ class WorkerLoop:
         log.info("Leased job %s (%s).", job_id, job["engine_model"])
         self._busy = True
         self._peak_vram_valid = reset_peak_vram()
+        self._peak_vram = None
         work = tempfile.mkdtemp(prefix="cinewright-job-", dir=self.work_dir)
         try:
             self._execute(job, work)
@@ -248,8 +255,11 @@ class WorkerLoop:
             code = getattr(exc, "code", "engine_failed")
             # A busy engine (e.g. still aborting a dropped job) is worth another attempt.
             return self._fail(job, code, str(exc), retryable=code == "engine_busy")
-        status, reason = self._follow(job, engine_job_id)
+        probe = benchmark.BenchmarkProbe() if job.get("kind") == benchmark.KIND else None
+        status, reason = self._follow(job, engine_job_id, probe)
         if status.state == "succeeded":
+            if probe is not None:
+                return self._finish_benchmark(job, probe)
             return self._finish(job, engine_job_id, status.accepted_extra)
         if status.state == "cancelled" or reason is not None:
             code, message, retryable = reason or CANCELLED
@@ -261,8 +271,16 @@ class WorkerLoop:
         dest = os.path.join(inputs_dir, item["sha256"] + extension)
         return self.client.download_input(item["url"], item["sha256"], dest)
 
-    def _follow(self, job: dict[str, Any], engine_job_id: str) -> tuple[EngineStatus, tuple[str, str, bool] | None]:
-        """Poll the engine until it reaches a terminal state; returns the status and the cancel reason, if any."""
+    def _follow(
+        self, job: dict[str, Any], engine_job_id: str, probe: benchmark.BenchmarkProbe | None = None
+    ) -> tuple[EngineStatus, tuple[str, str, bool] | None]:
+        """Poll the engine until it reaches a terminal state; returns the status and the cancel reason, if any.
+
+        A benchmark's `probe` sees every polled status; a job with `time_limit_s` is cancelled once it ran that long.
+        """
+        limit = job.get("time_limit_s")
+        deadline = time.monotonic() + float(limit) if limit else None
+        interval = min(self.poll_interval, benchmark.POLL_INTERVAL_S) if probe is not None else self.poll_interval
         pending: list[dict[str, Any]] = []
         last_progress: dict[str, Any] | None = None
         last_preview: str | None = None
@@ -272,6 +290,8 @@ class WorkerLoop:
         cancel_deadline: float | None = None
         while True:
             status = self.adapter.status(engine_job_id)
+            if probe is not None:
+                probe.observe(status)
             progress = {
                 "phase": status.phase or status.state,
                 "step": status.step,
@@ -293,6 +313,8 @@ class WorkerLoop:
                 last_flush = time.monotonic()
             if terminal:
                 return status, reason
+            if reason is None and deadline is not None and time.monotonic() > deadline:
+                reason = (benchmark.TIME_LIMIT_CODE, benchmark.time_limit_message(float(limit)), False)
             if reason is None:
                 reason = self._cancel_reason(job["job_id"])
             if reason is not None:
@@ -303,7 +325,7 @@ class WorkerLoop:
                 elif time.monotonic() > cancel_deadline:
                     log.error("Engine did not stop job %s within %.0f s.", job["job_id"], self.cancel_timeout)
                     return EngineStatus(state="cancelled", phase="cancelled"), reason
-            time.sleep(self.poll_interval)
+            time.sleep(interval)
 
     def _cancel_reason(self, job_id: str) -> tuple[str, str, bool] | None:
         with self._lock:
@@ -357,6 +379,15 @@ class WorkerLoop:
             job, "completed", lambda: self.client.complete(job["job_id"], job["lease_id"], completed, self._engine_version, accepted)
         )
 
+    def _finish_benchmark(self, job: dict[str, Any], probe: benchmark.BenchmarkProbe) -> None:
+        """Complete a benchmark with its measurements; the engine's outputs are dropped with the job's work folder."""
+        measurements = probe.measurements(self._take_peak_vram(job))
+        self._close(
+            job,
+            "completed",
+            lambda: self.client.complete(job["job_id"], job["lease_id"], [], self._engine_version, None, measurements=measurements),
+        )
+
     def _fail(self, job: dict[str, Any], code: str, message: str, *, retryable: bool = False) -> None:
         log.warning("Job %s failed: %s", job["job_id"], code)
         message = _short(message) or "The job failed."
@@ -364,7 +395,7 @@ class WorkerLoop:
 
     def _close(self, job: dict[str, Any], outcome: str, call: Callable[[], None]) -> None:
         """Report the outcome, retrying connection errors and 5xx answers with backoff until `close_timeout`."""
-        self._report_peak_vram(job)  # while the job is still active: the core refuses events for a closed job
+        self._take_peak_vram(job)  # while the job is still active: the core refuses events for a closed job
         deadline = time.monotonic() + self.close_timeout
         delay = self.retry_interval
         while True:
@@ -392,17 +423,23 @@ class WorkerLoop:
             time.sleep(min(delay, remaining))
             delay = min(delay * 2, MAX_CLOSE_BACKOFF)
 
-    def _report_peak_vram(self, job: dict[str, Any]) -> None:
-        """Post the job's peak VRAM as a `log` event with `peak_vram_mb`, when it was measured; never raises."""
-        peak = peak_vram_mb() if self._peak_vram_valid else None
-        self._peak_vram_valid = False  # one event per job
+    def _take_peak_vram(self, job: dict[str, Any]) -> int | None:
+        """Read the job's peak VRAM once and post it as a `log` event with `peak_vram_mb`; never raises.
+
+        Later calls for the same job return that reading without measuring or posting again; None when not measured.
+        """
+        if not self._peak_vram_valid:
+            return self._peak_vram
+        self._peak_vram_valid = False  # one reading and one event per job
+        peak = self._peak_vram = peak_vram_mb()
         if peak is None:
-            return
+            return None
         event = {"kind": "log", "data": {"message": f"Peak VRAM of the job in the worker process: {peak} MB.", "peak_vram_mb": peak}}
         try:
             self.client.post_events(job["job_id"], job["lease_id"], [event])
         except Exception as exc:  # noqa: BLE001 - a measurement must never keep the job from being closed
             log.warning("Posting the peak VRAM of job %s failed: %s", job["job_id"], exc)
+        return peak
 
 
 def output_name(raw: str, used: set[str]) -> str:

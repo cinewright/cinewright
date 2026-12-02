@@ -1,9 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { EngineInfo, HardwareProfile } from '../api/client';
+import type { CalibrationResult, CapabilityEntry, EngineInfo, HardwareProfile } from '../api/client';
 import { EventsProvider } from '../api/events';
-import { stubApi } from '../test/api';
+import { ProblemAnswer, stubApi } from '../test/api';
 import { stubClipboard } from '../test/clipboard';
 import { EnginePanel, SetupView } from './SetupView';
 
@@ -157,6 +157,145 @@ describe('EnginePanel', () => {
   });
 });
 
+const HARDWARE: HardwareProfile = {
+  host_id: 'local',
+  os: 'Windows 11',
+  ram_total_mb: 65536,
+  disk_free_mb: 500000,
+  gpus: [{ index: 0, name: 'NVIDIA GeForce RTX 5080', vram_total_mb: 16303 }],
+  cuda_driver_ok: true,
+  detected_at: '2026-12-01T10:00:00Z',
+};
+const Z_IMAGE: CapabilityEntry = {
+  capability: 't2i',
+  model_id: 'z-image-turbo',
+  model_name: 'Z-Image Turbo 6B',
+  quant: 'int8',
+  limits: { resolutions: ['1024x1024'] },
+  status: null,
+  hosts: ['local'],
+};
+const MEASURED: CalibrationResult = {
+  host_id: 'local',
+  model_id: 'z-image-turbo',
+  quant: 'int8',
+  resolution: '1024x1024',
+  status: 'runs',
+  peak_vram_mb: 9216,
+  seconds_per_step: 0.82,
+  ram_offload_mb: 12000,
+  detail: '0.82 s per step, peak VRAM 9.0 GB',
+  engine: 'wan2gp',
+  engine_version: '38758d3',
+  measured_at: '2026-12-01T10:05:00Z',
+};
+
+function jobEvent(jobId: string, seq: number, kind: string, data: Record<string, unknown>) {
+  return { job_id: jobId, seq, kind, data, created_at: '2026-12-01T10:04:00Z' };
+}
+
+/** The Setup view against a core whose calibration state the test changes between requests. */
+function renderSetup(state: { running: string[]; calibrated: boolean }, start: () => unknown) {
+  FakeEventSource.instances = [];
+  vi.stubGlobal('EventSource', FakeEventSource);
+  const calls = stubApi({
+    'GET /api/v1/system': () => ({ name: 'Cinewright', version: '0.4.0', api_version: '1', data_dir: 'C:/data', bind: '127.0.0.1:8737', engines: [ENGINE] }),
+    'GET /api/v1/hardware': () => HARDWARE,
+    'GET /api/v1/capabilities': () => ({ items: [{ ...Z_IMAGE, status: state.calibrated ? 'runs' : null }] }),
+    'GET /api/v1/calibration': () => ({ items: state.calibrated ? [MEASURED] : [], running: state.running }),
+    'POST /api/v1/calibration/runs': start,
+  });
+  render(
+    <EventsProvider>
+      <SetupView />
+    </EventsProvider>,
+  );
+  const count = (method: string, path: string) => calls.filter((call) => call.method === method && call.path === path).length;
+  return { calls, count, source: FakeEventSource.instances[0] as FakeEventSource };
+}
+
+describe('SetupView calibration', () => {
+  it('starts a run with the calibrate button, shows its progress and refreshes the status lights when it ends', async () => {
+    const state = { running: [] as string[], calibrated: false };
+    const { count, source } = renderSetup(state, () => {
+      state.running = ['bench-1', 'bench-2'];
+      return { jobs: ['bench-1', 'bench-2'], skipped: [] };
+    });
+    await screen.findByText('Not calibrated');
+    expect(count('GET', '/api/v1/capabilities')).toBe(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Calibrate' }));
+    const bar = await screen.findByRole('progressbar', { name: 'Calibrating: benchmark 1 of 2' });
+    expect(bar.getAttribute('aria-valuenow')).toBe('0');
+    expect(count('POST', '/api/v1/calibration/runs')).toBe(1);
+    expect((screen.getByRole('button', { name: 'Calibrating' }) as HTMLButtonElement).disabled).toBe(true);
+
+    act(() => source.emit('progress', jobEvent('bench-1', 2, 'progress', { phase: 'inference', step: 2, total_steps: 4, percent: 50 })));
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('25');
+    act(() => source.emit('state', jobEvent('bench-1', 3, 'state', { state: 'succeeded' })));
+    expect(screen.getByRole('progressbar', { name: 'Calibrating: benchmark 2 of 2' }).getAttribute('aria-valuenow')).toBe('50');
+    act(() => source.emit('progress', jobEvent('other-job', 1, 'progress', { phase: 'inference', percent: 90 }))); // not a benchmark
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50');
+
+    state.running = [];
+    state.calibrated = true;
+    act(() => source.emit('state', jobEvent('bench-2', 3, 'state', { state: 'succeeded' })));
+    await screen.findByText('Runs');
+    expect(screen.getByText('· 0.8 s/step · peak VRAM 9.0 GB')).toBeTruthy();
+    expect(count('GET', '/api/v1/capabilities')).toBe(2);
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect((screen.getByRole('button', { name: 'Calibrate' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('follows a run that was already going when the view opened', async () => {
+    const state = { running: ['bench-1'], calibrated: false };
+    const { count, source } = renderSetup(state, () => new ProblemAnswer(409, 'Conflict', 'A calibration run is still going.'));
+    await screen.findByRole('progressbar', { name: 'Calibrating: benchmark 1 of 1' });
+    expect((screen.getByRole('button', { name: 'Calibrating' }) as HTMLButtonElement).disabled).toBe(true);
+
+    state.running = [];
+    state.calibrated = true;
+    act(() => source.emit('state', jobEvent('bench-1', 5, 'state', { state: 'cancelled' })));
+    await screen.findByText('Runs');
+    expect(count('GET', '/api/v1/capabilities')).toBe(2);
+  });
+
+  it('ends a benchmark of an adopted run that finished before the view followed it', async () => {
+    // The first report names both benchmarks, but bench-1 ends right after the core built it: its end event arrives
+    // before the view follows the run's jobs, and the next report no longer lists it.
+    let first = true;
+    let later = ['bench-2'];
+    const state = {
+      calibrated: false,
+      get running() {
+        if (!first) return later;
+        first = false;
+        return ['bench-1', 'bench-2'];
+      },
+    };
+    const { source } = renderSetup(state, () => new ProblemAnswer(409, 'Conflict', 'A calibration run is still going.'));
+    act(() => source.emit('state', jobEvent('bench-1', 5, 'state', { state: 'succeeded' })));
+    await screen.findByRole('progressbar', { name: 'Calibrating: benchmark 2 of 2' });
+
+    later = [];
+    state.calibrated = true;
+    act(() => source.emit('state', jobEvent('bench-2', 5, 'state', { state: 'succeeded' })));
+    await screen.findByText('Runs');
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect((screen.getByRole('button', { name: 'Calibrate' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('shows why a run did not start', async () => {
+    const detail = 'No model is installed, so there is nothing to calibrate; install one in the Models view first.';
+    renderSetup({ running: [], calibrated: false }, () => new ProblemAnswer(409, 'Conflict', detail, { code: 'nothing_installed' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Calibrate' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Calibration did not start');
+    expect(alert.textContent).toContain(detail);
+    expect(screen.queryByRole('progressbar')).toBeNull();
+  });
+});
+
 const PROFILE: HardwareProfile = {
   host_id: 'local',
   os: 'Windows 11 (10.0.26100)',
@@ -171,7 +310,7 @@ const PROFILE: HardwareProfile = {
 };
 const GUIDANCE = { name: 'Update the NVIDIA driver' };
 
-function renderSetup(profile: HardwareProfile, detected: HardwareProfile = profile) {
+function renderHardware(profile: HardwareProfile, detected: HardwareProfile = profile) {
   FakeEventSource.instances = [];
   vi.stubGlobal('EventSource', FakeEventSource);
   const calls = stubApi({
@@ -179,7 +318,7 @@ function renderSetup(profile: HardwareProfile, detected: HardwareProfile = profi
     'GET /api/v1/hardware': () => profile,
     'POST /api/v1/hardware/detect': () => detected,
     'GET /api/v1/capabilities': () => ({ items: [] }),
-    'GET /api/v1/calibration': () => ({ items: [] }),
+    'GET /api/v1/calibration': () => ({ items: [], running: [] }),
   });
   render(
     <EventsProvider>
@@ -191,7 +330,7 @@ function renderSetup(profile: HardwareProfile, detected: HardwareProfile = profi
 
 describe('SetupView hardware', () => {
   it('explains what to update and what works meanwhile when the driver is too old', async () => {
-    renderSetup(PROFILE);
+    renderHardware(PROFILE);
     const guidance = await screen.findByRole('region', GUIDANCE);
     const text = guidance.textContent ?? '';
     expect(screen.getByText('Driver too old for the GPU')).toBeTruthy();
@@ -207,7 +346,7 @@ describe('SetupView hardware', () => {
 
   it('drops the guidance once "Detect again" finds a new enough driver', async () => {
     const updated: HardwareProfile = { ...PROFILE, gpus: PROFILE.gpus.map((gpu) => ({ ...gpu, driver_version: '581.57' })), cuda_driver_ok: true, notes: [] };
-    const calls = renderSetup(PROFILE, updated);
+    const calls = renderHardware(PROFILE, updated);
     await screen.findByRole('region', GUIDANCE);
 
     fireEvent.click(screen.getByRole('button', { name: 'Detect again' }));
@@ -218,7 +357,7 @@ describe('SetupView hardware', () => {
   });
 
   it('says that macOS is not supported instead of only that no GPU was found', async () => {
-    renderSetup({
+    renderHardware({
       ...PROFILE,
       os: 'Darwin 24.1.0 (Darwin Kernel Version 24.1.0)',
       gpus: [],

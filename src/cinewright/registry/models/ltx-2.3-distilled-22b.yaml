@@ -91,6 +91,8 @@ defaults:
   resolution: 1280x704
   frames: 241
   fps: 24
+# The distilled pipeline runs its own 8 steps whatever is asked, so a calibration benchmark runs those 8.
+locked_steps: true
 source:
   provider: huggingface
   repo: DeepBeepMeep/LTX-2

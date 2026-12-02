@@ -55,6 +55,9 @@ class EngineStatus:
     # Keys of the job's `params.extra` the adapter passed on to the engine as asked; None when it does not report them.
     # The worker sends them with the completion, and the core records them in provenance.
     accepted_extra: tuple[str, ...] | None = None
+    # What `step` counts when it is not a denoising step (Wan2GP: loading blocks, the tiles of LTX-2's tiled second
+    # pass); None for denoising steps. A benchmark times only steps without a unit.
+    unit: str | None = None
 
 
 @dataclass(frozen=True)

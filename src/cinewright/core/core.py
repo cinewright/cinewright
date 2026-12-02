@@ -28,7 +28,7 @@ import threading
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 from uuid import uuid4
@@ -49,6 +49,7 @@ from cinewright.api.schemas import (
     AssetList,
     CalibrationReport,
     CalibrationResult,
+    CalibrationRun,
     CalibrationStatus,
     CapabilityEntry,
     CapabilityList,
@@ -72,6 +73,7 @@ from cinewright.api.schemas import (
     JobError,
     JobEvent,
     JobFailure,
+    JobKind,
     JobList,
     JobPreview,
     JobRequest,
@@ -110,7 +112,7 @@ from cinewright.api.schemas import (
     WorkerRegistration,
 )
 from cinewright.config import Config
-from cinewright.core import agents, dialect, hardware, router
+from cinewright.core import agents, calibration, dialect, hardware, router
 from cinewright.core.assets import (
     BlobStore,
     BlobWriter,
@@ -773,10 +775,196 @@ class Core:
             self._restart_for_models()
 
     def calibration(self) -> CalibrationReport:
-        return CalibrationReport(items=self._calibration_rows())
+        return CalibrationReport(items=self._calibration_rows(), running=self._running_benchmarks())
 
-    def start_calibration(self) -> None:
-        raise NotImplementedFeature("Calibration runs", "phase 1")
+    def start_calibration(self) -> CalibrationRun:
+        """Queue a calibration run: one benchmark job per installed quantization a local worker serves (`calibration.py`).
+
+        Each benchmark gets a fixed route instead of asking the router. Refused with a conflict while the jobs of a run
+        have not ended (`calibration_running`), when no quantization is installed (`nothing_installed`), and when no worker
+        on this computer serves an installed one (`no_worker`).
+        """
+        running = Conflict(
+            "A calibration run is still going, so no second one was started; wait for it to end or cancel its jobs in the queue.",
+            code="calibration_running",
+        )
+        if self._running_benchmarks():
+            raise running
+        # Store lock before the transaction, as for generation jobs: no removal takes a benchmarked quantization away first.
+        with self.models.routing():
+            installed = self.models.installed()
+            if not installed:
+                raise Conflict(
+                    "No model is installed, so there is nothing to calibrate; install one in the Models view first.",
+                    code="nothing_installed",
+                )
+            served = {
+                (worker.engine, model) for worker in self._online_workers() if worker.host_id == LOCAL_HOST_ID for model in worker.models
+            }
+            benchmarks, skipped = calibration.plan_benchmarks(self.registry, set(installed), served)
+            if not benchmarks:
+                raise Conflict(
+                    "No worker on this computer serves an installed model yet, so nothing was calibrated; "
+                    "try again once the engine is ready and its worker has started.",
+                    code="no_worker",
+                )
+            images = {b.resolution: self._benchmark_image(b.resolution) for b in benchmarks if b.needs_image}
+            requests = [(b, b.request(images.get(b.resolution))) for b in benchmarks]
+            classes = [self._data_class(request) for _, request in requests]
+            with self._tx() as tx:
+                if self._running_benchmarks(tx.conn):
+                    raise running
+                jobs = [
+                    self._queue_benchmark(tx, b, request, data_class) for (b, request), data_class in zip(requests, classes, strict=True)
+                ]
+        log.info("Calibration run: queued %d benchmark job(s); skipped %d.", len(jobs), len(skipped))
+        return CalibrationRun(jobs=jobs, skipped=skipped)
+
+    def _running_benchmarks(self, conn: sqlite3.Connection | None = None) -> list[str]:
+        """Ids of the benchmark jobs that have not ended, oldest first."""
+        sql = "SELECT id FROM jobs WHERE kind = ? AND state IN (?, ?, ?, ?) ORDER BY created_at, rowid"
+        params = (JobKind.BENCHMARK.value, *_UNFINISHED_STATES)
+        rows = conn.execute(sql, params).fetchall() if conn is not None else self.db.query(sql, params)
+        return [row["id"] for row in rows]
+
+    def _benchmark_image(self, resolution: str) -> str:
+        """Record the fixed start image of image-to-video benchmarks at `resolution` as a public input asset; its SHA-256."""
+        writer = self.blobs.writer()
+        writer.write(calibration.start_image(resolution))
+        return self.add_asset(writer.finish(), "image/png", DataClass.PUBLIC).sha256
+
+    def _queue_benchmark(self, tx: Tx, benchmark: calibration.Benchmark, request: JobRequest, data_class: DataClass) -> str:
+        reason = f"calibration: benchmark of {benchmark.label} at {benchmark.resolution} with {benchmark.steps} steps on {LOCAL_HOST_ID}"
+        route = Route(
+            model_id=benchmark.model.id, quant=benchmark.quant, host_id=LOCAL_HOST_ID, engine=benchmark.binding.engine, reasons=[reason]
+        )
+        seed = calibration.BENCHMARK_SEED
+        router.effective_params(request, benchmark.model, seed)  # registry defaults must form valid parameters before queueing
+        job_id = uuid4().hex
+        tx.conn.execute(
+            "INSERT INTO jobs (id, kind, state, priority, capability, data_class, request, route, seed, client, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                job_id,
+                JobKind.BENCHMARK.value,
+                JobState.QUEUED.value,
+                request.priority.value,
+                request.capability.value,
+                data_class.value,
+                request.model_dump_json(),
+                route.model_dump_json(),
+                seed,
+                ClientKind.UI.value,
+                to_iso(tx.now),
+            ),
+        )
+        tx.emit(job_id, EventKind.STATE, {"state": JobState.QUEUED.value})
+        tx.wake_workers = True
+        return job_id
+
+    def _vram_total_mb(self) -> int | None:
+        """Total VRAM of the local host's first GPU (the one Wan2GP uses), from the stored hardware profile."""
+        profile = self._stored_hardware(LOCAL_HOST_ID)
+        return profile.gpus[0].vram_total_mb if profile and profile.gpus else None
+
+    def _job_kind(self, job_id: str) -> JobKind | None:
+        row = self.db.query_one("SELECT kind FROM jobs WHERE id = ?", (job_id,))
+        return JobKind(row["kind"]) if row is not None else None
+
+    def _calibration_result(
+        self,
+        conn: sqlite3.Connection,
+        row: sqlite3.Row,
+        worker: WorkerRecord,
+        status: CalibrationStatus,
+        detail: str,
+        engine_version: str | None,
+        measured: tuple[float | None, int | None, int | None],
+        now: datetime,
+    ) -> CalibrationResult:
+        """Store the result of a benchmark job, replacing the earlier row of its quantization and resolution."""
+        route = Route.model_validate_json(row["route"])
+        request = JobRequest.model_validate_json(row["request"])
+        seconds_per_step, peak_vram_mb, ram_offload_mb = measured
+        result = CalibrationResult(
+            host_id=route.host_id,
+            model_id=route.model_id,
+            quant=route.quant,
+            resolution=request.params.resolution or "",
+            status=status,
+            peak_vram_mb=peak_vram_mb,
+            seconds_per_step=seconds_per_step,
+            ram_offload_mb=ram_offload_mb,
+            detail=detail,
+            engine=route.engine,
+            engine_version=engine_version or worker.engine_version,
+            measured_at=now,
+        )
+        calibration.store_result(conn, result)
+        return result
+
+    def _complete_benchmark(self, worker_id: str, job_id: str, completion: JobCompletion) -> None:
+        """Classify a completed benchmark and store its result; it creates no assets."""
+        measurements = completion.measurements
+        if measurements is None or completion.outputs:
+            raise Invalid("A benchmark job completes with its measurements and no outputs.")
+        vram_total_mb = self._vram_total_mb()
+        with self._tx() as tx:
+            row = self._active_job(tx.conn, worker_id, job_id, completion.lease_id)
+            route = Route.model_validate_json(row["route"])
+            status, detail = calibration.classify_completed(
+                largest_file_bytes=calibration.largest_file_bytes(self.registry.get(route.model_id), route.quant),
+                peak_vram_mb=measurements.peak_vram_mb,
+                vram_total_mb=vram_total_mb,
+                seconds_per_step=measurements.seconds_per_step,
+            )
+            measured = (measurements.seconds_per_step, measurements.peak_vram_mb, measurements.ram_offload_mb)
+            worker = self._worker_record(tx.conn, worker_id)
+            result = self._calibration_result(tx.conn, row, worker, status, detail, completion.engine_version, measured, tx.now)
+            transition(
+                tx,
+                job_id,
+                JobState.SUCCEEDED,
+                {"calibration": result.model_dump(mode="json")},
+                finished_at=to_iso(tx.now),
+                lease_id=None,
+                lease_expires_at=None,
+            )
+        self._restart_if_pending()
+
+    def _fail_benchmark(self, worker_id: str, job_id: str, failure: JobFailure) -> None:
+        """End a failed benchmark: `oom` and the time limit store `wont_run`; a cancelled one stores nothing.
+
+        A benchmark the worker stopped at its time limit ends `cancelled`, unless the user asked to cancel it.
+        """
+        vram_total_mb = self._vram_total_mb()
+        with self._tx() as tx:
+            row = self._active_job(tx.conn, worker_id, job_id, failure.lease_id)
+            error = failure.error
+            finished = {"finished_at": to_iso(tx.now), "lease_id": None, "lease_expires_at": None, "error": error.model_dump_json()}
+            if row["cancel_requested"] or error.code == "cancelled":
+                transition(tx, job_id, JobState.CANCELLED, {"error": error.model_dump()}, **finished)
+            elif error.retryable:
+                self.scheduler.release(tx, row, error.code, error)
+            else:
+                resolution = JobRequest.model_validate_json(row["request"]).params.resolution or ""
+                outcome = calibration.classify_failure(
+                    error.code, resolution=resolution, vram_total_mb=vram_total_mb, time_limit_s=calibration.BENCHMARK_TIME_LIMIT_S
+                )
+                data: dict[str, object] = {"error": error.model_dump()}
+                if outcome is not None:
+                    peak = tx.conn.execute(
+                        "SELECT json_extract(data, '$.peak_vram_mb') AS peak FROM job_events WHERE job_id = ? AND kind = 'log' "
+                        "AND json_type(data, '$.peak_vram_mb') IN ('integer', 'real') ORDER BY seq DESC LIMIT 1",
+                        (job_id,),
+                    ).fetchone()
+                    measured = (None, round(peak["peak"]) if peak is not None else None, None)
+                    worker = self._worker_record(tx.conn, worker_id)
+                    result = self._calibration_result(tx.conn, row, worker, *outcome, None, measured, tx.now)
+                    data["calibration"] = result.model_dump(mode="json")
+                state = JobState.CANCELLED if error.code == calibration.TIME_LIMIT_CODE else JobState.FAILED
+                transition(tx, job_id, state, data, **finished)
+        self._restart_if_pending()
 
     # ------------------------------------------------------------------ model store
 
@@ -1086,6 +1274,7 @@ class Core:
     def _job(row: sqlite3.Row, outputs: list[str]) -> Job:
         return Job(
             id=row["id"],
+            kind=JobKind(row["kind"]),
             state=JobState(row["state"]),
             request=JobRequest.model_validate_json(row["request"]),
             route=Route.model_validate_json(row["route"]) if row["route"] else None,
@@ -1452,8 +1641,8 @@ class Core:
             if row is None:
                 return None
             job = self._worker_job(tx.conn, row)
-        if worker.host_id == LOCAL_HOST_ID:
-            self.models.mark_used(job.model_id, job.quant)  # after the transaction: lock order
+        if worker.host_id == LOCAL_HOST_ID and job.kind == JobKind.GENERATION:
+            self.models.mark_used(job.model_id, job.quant)  # after the transaction: lock order; a benchmark is no use
         return Lease(job=job)
 
     def _worker_job(self, conn: sqlite3.Connection, row: sqlite3.Row) -> WorkerJob:
@@ -1481,6 +1670,8 @@ class Core:
             inputs=inputs,
             params=router.effective_params(request, model, row["seed"]),
             seed=row["seed"],
+            kind=JobKind(row["kind"]),
+            time_limit_s=calibration.BENCHMARK_TIME_LIMIT_S if row["kind"] == JobKind.BENCHMARK.value else None,
         )
 
     def worker_input_path(self, worker_id: str, sha256: str) -> Path:
@@ -1527,12 +1718,13 @@ class Core:
 
     def check_output(self, worker_id: str, job_id: str) -> None:
         with self.db.transaction() as conn:
-            self._active_job(conn, worker_id, job_id)
+            _refuse_benchmark_output(self._active_job(conn, worker_id, job_id))
 
     def store_output(self, worker_id: str, job_id: str, name: str, media_type: str, upload: StagedBlob) -> OutputUploaded:
         self.check_output(worker_id, job_id)  # the job may have ended while the upload ran; then the blob is not placed
         with self._tx() as tx:
             row = self._active_job(tx.conn, worker_id, job_id)
+            _refuse_benchmark_output(row)
             sha256 = self.blobs.place(upload)  # under the database's lock, like `add_asset`: a deletion cannot interleave
             self._mark_running(tx, row)
             tx.conn.execute(
@@ -1569,6 +1761,11 @@ class Core:
         return [file.sha256 for file in quant.files] if quant else []
 
     def complete_job(self, worker_id: str, job_id: str, completion: JobCompletion) -> None:
+        if self._job_kind(job_id) == JobKind.BENCHMARK:  # a job's kind never changes
+            self._complete_benchmark(worker_id, job_id, completion)
+            return
+        if not completion.outputs:
+            raise Invalid("A generation job completes with at least one output and no measurements.")
         variant = self.models.worker_variant()  # before the transaction: store calls never run inside it
         with self._tx() as tx:
             row = self._active_job(tx.conn, worker_id, job_id, completion.lease_id)
@@ -1634,6 +1831,9 @@ class Core:
         self._restart_if_pending()
 
     def fail_job(self, worker_id: str, job_id: str, failure: JobFailure) -> None:
+        if self._job_kind(job_id) == JobKind.BENCHMARK:
+            self._fail_benchmark(worker_id, job_id, failure)
+            return
         with self._tx() as tx:
             row = self._active_job(tx.conn, worker_id, job_id, failure.lease_id)
             error = failure.error
@@ -1670,6 +1870,11 @@ class Core:
             except sqlite3.Error:
                 log.exception("Restarting the local worker after a model change failed")
             await asyncio.sleep(interval)
+
+
+def _refuse_benchmark_output(row: sqlite3.Row) -> None:
+    if row["kind"] == JobKind.BENCHMARK.value:
+        raise Conflict(f"Job {row['id']} is a benchmark, which uploads no outputs; complete it with its measurements.")
 
 
 def _wont_run_everywhere(rows: list[CalibrationResult], host_id: str) -> bool:

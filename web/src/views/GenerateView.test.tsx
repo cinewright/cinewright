@@ -170,7 +170,7 @@ function lookups(calls: ApiCall[]): string[] {
 }
 
 function job(request: JobRequest): Job {
-  return { id: JOB_ID, state: 'queued', request, client: 'ui', created_at: CREATED, outputs: [] };
+  return { id: JOB_ID, kind: 'generation', state: 'queued', request, client: 'ui', created_at: CREATED, outputs: [] };
 }
 
 function renderView(routes: Routes): { calls: ApiCall[]; source: () => FakeEventSource } {

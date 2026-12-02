@@ -39,7 +39,7 @@ import pytest
 from test_worker_loop import FakeCore, start_loop, wait_closed
 from test_worker_loop import make_job as worker_job
 
-from cinewright_worker.adapter import EngineAdapter, EngineJob
+from cinewright_worker.adapter import EngineAdapter, EngineJob, EngineStatus
 from cinewright_worker.engines import EngineError
 from cinewright_worker.engines.mock import render_png
 from cinewright_worker.engines.wan2gp import (
@@ -1207,6 +1207,28 @@ def test_an_oom_names_the_denoising_step_it_reached(fake_api, adapter, tmp_path,
     status = wait_state(adapter, engine_job_id, ("failed", "succeeded"))
     assert status.error_code == "oom"
     assert status.error_message == f"Out of memory {where}. Wan2GP: {WAN2GP_VRAM_ERROR}"
+
+
+def test_the_status_carries_the_unit_of_tile_and_loading_steps_and_drops_it_again(fake_api, adapter, tmp_path):
+    # The benchmark probe reads the unit to skip tiles and loading blocks (`benchmark.BenchmarkProbe.observe`).
+    engine_job_id = adapter.submit(make_job(tmp_path))
+    handle = fake_api[0].submitted[0][1]
+
+    def wait_for(step: int, unit: str | None) -> EngineStatus:
+        deadline = time.monotonic() + 5
+        while (status := adapter.status(engine_job_id)).step != step or status.unit != unit:
+            assert time.monotonic() < deadline, status
+            time.sleep(0.01)
+        return status
+
+    handle.events.put("progress", progress("inference", 2, 3, "Denoising Second Phase"))
+    assert wait_for(2, None).phase == "inference"
+    handle.events.put("progress", progress("inference", 5, 9, "Denoising Second Phase", unit="tiles"))
+    assert wait_for(5, "tiles").total_steps == 9
+    handle.events.put("progress", progress("inference", 1, 3, "Denoising Second Phase"))
+    wait_for(1, None)  # set on every update, so the tile unit does not stick to a later denoising step
+    handle.finish(success=False, errors=["stopped"])
+    wait_state(adapter, engine_job_id, ("failed", "succeeded"))
 
 
 def test_oom_messages_without_a_pass_name():

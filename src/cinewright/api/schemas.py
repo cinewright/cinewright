@@ -95,6 +95,13 @@ class ClientKind(StrEnum):
     MCP = "mcp"
 
 
+class JobKind(StrEnum):
+    """What a job does: `generation` makes outputs; `benchmark` measures a model on the local host for calibration."""
+
+    GENERATION = "generation"
+    BENCHMARK = "benchmark"
+
+
 class EventKind(StrEnum):
     """Kind of a job event, also its SSE event name; `JobEvent` describes the `data` of each kind."""
 
@@ -329,6 +336,11 @@ class ModelDescriptor(Contract):
         default=0,
         description="Routing preference among candidates of equal cost, higher first; ranks before calibration and runtime",
     )
+    locked_steps: bool = Field(
+        default=False,
+        description="The engine's pipeline locks the denoising schedule to `defaults.steps` (a distilled model), so a calibration "
+        "benchmark runs that many steps",
+    )
     source: ModelSource
     engines: list[EngineBinding] = Field(min_length=1)
 
@@ -426,6 +438,16 @@ class CalibrationResult(Contract):
 
 class CalibrationReport(Contract):
     items: list[CalibrationResult]
+    running: list[str] = Field(
+        default_factory=list, description="Ids of the benchmark jobs of a calibration run that have not ended; empty when none runs"
+    )
+
+
+class CalibrationRun(Contract):
+    """A calibration run the core queued: one benchmark job per installed quantization a local worker serves."""
+
+    jobs: list[str] = Field(min_length=1, description="Ids of the queued benchmark jobs, in registry order")
+    skipped: list[str] = Field(default_factory=list, description="Installed quantizations not benchmarked, and why, one sentence each")
 
 
 class ModelQuantState(Contract):
@@ -590,6 +612,7 @@ class JobError(Contract):
 
 class Job(Contract):
     id: str
+    kind: JobKind = Field(default=JobKind.GENERATION, description="`benchmark` for the jobs of a calibration run; they make no outputs")
     state: JobState
     request: JobRequest
     route: Route | None = None
@@ -993,6 +1016,14 @@ class WorkerJob(Contract):
     inputs: list[WorkerInput] = Field(default_factory=list)
     params: JobParams
     seed: int = Field(ge=0, description="Resolved seed; recorded in provenance")
+    kind: JobKind = Field(
+        default=JobKind.GENERATION, description="A `benchmark` completes with `measurements` instead of outputs and uploads none"
+    )
+    time_limit_s: float | None = Field(
+        default=None,
+        gt=0,
+        description="Benchmarks only: the worker stops the job this many seconds after it started it and fails it with code `time_limit`",
+    )
 
 
 class Lease(Contract):
@@ -1024,15 +1055,36 @@ class CompletedOutput(Contract):
     name: str
 
 
+class BenchmarkMeasurements(Contract):
+    """What the worker measured in its own process during a benchmark job; null when it could not measure it."""
+
+    seconds_per_step: float | None = Field(
+        default=None, gt=0, description="Mean duration of a denoising step from the engine's progress, model loading excluded"
+    )
+    peak_vram_mb: int | None = Field(
+        default=None, ge=0, description="torch's `max_memory_allocated` after `reset_peak_memory_stats` at the job's start, in MiB"
+    )
+    ram_offload_mb: int | None = Field(default=None, ge=0, description="Peak resident memory of the worker process during the job, in MiB")
+
+
 class JobCompletion(Contract):
     lease_id: str
-    outputs: list[CompletedOutput] = Field(min_length=1)
+    outputs: list[CompletedOutput] = Field(
+        default_factory=list, description="The uploaded outputs; at least one for a generation job, none for a benchmark"
+    )
+    measurements: BenchmarkMeasurements | None = Field(default=None, description="Benchmarks only; null for a generation job")
     engine_version: str | None = None
     accepted_extra: list[Annotated[str, Field(max_length=64)]] | None = Field(
         default=None,
         max_length=100,
         description="Keys of the job's `params.extra` the worker passed on to the engine as asked; null when it does not report them",
     )
+
+    @model_validator(mode="after")
+    def _outputs_or_measurements(self) -> Self:
+        if bool(self.outputs) == (self.measurements is not None):
+            raise ValueError("a completion carries either outputs (a generation job) or measurements (a benchmark), not both or neither")
+        return self
 
 
 class JobFailure(Contract):

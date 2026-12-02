@@ -50,6 +50,7 @@ function eta(job: Job): string {
 function meta(job: Job): string {
   const model = job.route ? `${job.route.model_id} · ${job.route.quant}` : (job.request.model ?? 'model by router');
   const parts = [model, job.route?.host_id ?? 'no host yet', job.request.priority ?? 'interactive'];
+  if (job.kind === 'benchmark') parts.unshift('calibration benchmark');
   if (job.agent) parts.push(`agent ${job.agent}`);
   return parts.join(' · ');
 }

@@ -20,6 +20,7 @@ from cinewright.api.schemas import (
     Asset,
     AssetList,
     CalibrationReport,
+    CalibrationRun,
     CapabilityList,
     CastList,
     ClientKind,
@@ -100,7 +101,9 @@ class CoreService(Protocol):
 
     def remove_model(self, model_id: str, quant: str | None) -> None: ...
     def calibration(self) -> CalibrationReport: ...
-    def start_calibration(self) -> None: ...
+    def start_calibration(self) -> CalibrationRun:
+        """Queue one benchmark job per installed quantization a local worker serves; 409 (`Conflict`) when none can run."""
+        ...
 
     # jobs
     def estimate(self, request: JobRequest) -> Estimate: ...

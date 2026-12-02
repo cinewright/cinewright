@@ -327,6 +327,53 @@
         "title": "AssetList",
         "type": "object"
       },
+      "BenchmarkMeasurements": {
+        "additionalProperties": false,
+        "description": "What the worker measured in its own process during a benchmark job; null when it could not measure it.",
+        "properties": {
+          "peak_vram_mb": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "torch's `max_memory_allocated` after `reset_peak_memory_stats` at the job's start, in MiB",
+            "title": "Peak Vram Mb"
+          },
+          "ram_offload_mb": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Peak resident memory of the worker process during the job, in MiB",
+            "title": "Ram Offload Mb"
+          },
+          "seconds_per_step": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mean duration of a denoising step from the engine's progress, model loading excluded",
+            "title": "Seconds Per Step"
+          }
+        },
+        "title": "BenchmarkMeasurements",
+        "type": "object"
+      },
       "CalibrationReport": {
         "additionalProperties": false,
         "properties": {
@@ -335,6 +382,14 @@
               "$ref": "#/components/schemas/CalibrationResult"
             },
             "title": "Items",
+            "type": "array"
+          },
+          "running": {
+            "description": "Ids of the benchmark jobs of a calibration run that have not ended; empty when none runs",
+            "items": {
+              "type": "string"
+            },
+            "title": "Running",
             "type": "array"
           }
         },
@@ -444,6 +499,34 @@
           "measured_at"
         ],
         "title": "CalibrationResult",
+        "type": "object"
+      },
+      "CalibrationRun": {
+        "additionalProperties": false,
+        "description": "A calibration run the core queued: one benchmark job per installed quantization a local worker serves.",
+        "properties": {
+          "jobs": {
+            "description": "Ids of the queued benchmark jobs, in registry order",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Jobs",
+            "type": "array"
+          },
+          "skipped": {
+            "description": "Installed quantizations not benchmarked, and why, one sentence each",
+            "items": {
+              "type": "string"
+            },
+            "title": "Skipped",
+            "type": "array"
+          }
+        },
+        "required": [
+          "jobs"
+        ],
+        "title": "CalibrationRun",
         "type": "object"
       },
       "CalibrationStatus": {
@@ -1302,6 +1385,11 @@
             "title": "Id",
             "type": "string"
           },
+          "kind": {
+            "$ref": "#/components/schemas/JobKind",
+            "default": "generation",
+            "description": "`benchmark` for the jobs of a calibration run; they make no outputs"
+          },
           "outputs": {
             "items": {
               "description": "Lowercase hex SHA-256",
@@ -1395,18 +1483,28 @@
             "title": "Lease Id",
             "type": "string"
           },
+          "measurements": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BenchmarkMeasurements"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Benchmarks only; null for a generation job"
+          },
           "outputs": {
+            "description": "The uploaded outputs; at least one for a generation job, none for a benchmark",
             "items": {
               "$ref": "#/components/schemas/CompletedOutput"
             },
-            "minItems": 1,
             "title": "Outputs",
             "type": "array"
           }
         },
         "required": [
-          "lease_id",
-          "outputs"
+          "lease_id"
         ],
         "title": "JobCompletion",
         "type": "object"
@@ -1492,6 +1590,15 @@
         ],
         "title": "JobFailure",
         "type": "object"
+      },
+      "JobKind": {
+        "description": "What a job does: `generation` makes outputs; `benchmark` measures a model on the local host for calibration.",
+        "enum": [
+          "generation",
+          "benchmark"
+        ],
+        "title": "JobKind",
+        "type": "string"
       },
       "JobList": {
         "additionalProperties": false,
@@ -3592,6 +3699,11 @@
             "title": "Job Id",
             "type": "string"
           },
+          "kind": {
+            "$ref": "#/components/schemas/JobKind",
+            "default": "generation",
+            "description": "A `benchmark` completes with `measurements` instead of outputs and uploads none"
+          },
           "lease_expires_at": {
             "format": "date-time",
             "title": "Lease Expires At",
@@ -3635,6 +3747,19 @@
             "minimum": 0.0,
             "title": "Seed",
             "type": "integer"
+          },
+          "time_limit_s": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Benchmarks only: the worker stops the job this many seconds after it started it and fails it with code `time_limit`",
+            "title": "Time Limit S"
           }
         },
         "required": [
@@ -4519,6 +4644,7 @@
     },
     "/api/v1/calibration": {
       "get": {
+        "description": "Calibration results per host, model, quantization and resolution, and the benchmark jobs of a run still going.",
         "operationId": "getCalibration",
         "responses": {
           "200": {
@@ -4573,12 +4699,15 @@
     },
     "/api/v1/calibration/runs": {
       "post": {
+        "description": "Benchmark each installed quantization on this computer at its model's default resolution.\n\nQueues one benchmark job per installed quantization a local worker serves; they run like other jobs (queue, events,\ncancel) and each stores its result in `GET /calibration` when it ends. Refused with 409 while a run is still going\n(`calibration_running`), when nothing is installed (`nothing_installed`) or no local worker serves an installed\nquantization (`no_worker`).",
         "operationId": "startCalibration",
         "responses": {
           "202": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/CalibrationRun"
+                }
               }
             },
             "description": "Successful Response"
@@ -4593,6 +4722,17 @@
               "application/problem+json": {}
             },
             "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Conflict"
           },
           "422": {
             "content": {
