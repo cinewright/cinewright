@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
+  type Alternative,
   UPLOAD_IMAGE_TYPES,
   api,
   isAbort,
@@ -18,6 +19,7 @@ import {
 } from '../api/client';
 import { useEventsConnected, useJobEvents } from '../api/events';
 import { truncateMiddle } from '../lib/format';
+import { Alternatives } from './Alternatives';
 import { AssetMedia } from './AssetMedia';
 import { CopyValue } from './CopyValue';
 import { ErrorBanner } from './Feedback';
@@ -91,8 +93,13 @@ function readError(state: JobState, data: Record<string, unknown>): JobError | n
   if (state !== 'failed' && state !== 'cancelled') return null;
   const error = data.error;
   if (typeof error === 'object' && error !== null && typeof (error as Partial<JobError>).message === 'string') {
-    const { code, message, retryable } = error as Partial<JobError>;
-    return { code: String(code ?? state), message: message as string, retryable: Boolean(retryable) };
+    const { code, message, retryable, alternatives } = error as Partial<JobError>;
+    return {
+      code: String(code ?? state),
+      message: message as string,
+      retryable: Boolean(retryable),
+      alternatives: Array.isArray(alternatives) ? alternatives : [],
+    };
   }
   return typeof data.reason === 'string' ? { code: state, message: data.reason, retryable: false } : null;
 }
@@ -277,7 +284,7 @@ function useResult(sha256: string | null) {
   return { result, settle };
 }
 
-export function JobPanel({ job }: { job: TrackedJob }) {
+export function JobPanel({ job, onAlternative }: { job: TrackedJob; onAlternative?: (alternative: Alternative) => void }) {
   const terminal = TERMINAL.has(job.state);
   const value = job.state === 'succeeded' ? 100 : Math.round(job.progress?.percent ?? 0);
   const label = stateLabel(job);
@@ -343,6 +350,7 @@ export function JobPanel({ job }: { job: TrackedJob }) {
         </div>
       </div>
       {job.state === 'failed' ? <ErrorBanner title="The job failed" error={job.error?.message ?? 'The core gave no reason.'} /> : null}
+      {job.state === 'failed' && onAlternative ? <Alternatives alternatives={job.error?.alternatives ?? []} onPick={onAlternative} /> : null}
       {job.state === 'cancelled' && job.error ? <p className="job__reason">{job.error.message}</p> : null}
       <p className="job-links">
         {outputs.map((sha256, index) => (

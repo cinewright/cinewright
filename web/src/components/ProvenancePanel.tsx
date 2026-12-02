@@ -1,12 +1,12 @@
 // An asset's provenance record with sidecar JSON export (design/components/ProvenancePanel).
-// The design's fields come first in the specification's order; the rows after Parents are additions of this app.
+// The design's fields come first in the specification's order; the rows after Made from are additions of this app.
 // Missing values stay "–" so records remain comparable. Shortened hashes and ids have a copy button (CopyValue; hashes copy as bare hex, as the API takes them); a
 // parent asset that was deleted keeps its hash, marked as deleted.
 
 import { Download } from 'lucide-react';
 import { Fragment, type ReactElement, type ReactNode } from 'react';
 
-import { assetProvenanceUrl, type Provenance } from '../api/client';
+import { assetProvenanceUrl, type InputRole, type Provenance, type ProvenanceParent } from '../api/client';
 import { DASH, formatTimestamp, fullHash, shortHash, truncateMiddle } from '../lib/format';
 import { CopyValue } from './CopyValue';
 
@@ -30,18 +30,27 @@ function ModelHashes({ hashes }: { hashes: string[] }) {
   return <CopyValue text={`${shortHash(first)} +${hashes.length - 1}`} value={value} title={title} label={label} tooltip={`${label}, one per line`} />;
 }
 
-function Parents({ parents, deleted }: { parents: string[]; deleted: ReadonlySet<string> }) {
+const ROLE_WORDS: Record<InputRole, string> = { start: 'Start image', end: 'End frame', reference: 'Reference' };
+
+/** The inputs an asset was made from: role, a link to the parent in the Library (unless deleted) and its hash. */
+function Parents({ parents, deleted }: { parents: ProvenanceParent[]; deleted: ReadonlySet<string> }) {
   return (
     <span className="copy-values">
-      {parents.map((parent, index) => (
-        <CopyValue
-          key={index} // the same asset may be a parent twice
-          text={shortHash(parent) + (deleted.has(parent) ? ' (deleted)' : '')}
-          value={parent}
-          title={fullHash(parent)}
-          label={parents.length > 1 ? `Copy parent hash ${index + 1} of ${parents.length}` : 'Copy parent hash'}
-        />
-      ))}
+      {parents.map(({ sha256, role }, index) => {
+        const word = role ? ROLE_WORDS[role] : 'Input';
+        return (
+          <span key={index} className="prov__parent">
+            {/* the same asset may be a parent twice */}
+            {deleted.has(sha256) ? <span>{word}</span> : <a href={`#/library/${sha256}`}>{word}</a>}
+            <CopyValue
+              text={shortHash(sha256) + (deleted.has(sha256) ? ' (deleted)' : '')}
+              value={sha256}
+              title={fullHash(sha256)}
+              label={parents.length > 1 ? `Copy parent hash ${index + 1} of ${parents.length}` : 'Copy parent hash'}
+            />
+          </span>
+        );
+      })}
     </span>
   );
 }
@@ -80,7 +89,7 @@ function rows(p: Provenance, deletedParents: ReadonlySet<string>): Row[] {
     { label: 'Host', value: p.host ? [p.host.name, p.host.gpu].filter(Boolean).join(' · ') : DASH },
     { label: 'Timestamp', value: formatTimestamp(p.created_at) },
     {
-      label: 'Parents',
+      label: 'Made from',
       value: parents.length > 0 ? <Parents parents={parents} deleted={deletedParents} /> : DASH,
       hash: parents.length > 0,
     },

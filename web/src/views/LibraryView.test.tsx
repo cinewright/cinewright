@@ -23,6 +23,8 @@ function asset(sha256: string, createdAt: string, params: Asset['provenance']['p
     data_class: 'private',
     job_id: 'job-1',
     created_at: createdAt,
+    favourite: false,
+    poster: false,
     provenance: {
       schema: 'cinewright.provenance/1',
       asset: { sha256, media_type: 'video/mp4', size_bytes: 4 * 1024 ** 2 },
@@ -93,7 +95,7 @@ function pressedTimestamps(): string[] {
 function derived(parents: string[]): Asset {
   const base = asset(DERIVED_SHA, '2026-11-26T09:00:00Z');
   const image = { sha256: DERIVED_SHA, media_type: 'image/png', size_bytes: 2048 };
-  return { ...base, ...image, provenance: { ...base.provenance, asset: image, parents } };
+  return { ...base, ...image, provenance: { ...base.provenance, asset: image, parents: parents.map((sha256) => ({ sha256, role: 'start' as const })) } };
 }
 
 const deletes = (calls: ApiCall[]) => calls.filter((call) => call.method === 'DELETE').map(callSummary);
@@ -133,6 +135,36 @@ describe('LibraryView', () => {
     const pressed = screen.getAllByRole('button', { pressed: true });
     expect(pressed).toHaveLength(1);
     expect(within(pressed[0] as HTMLElement).getByText('2026-11-01T08:00:00Z')).toBeTruthy();
+  });
+
+  it('searches by prompt, filters favourites, marks a favourite and shows a video by its poster frame', async () => {
+    const withPoster = { ...asset(NEW_SHA, '2026-11-25T12:00:00Z'), poster: true };
+    let recorded: ApiCall[] = [];
+    const lastList = () => recorded.filter((call) => call.path === '/api/v1/assets').at(-1);
+    const calls = renderAt('#/library', {
+      'GET /api/v1/assets': () =>
+        lastList()?.query?.q === 'harbour'
+          ? { items: [withPoster], next_cursor: null, totals: { count: 2, size_bytes: 8 * 1024 ** 2 } }
+          : { items: [withPoster, asset(OLD_SHA, '2026-11-24T12:00:00Z')], next_cursor: null, totals: { count: 2, size_bytes: 8 * 1024 ** 2 } },
+      [`PATCH /api/v1/assets/${NEW_SHA}`]: (body) => ({ ...withPoster, ...(body as object) }),
+    });
+    recorded = calls;
+    expect(await screen.findByText('2 items · 8.0 MB')).toBeTruthy();
+    // The grid shows the poster frame, not the clip.
+    const poster = await screen.findByRole('img', { name: `video/mp4 ${NEW_SHA.slice(0, 8)}` });
+    expect(poster.getAttribute('src')).toBe(`/api/v1/assets/${NEW_SHA}/poster`);
+
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search by prompt' }), { target: { value: 'harbour' } });
+    await waitFor(() => expect(calls.some((call) => call.path === '/api/v1/assets' && call.query?.q === 'harbour')).toBe(true));
+    await waitFor(() => expect(screen.getAllByRole('button', { pressed: false }).filter((b) => b.classList.contains('asset'))).toHaveLength(1));
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Favourites' }));
+    await waitFor(() => expect(calls.some((call) => call.path === '/api/v1/assets' && call.query?.favourite === 'true')).toBe(true));
+
+    fireEvent.click(screen.getAllByRole('button').find((b) => b.classList.contains('asset')) as HTMLElement);
+    fireEvent.click(await screen.findByRole('button', { name: 'Favourite', pressed: false }));
+    await waitFor(() => expect(calls.some((call) => call.method === 'PATCH' && (call.body as { favourite?: boolean }).favourite === true)).toBe(true));
+    expect(await screen.findByRole('button', { name: 'Favourite', pressed: true })).toBeTruthy();
   });
 
   it("copies the selected asset's full hash with the icon beside it", async () => {
@@ -436,12 +468,12 @@ describe('LibraryView', () => {
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete this clip?' })).getByRole('button', { name: 'Delete clip' }));
     await screen.findByText('Select an asset to see its provenance.');
     fireEvent.click(card('2026-11-26T09:00:00Z'));
-    await waitFor(() => expect(provenance('Parents')).toBe(`${shortHash(OLD_SHA)} (deleted)`));
+    await waitFor(() => expect(provenance('Made from')).toBe(`${shortHash(OLD_SHA)} (deleted)`));
 
     // Its bytes were uploaded again, or a job that had uploaded them succeeded.
     fireEvent.click(screen.getByRole('button', { name: 'Load more assets' }));
     await waitFor(() => expect(() => card('2026-11-24T12:00:00Z')).not.toThrow());
-    expect(provenance('Parents')).toBe(shortHash(OLD_SHA));
+    expect(provenance('Made from')).toBe(shortHash(OLD_SHA));
   });
 
   it('says why Delete is unavailable while another asset is being deleted', async () => {
@@ -469,7 +501,7 @@ describe('LibraryView', () => {
     });
 
     // The parent the core no longer has (404) is marked; the one in the list is not looked up.
-    await waitFor(() => expect(provenance('Parents')).toBe(`${shortHash(GONE_SHA)} (deleted) · ${shortHash(OLD_SHA)}`));
+    await waitFor(() => expect(provenance('Made from')).toBe(`${shortHash(GONE_SHA)} (deleted) · ${shortHash(OLD_SHA)}`));
     expect(calls.filter((call) => call.method === 'GET').map((call) => call.path)).toStrictEqual(['/api/v1/assets', `/api/v1/assets/${GONE_SHA}`]);
 
     // A parent deleted here is marked without asking the core.
@@ -480,7 +512,7 @@ describe('LibraryView', () => {
     await screen.findByText('Select an asset to see its provenance.');
 
     fireEvent.click(card('2026-11-26T09:00:00Z'));
-    await waitFor(() => expect(provenance('Parents')).toBe(`${shortHash(GONE_SHA)} (deleted) · ${shortHash(OLD_SHA)} (deleted)`));
+    await waitFor(() => expect(provenance('Made from')).toBe(`${shortHash(GONE_SHA)} (deleted) · ${shortHash(OLD_SHA)} (deleted)`));
     expect(calls.filter((call) => call.path === `/api/v1/assets/${OLD_SHA}` && call.method === 'GET')).toHaveLength(0);
     expect(calls.filter((call) => call.path === `/api/v1/assets/${GONE_SHA}`)).toHaveLength(1);
   });
@@ -493,7 +525,7 @@ describe('LibraryView', () => {
 
     await waitFor(() => expect(calls.map((call) => call.path)).toContain(`/api/v1/assets/${GONE_SHA}`));
     await new Promise((resolve) => window.setTimeout(resolve, 0)); // the failed lookup has been handled
-    expect(provenance('Parents')).toBe(shortHash(GONE_SHA));
+    expect(provenance('Made from')).toBe(shortHash(GONE_SHA));
     expect(screen.queryByRole('alert')).toBeNull();
   });
 });

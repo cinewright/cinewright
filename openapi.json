@@ -153,6 +153,75 @@
         "title": "AgentList",
         "type": "object"
       },
+      "Alternative": {
+        "additionalProperties": false,
+        "description": "A local way to run a request that did not fit: a patch to the request and the estimate of the patched request.",
+        "properties": {
+          "eta_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eta Seconds"
+          },
+          "label": {
+            "description": "What the patch does, as a button says it, e.g. `Retry as Balanced`",
+            "title": "Label",
+            "type": "string"
+          },
+          "params": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobParams"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "patch": {
+            "additionalProperties": true,
+            "description": "JSON merge patch (RFC 7396) to apply to the request, e.g. {\"quality\": \"balanced\"}",
+            "title": "Patch",
+            "type": "object"
+          },
+          "peak_vram_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peak Vram Mb"
+          },
+          "route": {
+            "$ref": "#/components/schemas/Route"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalibrationStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "patch",
+          "route"
+        ],
+        "title": "Alternative",
+        "type": "object"
+      },
       "Approval": {
         "additionalProperties": false,
         "properties": {
@@ -270,6 +339,11 @@
           "data_class": {
             "$ref": "#/components/schemas/DataClass"
           },
+          "favourite": {
+            "default": false,
+            "title": "Favourite",
+            "type": "boolean"
+          },
           "job_id": {
             "anyOf": [
               {
@@ -284,6 +358,12 @@
           "media_type": {
             "title": "Media Type",
             "type": "string"
+          },
+          "poster": {
+            "default": false,
+            "description": "A video with a poster frame: GET /assets/{sha256}/poster serves it as a JPEG",
+            "title": "Poster",
+            "type": "boolean"
           },
           "provenance": {
             "$ref": "#/components/schemas/Provenance"
@@ -330,12 +410,41 @@
               }
             ],
             "title": "Next Cursor"
+          },
+          "totals": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LibraryTotals"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The whole Library's size, for its header"
           }
         },
         "required": [
           "items"
         ],
         "title": "AssetList",
+        "type": "object"
+      },
+      "AssetPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "favourite": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Favourite"
+          }
+        },
+        "title": "AssetPatch",
         "type": "object"
       },
       "BenchmarkMeasurements": {
@@ -835,6 +944,14 @@
       "Estimate": {
         "additionalProperties": false,
         "properties": {
+          "alternatives": {
+            "description": "For an infeasible request: local ways to run it that fit, each with its estimate",
+            "items": {
+              "$ref": "#/components/schemas/Alternative"
+            },
+            "title": "Alternatives",
+            "type": "array"
+          },
           "cost_eur": {
             "anyOf": [
               {
@@ -1604,6 +1721,14 @@
       "JobError": {
         "additionalProperties": false,
         "properties": {
+          "alternatives": {
+            "description": "For `oom`: local ways to run the request that fit, each with its estimate",
+            "items": {
+              "$ref": "#/components/schemas/Alternative"
+            },
+            "title": "Alternatives",
+            "type": "array"
+          },
           "code": {
             "description": "Stable machine code, e.g. `oom`, `engine_failed`, `cancelled`",
             "title": "Code",
@@ -2039,6 +2164,28 @@
         "title": "LeaseRequest",
         "type": "object"
       },
+      "LibraryTotals": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "description": "Assets in the Library, whatever the filters",
+            "minimum": 0.0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "size_bytes": {
+            "minimum": 0.0,
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count",
+          "size_bytes"
+        ],
+        "title": "LibraryTotals",
+        "type": "object"
+      },
       "License": {
         "additionalProperties": false,
         "properties": {
@@ -2212,6 +2359,15 @@
         },
         "title": "Limits",
         "type": "object"
+      },
+      "MediaKind": {
+        "enum": [
+          "image",
+          "video",
+          "audio"
+        ],
+        "title": "MediaKind",
+        "type": "string"
       },
       "ModelDetail": {
         "additionalProperties": false,
@@ -2923,10 +3079,9 @@
             "description": "null for uploaded inputs and for records stored by earlier releases"
           },
           "parents": {
+            "description": "The inputs the asset was made from, with their roles",
             "items": {
-              "description": "Lowercase hex SHA-256",
-              "pattern": "^[0-9a-f]{64}$",
-              "type": "string"
+              "$ref": "#/components/schemas/ProvenanceParent"
             },
             "title": "Parents",
             "type": "array"
@@ -3242,6 +3397,34 @@
           }
         },
         "title": "ProvenanceParams",
+        "type": "object"
+      },
+      "ProvenanceParent": {
+        "additionalProperties": false,
+        "description": "An input asset the output was made from, with the role it had in the job.",
+        "properties": {
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InputRole"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null in records of releases before input roles"
+          },
+          "sha256": {
+            "description": "Lowercase hex SHA-256",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sha256"
+        ],
+        "title": "ProvenanceParent",
         "type": "object"
       },
       "QualityTier": {
@@ -4460,6 +4643,7 @@
     },
     "/api/v1/assets": {
       "get": {
+        "description": "The Library, newest first, narrowed by the filters (all must hold), with the whole Library's totals.",
         "operationId": "listAssets",
         "parameters": [
           {
@@ -4488,6 +4672,126 @@
               "minimum": 1,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "description": "Words of the prompt; each matches as a prefix",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Words of the prompt; each matches as a prefix",
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "media",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/MediaKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Media"
+            }
+          },
+          {
+            "description": "`human` (web UI), or an agent's name",
+            "in": "query",
+            "name": "made_by",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 80,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`human` (web UI), or an agent's name",
+              "title": "Made By"
+            }
+          },
+          {
+            "in": "query",
+            "name": "data_class",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/DataClass"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Data Class"
+            }
+          },
+          {
+            "description": "Only favourites",
+            "in": "query",
+            "name": "favourite",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Only favourites",
+              "title": "Favourite",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Phase 2: no asset names a preset yet, so the list is empty",
+            "in": "query",
+            "name": "preset",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 80,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Phase 2: no asset names a preset yet, so the list is empty",
+              "title": "Preset"
+            }
+          },
+          {
+            "description": "Phase 2: no asset names a cast member yet, so the list is empty",
+            "in": "query",
+            "name": "cast",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 80,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Phase 2: no asset names a cast member yet, so the list is empty",
+              "title": "Cast"
             }
           }
         ],
@@ -4827,6 +5131,70 @@
         "tags": [
           "assets"
         ]
+      },
+      "patch": {
+        "description": "Mark or unmark the asset as a favourite.",
+        "operationId": "updateAsset",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Sha256",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssetPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Asset"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Update Asset",
+        "tags": [
+          "assets"
+        ]
       }
     },
     "/api/v1/assets/{sha256}/content": {
@@ -4875,6 +5243,58 @@
           }
         },
         "summary": "Get Asset Content",
+        "tags": [
+          "assets"
+        ]
+      }
+    },
+    "/api/v1/assets/{sha256}/poster": {
+      "get": {
+        "description": "The first frame of a video as a small JPEG, for grids; 404 for an asset without one (not a video, or not made yet).",
+        "operationId": "getAssetPoster",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Sha256",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/jpeg": {}
+            },
+            "description": "The video's poster frame"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Get Asset Poster",
         "tags": [
           "assets"
         ]
@@ -4930,6 +5350,73 @@
           }
         },
         "summary": "Get Asset Provenance",
+        "tags": [
+          "assets"
+        ]
+      }
+    },
+    "/api/v1/assets/{sha256}/remix-request": {
+      "get": {
+        "description": "The request that made the asset with a new seed and one variation, to submit as is or change first (Remix).\n409 `not_generated` for an asset no job here made, such as an upload.",
+        "operationId": "getAssetRemixRequest",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Sha256",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobRequest"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Get Asset Remix Request",
         "tags": [
           "assets"
         ]

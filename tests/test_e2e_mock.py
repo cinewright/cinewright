@@ -49,7 +49,18 @@ API = "/api/v1"
 MODEL, QUANT = "z-image-turbo", "int8"
 SEED = 1234
 PROMPT = "A lighthouse on a cliff at dusk"
-TOOLS = ["estimate", "fetch_asset", "job_status", "list_capabilities", "list_cast", "list_recipes", "submit", "upload_asset"]
+TOOLS = [
+    "estimate",
+    "fetch_asset",
+    "job_status",
+    "list_capabilities",
+    "list_cast",
+    "list_recipes",
+    "remix_request",
+    "search_library",
+    "submit",
+    "upload_asset",
+]
 I2V_MODEL, I2V_QUANT = "wan-2.2-i2v-14b", "int8"
 AGENT = "e2e-agent"
 STARTUP_TIMEOUT_S = 60  # the lifespan runs hardware detection (nvidia-smi has a 10 s timeout)
@@ -331,7 +342,7 @@ def test_an_mcp_agent_runs_i2v_with_its_own_start_image(live_core: LiveCore, slo
     output = seen["output"]
     assert not output.is_error, output.content
     record = output.structured_content
-    assert record["provenance"]["parents"] == [seen["upload"]["sha256"]]
+    assert record["provenance"]["parents"] == [{"sha256": seen["upload"]["sha256"], "role": "start"}]
     assert record["provenance"]["job_id"] == seen["job_id"]
     assert record["provenance"]["client"] == {"kind": "mcp", "agent": AGENT}
     assert record["provenance"]["model"]["id"] == I2V_MODEL

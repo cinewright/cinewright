@@ -725,10 +725,25 @@ class Progress(Contract):
     percent: float = Field(ge=0, le=100)
 
 
+class Alternative(Contract):
+    """A local way to run a request that did not fit: a patch to the request and the estimate of the patched request."""
+
+    label: str = Field(description="What the patch does, as a button says it, e.g. `Retry as Balanced`")
+    patch: dict[str, Any] = Field(description='JSON merge patch (RFC 7396) to apply to the request, e.g. {"quality": "balanced"}')
+    route: Route
+    eta_seconds: float | None = None
+    peak_vram_mb: int | None = None
+    status: CalibrationStatus | None = None
+    params: JobParams | None = None
+
+
 class JobError(Contract):
     code: str = Field(description="Stable machine code, e.g. `oom`, `engine_failed`, `cancelled`")
     message: str = Field(description="Cause and consequence in one sentence")
     retryable: bool = False
+    alternatives: list[Alternative] = Field(
+        default_factory=list, description="For `oom`: local ways to run the request that fit, each with its estimate"
+    )
 
 
 class Job(Contract):
@@ -857,6 +872,9 @@ class Estimate(Contract):
     tiers: list[TierEstimate] = Field(
         default_factory=list, description="One estimate per quality tier when asked for (`tiers=true`); empty otherwise"
     )
+    alternatives: list[Alternative] = Field(
+        default_factory=list, description="For an infeasible request: local ways to run it that fit, each with its estimate"
+    )
     cost_eur: float | None = None
     requires_approval: bool = False
     reasons: list[str] = Field(default_factory=list)
@@ -915,6 +933,13 @@ class ProvenanceClient(Contract):
     agent: str | None = None
 
 
+class ProvenanceParent(Contract):
+    """An input asset the output was made from, with the role it had in the job."""
+
+    sha256: Sha256
+    role: InputRole | None = Field(default=None, description="null in records of releases before input roles")
+
+
 class Provenance(Contract):
     """Sidecar record of one asset. Field order follows the spec; missing values stay null."""
 
@@ -931,9 +956,17 @@ class Provenance(Contract):
     loras: list[ProvenanceLora] = Field(default_factory=list)
     host: ProvenanceHost | None = None
     created_at: datetime
-    parents: list[Sha256] = Field(default_factory=list)
+    parents: list[ProvenanceParent] = Field(default_factory=list, description="The inputs the asset was made from, with their roles")
     job_id: str | None = None
     client: ProvenanceClient | None = None
+
+    @field_validator("parents", mode="before")
+    @classmethod
+    def _parent_objects(cls, value: Any) -> Any:
+        """Records of earlier releases list bare hashes; they read as parents without a role."""
+        if isinstance(value, list):
+            return [{"sha256": item} if isinstance(item, str) else item for item in value]
+        return value
 
 
 class Asset(Contract):
@@ -944,11 +977,29 @@ class Asset(Contract):
     job_id: str | None = None
     created_at: datetime
     provenance: Provenance
+    favourite: bool = False
+    poster: bool = Field(default=False, description="A video with a poster frame: GET /assets/{sha256}/poster serves it as a JPEG")
+
+
+class LibraryTotals(Contract):
+    count: int = Field(ge=0, description="Assets in the Library, whatever the filters")
+    size_bytes: int = Field(ge=0)
 
 
 class AssetList(Contract):
     items: list[Asset]
     next_cursor: str | None = None
+    totals: LibraryTotals | None = Field(default=None, description="The whole Library's size, for its header")
+
+
+class AssetPatch(Contract):
+    favourite: bool | None = None
+
+
+class MediaKind(StrEnum):
+    IMAGE = "image"
+    VIDEO = "video"
+    AUDIO = "audio"
 
 
 # --------------------------------------------------------------------------- hosts, approvals
