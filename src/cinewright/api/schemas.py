@@ -173,6 +173,38 @@ class ShutdownStarted(Contract):
     requeued: int = Field(ge=0, description="Running jobs returned to the queue; they run again after the next start")
 
 
+class UpdateCheckResult(StrEnum):
+    """Result of the last check for a newer stable release (#9)."""
+
+    UP_TO_DATE = "up_to_date"  # the running version is the newest stable release, or newer
+    READY = "ready"  # a newer release is downloaded and verified; "Install update" starts its setup
+    REFUSED = "refused"  # the release or the downloaded installer failed a check (version, SHA-256, build provenance)
+    FAILED = "failed"  # the check could not complete, e.g. no connection; the next check tries again
+
+
+class UpdateStatus(Contract):
+    """The update check (#9): newer stable releases from GitHub, downloaded and verified into the data folder."""
+
+    enabled: bool = Field(description="Whether this Cinewright checks for updates: only a Windows installation started by its launcher")
+    last_check_at: datetime | None = Field(default=None, description="When Cinewright last checked for a newer release; null = never")
+    last_check_result: UpdateCheckResult | None = Field(default=None, description="null = never checked")
+    detail: str | None = Field(default=None, description="The last check's result in one or two sentences")
+    latest_version: str | None = Field(default=None, description="The newest stable release the last check found")
+    ready_version: str | None = Field(
+        default=None,
+        description="The newer version whose verified installer waits in the data folder; `POST /system/update/install` "
+        "starts it. null = no update ready",
+    )
+
+
+class UpdateInstallRequest(Contract):
+    """Body of `POST /system/update/install`. Empty, but required as JSON, so a browser cannot send it without a preflight."""
+
+
+class UpdateInstallStarted(Contract):
+    version: str = Field(description="The version whose setup wizard was started")
+
+
 class SystemInfo(Contract):
     name: Literal["Cinewright"] = "Cinewright"
     version: str
@@ -180,6 +212,7 @@ class SystemInfo(Contract):
     data_dir: str
     bind: str = Field(description="host:port the API listens on")
     engines: list[EngineInfo]
+    update: UpdateStatus = Field(description="The update check: whether it runs here, the last check and a ready update (#9)")
 
 
 class Health(Contract):

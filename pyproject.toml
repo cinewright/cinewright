@@ -27,6 +27,9 @@ dependencies = [
     "psutil>=6.1",
     "httpx>=0.28",
     "mcp>=2.3,<3",
+    # Update check (#9): PEP 440 version order, and build provenance verified against the public-good Sigstore instance.
+    "packaging>=24",
+    "sigstore>=4.6,<5",
 ]
 
 [project.optional-dependencies]

@@ -666,6 +666,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/update/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Install Update
+         * @description Start the setup wizard of the update the last check downloaded and verified (#9), and nothing else.
+         *
+         *     The installer's SHA-256 is checked again right before it starts; the wizard then asks this Cinewright to quit. 409
+         *     when no update is ready, when the downloaded installer is missing or changed (also recorded as the last check's
+         *     result), or when this Cinewright does not check for updates. Like shutdown, it needs a JSON body, so a browser can
+         *     send it only from the web UI's own origin.
+         */
+        post: operations["installUpdate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/worker/heartbeat": {
         parameters: {
             query?: never;
@@ -2128,6 +2153,8 @@ export interface components {
              * @constant
              */
             name: "Cinewright";
+            /** @description The update check: whether it runs here, the last check and a ready update (#9) */
+            update: components["schemas"]["UpdateStatus"];
             /** Version */
             version: string;
         };
@@ -2144,6 +2171,58 @@ export interface components {
              * @enum {string}
              */
             variant: "bf16" | "int8";
+        };
+        /**
+         * UpdateCheckResult
+         * @description Result of the last check for a newer stable release (#9).
+         * @enum {string}
+         */
+        UpdateCheckResult: "up_to_date" | "ready" | "refused" | "failed";
+        /**
+         * UpdateInstallRequest
+         * @description Body of `POST /system/update/install`. Empty, but required as JSON, so a browser cannot send it without a preflight.
+         */
+        UpdateInstallRequest: Record<string, never>;
+        /** UpdateInstallStarted */
+        UpdateInstallStarted: {
+            /**
+             * Version
+             * @description The version whose setup wizard was started
+             */
+            version: string;
+        };
+        /**
+         * UpdateStatus
+         * @description The update check (#9): newer stable releases from GitHub, downloaded and verified into the data folder.
+         */
+        UpdateStatus: {
+            /**
+             * Detail
+             * @description The last check's result in one or two sentences
+             */
+            detail?: string | null;
+            /**
+             * Enabled
+             * @description Whether this Cinewright checks for updates: only a Windows installation started by its launcher
+             */
+            enabled: boolean;
+            /**
+             * Last Check At
+             * @description When Cinewright last checked for a newer release; null = never
+             */
+            last_check_at?: string | null;
+            /** @description null = never checked */
+            last_check_result?: components["schemas"]["UpdateCheckResult"] | null;
+            /**
+             * Latest Version
+             * @description The newest stable release the last check found
+             */
+            latest_version?: string | null;
+            /**
+             * Ready Version
+             * @description The newer version whose verified installer waits in the data folder; `POST /system/update/install` starts it. null = no update ready
+             */
+            ready_version?: string | null;
         };
         /** WorkerEvent */
         WorkerEvent: {
@@ -4336,6 +4415,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ShutdownStarted"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    installUpdate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateInstallRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateInstallStarted"];
                 };
             };
             /** @description Conflict */

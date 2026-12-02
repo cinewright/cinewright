@@ -1,0 +1,80 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+
+import type { Schemas } from '../api/client';
+import { ProblemAnswer, stubApi } from '../test/api';
+import { UpdatePanel } from './UpdatePanel';
+
+const READY: Schemas['SystemInfo'] = {
+  name: 'Cinewright',
+  version: '0.3.0',
+  api_version: '1',
+  data_dir: 'C:\\Users\\me\\AppData\\Local\\Cinewright',
+  bind: '127.0.0.1:8737',
+  engines: [],
+  update: {
+    enabled: true,
+    last_check_at: '2026-12-02T10:00:00.123456+00:00',
+    last_check_result: 'ready',
+    detail: 'Cinewright 0.4.0 is downloaded and verified; Install update starts its setup.',
+    latest_version: '0.4.0',
+    ready_version: '0.4.0',
+  },
+};
+
+const REFUSED_DETAIL = 'The downloaded installer of Cinewright 0.4.0 has changed since it was verified, so it was not started. The next check downloads it again.';
+
+describe('UpdatePanel', () => {
+  it('shows the version, the last check and the ready update', async () => {
+    stubApi({ 'GET /api/v1/system': () => READY });
+    render(<UpdatePanel />);
+
+    expect(await screen.findByText('0.3.0')).toBeTruthy();
+    expect(screen.getByText('Update downloaded and verified · 2026-12-02T10:00:00+00:00')).toBeTruthy();
+    expect(screen.getByText('Update ready: 0.4.0')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Install update' })).toBeTruthy();
+  });
+
+  it('starts the setup with an empty JSON body', async () => {
+    const calls = stubApi({ 'GET /api/v1/system': () => READY, 'POST /api/v1/system/update/install': () => ({ version: '0.4.0' }) });
+    render(<UpdatePanel />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Install update' }));
+
+    expect(await screen.findByText('The setup of Cinewright 0.4.0 is starting.')).toBeTruthy();
+    const posts = calls.filter((call) => call.method === 'POST');
+    expect(posts.map((call) => [call.path, call.body])).toStrictEqual([['/api/v1/system/update/install', {}]]);
+    expect((screen.getByRole('button', { name: 'Install update' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('says so when the installer changed and was refused', async () => {
+    let system = READY;
+    stubApi({
+      'GET /api/v1/system': () => system,
+      'POST /api/v1/system/update/install': () => {
+        system = {
+          ...READY,
+          update: { ...READY.update, last_check_result: 'refused', detail: REFUSED_DETAIL, ready_version: null },
+        };
+        return new ProblemAnswer(409, 'Conflict', REFUSED_DETAIL);
+      },
+    });
+    render(<UpdatePanel />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Install update' }));
+
+    expect(await screen.findByText('The update was not started')).toBeTruthy();
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Install update' })).toBeNull());
+    expect(screen.getByText(/^Update refused · /)).toBeTruthy();
+    expect(screen.getAllByText(REFUSED_DETAIL).length).toBeGreaterThan(0);
+  });
+
+  it('says when the update check does not run', async () => {
+    stubApi({ 'GET /api/v1/system': () => ({ ...READY, update: { enabled: false } }) });
+    render(<UpdatePanel />);
+
+    expect(await screen.findByText('The update check runs only in the installed app on Windows.')).toBeTruthy();
+    expect(screen.getByText('Never')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Install update' })).toBeNull();
+  });
+});

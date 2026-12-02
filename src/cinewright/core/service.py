@@ -53,6 +53,7 @@ from cinewright.api.schemas import (
     SettingsPatch,
     SystemEvent,
     SystemInfo,
+    UpdateInstallStarted,
     WorkerEvents,
     WorkerEventsAck,
     WorkerRegistered,
@@ -74,6 +75,10 @@ class CoreService(Protocol):
 
     def begin_shutdown(self) -> int:
         """Grant no more leases and return running jobs to the queue; returns how many were requeued."""
+        ...
+
+    def install_update(self) -> UpdateInstallStarted:
+        """Start the verified update's setup wizard after checking its SHA-256 again (#9); Conflict when none is ready."""
         ...
 
     # agent tokens (MCP)

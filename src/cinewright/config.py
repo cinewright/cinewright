@@ -3,6 +3,7 @@
   CINEWRIGHT_HOME   data directory (default: see `cinewright.paths.default_home`)
   CINEWRIGHT_HOST   bind address (default 127.0.0.1)
   CINEWRIGHT_PORT   port (default 8737)
+  CINEWRIGHT_UPDATE_CHECK  `0` turns the update check of an installation off (default on)
 
 Read at call time, never at import time, so tests can point `CINEWRIGHT_HOME` at a temp dir.
 """
@@ -20,6 +21,8 @@ from cinewright.paths import DataPaths, default_home
 ENV_HOME = "CINEWRIGHT_HOME"
 ENV_HOST = "CINEWRIGHT_HOST"
 ENV_PORT = "CINEWRIGHT_PORT"
+# `0` keeps an installed Cinewright from checking for updates (#9); the installer smoke test sets it for its temporary core.
+ENV_UPDATE_CHECK = "CINEWRIGHT_UPDATE_CHECK"
 # The core hands its URL and its per-start enrollment token to the worker processes it spawns in these variables.
 ENV_CORE_URL = "CINEWRIGHT_CORE_URL"
 ENV_ENROLLMENT_TOKEN = "CINEWRIGHT_ENROLLMENT_TOKEN"  # noqa: S105 - variable name, not a secret

@@ -219,6 +219,19 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return path
 
 
+@pytest.fixture(autouse=True)
+def no_update_side_effects(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The update check (#9) never reaches GitHub nor starts an installer in tests; tests inject fakes instead."""
+    from cinewright.core import updates
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("tests never reach the network nor start an installer")
+
+    monkeypatch.setattr(updates, "network_transport", refuse)
+    monkeypatch.setattr(updates, "start_installer", refuse)
+    monkeypatch.delenv("CINEWRIGHT_UPDATE_CHECK", raising=False)
+
+
 @pytest.fixture
 def registry_dir(tmp_path: Path) -> Path:
     directory = tmp_path / "registry"

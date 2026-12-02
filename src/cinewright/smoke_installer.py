@@ -48,7 +48,7 @@ from typing import IO, Any, Protocol, TextIO
 
 import httpx
 
-from cinewright.config import ENV_HOME, ENV_HOST, ENV_PORT
+from cinewright.config import ENV_HOME, ENV_HOST, ENV_PORT, ENV_UPDATE_CHECK
 from cinewright.smoke import API, ENGINE_ID, HTTP_TIMEOUT_S, SMOKE_JOBS, CannotRun, SmokeRun, problem_text, run_guarded, say, sentence
 
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Cinewright"  # below HKEY_CURRENT_USER
@@ -450,6 +450,7 @@ class InstallerRun:
         url = f"http://127.0.0.1:{port}"
         env = {name: value for name, value in os.environ.items() if name.upper() != ENV_HOST}
         env[ENV_HOME], env[ENV_PORT] = str(self.data_dir), str(port)
+        env[ENV_UPDATE_CHECK] = "0"  # the temporary installation must not download another release (#9)
         self.say(f"Starting the installed Cinewright on {url} with its data in {self.data_dir} ...")
         try:
             self.core = self.host.start_core(python, env, self.install_dir)
