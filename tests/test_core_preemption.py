@@ -1,7 +1,8 @@
 """Preemption, requeue, bundling by model and retry backoff in the scheduler (#6), on the Core without HTTP.
 
 The tests act as the worker: they lease jobs, read the heartbeat and events acknowledgements, and report a preempted
-job as the worker loop does (code `preempted`, retryable). `test_e2e_preemption.py` runs the same with the mock engine.
+job as the worker loop does (code `preempted`, retryable). `test_e2e_preemption.py` runs preemption and bundling end to
+end with the worker loop and the mock engine.
 """
 
 from __future__ import annotations

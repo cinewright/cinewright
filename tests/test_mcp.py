@@ -175,6 +175,14 @@ async def test_each_tool_calls_its_api_route(api):
 
 
 @pytest.mark.anyio
+async def test_submit_passes_a_batch_priority_on(api):
+    # An MCP job is interactive unless the agent picks `batch` (#6), which then queues behind the user's jobs.
+    app = make_app(api)
+    await call(app, "submit", {"request": {**REQUEST, "priority": "batch"}})
+    assert json.loads(api.requests[-1].content)["priority"] == "batch"
+
+
+@pytest.mark.anyio
 async def test_content_url_follows_the_core_url(api):
     other_port = build_mcp_app(httpx.AsyncClient(transport=httpx.MockTransport(api), base_url="http://127.0.0.1:9100"))
     assert (await call(other_port, "fetch_asset", {"sha256": SHA}))["content_url"].startswith("http://127.0.0.1:9100/api/v1/assets/")

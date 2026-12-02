@@ -318,6 +318,7 @@ class WorkerLoop:
             terminal = status.state in TERMINAL_STATES
             if pending and (terminal or time.monotonic() - last_flush >= self.event_interval):
                 cancel, preempt = self._flush(job, pending, engine_job_id, terminal)
+                preempt = preempt and not terminal  # an engine failure that already happened stays what it was
                 if reason is None and (cancel or preempt):
                     reason = CANCELLED if cancel else PREEMPTED
                 last_flush = time.monotonic()

@@ -1,9 +1,10 @@
-"""Preemption end to end over real HTTP with the mock engine (#6): the two CI checks of the issue's Acceptance.
+"""Preemption and bundling end to end over real HTTP with the mock engine (#6), including the issue's two CI checks.
 
 The real app runs on uvicorn with the real registry (`live_core` of `test_e2e_mock`), and an in-process worker loop
 drives the mock adapter as a stand-in for Wan2GP, with steps slow enough that a job runs for a few seconds. A batch
 job runs; an interactive job arrives; the batch job stops at its next step boundary, goes back to the queue, runs again
-from its first step after the interactive job and succeeds, also after being interrupted `MAX_ATTEMPTS` times.
+from its first step after the interactive job and succeeds, also after being interrupted `MAX_ATTEMPTS` times. Batch
+jobs of the quantization the worker runs go before an older batch job of another one.
 """
 
 from __future__ import annotations
@@ -61,8 +62,15 @@ def worker(live_core: LiveCore, tmp_path) -> Iterator[None]:
         thread.join(timeout=20)
 
 
-def submit(live_core: LiveCore, priority: str, steps: int) -> str:
-    body = {"capability": "t2i", "prompt": f"a {priority} lighthouse", "model": MODEL, "priority": priority, "params": {"steps": steps}}
+def submit(live_core: LiveCore, priority: str, steps: int, quant: str = QUANT) -> str:
+    body = {
+        "capability": "t2i",
+        "prompt": f"a {priority} lighthouse",
+        "model": MODEL,
+        "quant": quant,
+        "priority": priority,
+        "params": {"steps": steps},
+    }
     response = live_core.http.post(f"{API}/jobs", json=body)
     assert response.status_code == 202, response.text
     return response.json()["id"]
@@ -146,3 +154,16 @@ def test_a_batch_job_interrupted_max_attempts_times_still_runs_again_and_succeed
     assert runs(events)[-1][0] == 1 and runs(events)[-1][-1] == BATCH_STEPS
     attempts = live_core.core.db.query_one("SELECT attempts FROM jobs WHERE id = ?", (batch_id,))["attempts"]
     assert attempts == 1  # the interruptions did not count
+
+
+def test_batch_jobs_of_the_model_the_worker_runs_go_before_older_batch_jobs_of_another_model(live_core, worker):
+    # Two quantizations of Z-Image Turbo, which the mock engine serves alike: two models for the engine to switch between.
+    mark_installed(live_core.core, (MODEL, "bf16"))
+    first_int8 = submit(live_core, "batch", 4)
+    wait_until_running_at_step(live_core, first_int8, 1)
+    bf16 = submit(live_core, "batch", 2, quant="bf16")
+    second_int8 = submit(live_core, "batch", 2)
+    jobs = wait_for_end(live_core, first_int8, bf16, second_int8)
+    assert all(job.state == JobState.SUCCEEDED for job in jobs)
+    order = [job.id for job in sorted(jobs, key=lambda job: job.started_at)]
+    assert order == [first_int8, second_int8, bf16]  # int8 stays loaded; the older bf16 job comes after
