@@ -15,7 +15,7 @@ from conftest import API, BASE_URL, no_network
 from fastapi.testclient import TestClient
 from test_core_modelstore import Env, fixture_registry
 
-from cinewright.api.schemas import Capability, HardwareProfile, HostRecommendation, RecommendationList
+from cinewright.api.schemas import Capability, HardwareProfile, HostRecommendation, InstallState, RecommendationList
 from cinewright.app import create_app
 from cinewright.config import Config
 from cinewright.core.clock import to_iso
@@ -183,7 +183,8 @@ def test_files_already_in_the_store_need_no_space():
     full = run("rtx-16gb-ram-64gb")
 
     # Once the recommended models are installed, free disk dropped, but nothing is left to download: the choice holds.
-    rec = run("rtx-16gb-ram-64gb", free=5 * GB, missing_bytes=lambda files: 0, installed={(LTX, "bf16"), (Z_IMAGE, "bf16")})
+    states = {(LTX, "bf16"): InstallState.INSTALLED, (Z_IMAGE, "bf16"): InstallState.INSTALLED}
+    rec = run("rtx-16gb-ram-64gb", free=5 * GB, missing_bytes=lambda files: 0, install_states=states)
     assert choices(rec) == choices(full)
     assert rec.download_bytes == 0 and rec.shortfall_bytes == 0
     assert all(install.installed for install in rec.installs)
@@ -238,6 +239,16 @@ def test_two_hosts_get_one_recommendation_each_local_free_disk_read_now_remote_f
     assert choices(local)["t2v"] == (LTX, "bf16", True) and local.text_encoder_variant == "int8"
     assert choices(remote)["t2v"] == (LTX, "bf16", True) and remote.text_encoder_variant == "bf16"
     assert not any(install.installed for item in items for install in item.installs)
+
+
+def test_the_local_recommendation_reports_the_install_state_of_each_recommended_quantization(local_core):
+    local_core.db.execute("INSERT INTO installed_models (model_id, quant, state) VALUES (?, 'bf16', 'downloading')", (LTX,))
+    local_core.db.execute("INSERT INTO installed_models (model_id, quant, state) VALUES (?, 'bf16', 'installed')", (Z_IMAGE,))
+
+    local = local_core.recommendations().items[0]
+
+    states = {(i.model_id, i.quant): (i.install_state, i.installed) for i in local.installs}
+    assert states == {(LTX, "bf16"): (InstallState.DOWNLOADING, False), (Z_IMAGE, "bf16"): (InstallState.INSTALLED, True)}
 
 
 def test_get_recommendations_serves_them(local_core):

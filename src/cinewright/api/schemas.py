@@ -871,6 +871,11 @@ class RecommendedInstall(Contract):
     capabilities: list[Capability] = Field(description="The recommended capabilities it serves")
     size_bytes: int = Field(description="Its files with its shared files in the host's text encoder variant, each counted once")
     installed: bool = Field(description="Installed and complete in the host's model store (only the local host has one)")
+    install_state: InstallState = Field(
+        default=InstallState.ABSENT,
+        description="Its state in the host's model store, as `GET /models` shows it: `downloading` while an install runs or waits for "
+        "another download; `absent` on hosts without a model store of this core",
+    )
 
 
 class HostRecommendation(Contract):

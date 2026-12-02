@@ -342,7 +342,8 @@ export function ModelsView() {
   const items = models.data?.items ?? [];
   const local = hosts.data?.items.find((host) => host.kind === 'local');
   const localRecommendation = recommendations.data?.items.find((item) => item.host_id === local?.id) ?? null;
-  const otherRecommendations = (recommendations.data?.items ?? []).filter((item) => item.host_id !== local?.id);
+  // Only once the hosts tell which one is local, so the local host never shows up as another one.
+  const otherRecommendations = local ? (recommendations.data?.items ?? []).filter((item) => item.host_id !== local.id) : [];
   const isRecommended = (model: ModelSummary, quant: Quant) =>
     localRecommendation?.installs.some((item) => item.model_id === model.id && item.quant === quant.quant) ?? false;
   const switchState = local?.text_encoder_switch ?? null;

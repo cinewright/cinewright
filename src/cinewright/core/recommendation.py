@@ -31,7 +31,7 @@ The rule, with its thresholds below:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 
 from cinewright.api.schemas import (
@@ -39,6 +39,7 @@ from cinewright.api.schemas import (
     CapabilityRecommendation,
     HardwareProfile,
     HostRecommendation,
+    InstallState,
     ModelDescriptor,
     Quantization,
     RecommendedInstall,
@@ -199,15 +200,16 @@ def recommend(
     free_disk_bytes: int,
     free_disk_measured: bool,
     stored_variant: str | None = None,
-    installed: Collection[tuple[str, str]] = (),
+    install_states: Mapping[tuple[str, str], InstallState] | None = None,
     missing_bytes: MissingBytes = _all_bytes,
 ) -> HostRecommendation:
     """Apply the rule (module docstring) to one host.
 
     `free_disk_bytes` is the free space of the drive of the host's model store. `stored_variant` is the host's chosen text
-    encoder variant (None while not chosen), with which its installs download. `installed` names the quantizations
-    (model id, quantization) installed on the host, and `missing_bytes` measures what of the given files still has to be
-    downloaded; by default everything, for a host whose store the core cannot see.
+    encoder variant (None while not chosen), with which its installs download. `install_states` gives the state of the
+    quantizations (model id, quantization) in the host's model store, absent when left out, and `missing_bytes`
+    measures what of the given files still has to be downloaded; by default everything, for a host whose store the
+    core cannot see.
     """
     vram_mb = max((gpu.vram_total_mb for gpu in profile.gpus), default=0)
     ram_mb = profile.ram_total_mb
@@ -274,6 +276,7 @@ def recommend(
         if pick is None:
             continue
         quant = pick.option.quant.id
+        state = (install_states or {}).get((model.id, quant), InstallState.ABSENT)
         installs.append(
             RecommendedInstall(
                 model_id=model.id,
@@ -281,7 +284,8 @@ def recommend(
                 quant=quant,
                 capabilities=[capability for capability in CAPABILITIES if chosen.get(capability) is pick],
                 size_bytes=_all_bytes(plan_files(registry, model.id, quant, install_variant)),
-                installed=(model.id, quant) in installed,
+                installed=state == InstallState.INSTALLED,
+                install_state=state,
             )
         )
     return HostRecommendation(

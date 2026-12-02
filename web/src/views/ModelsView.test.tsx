@@ -563,8 +563,8 @@ function recommendation(hostId: string, hostName: string, variant: 'int8' | 'bf1
       { capability: 'i2v', model_id: null, quant: null, offload: false, reason: 'No model that offers i2v is expected to run here.' },
     ],
     installs: [
-      { model_id: 'wan-2.2-t2v-14b', model_name: T2V.name, quant: 'int8', capabilities: ['t2v'], size_bytes: 28 * GiB, installed: true },
-      { model_id: 'z-image-turbo', model_name: 'Z-Image Turbo 6B', quant: 'int8', capabilities: ['t2i'], size_bytes: 10 * GiB, installed: false },
+      { model_id: 'wan-2.2-t2v-14b', model_name: T2V.name, quant: 'int8', capabilities: ['t2v'], size_bytes: 28 * GiB, installed: true, install_state: 'installed' },
+      { model_id: 'z-image-turbo', model_name: 'Z-Image Turbo 6B', quant: 'int8', capabilities: ['t2i'], size_bytes: 10 * GiB, installed: false, install_state: 'absent' },
     ],
     text_encoder_variant: variant,
     text_encoder_reason: `The text encoders fit, so ${variant}.`,

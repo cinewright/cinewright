@@ -814,7 +814,10 @@ class Core:
             free_disk_bytes=self._free_disk(self.paths.models_dir),
             free_disk_measured=True,
             stored_variant=variant,
-            installed=self.models.installed(),
+            install_states={
+                (row["model_id"], row["quant"]): InstallState(row["state"])
+                for row in self.db.query("SELECT model_id, quant, state FROM installed_models")
+            },
             missing_bytes=self.models.missing_bytes,
         )
 

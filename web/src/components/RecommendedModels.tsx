@@ -24,8 +24,13 @@ export function recommendationPending(recommendation: HostRecommendation | undef
   return (recommendation?.installs ?? []).some((install) => !install.installed);
 }
 
+/** The latest `model` event is newer than the recommendation, which knows installs that run or wait for another download. */
+function stateOf(install: Install, live: ModelInstall | undefined): Schemas['InstallState'] {
+  return install.installed ? 'installed' : (live?.install_state ?? install.install_state ?? 'absent');
+}
+
 function InstallStatus({ install, live }: { install: Install; live: ModelInstall | undefined }) {
-  const state = install.installed ? 'installed' : (live?.install_state ?? 'absent');
+  const state = stateOf(install, live);
   if (state === 'installed') return <Light state="ok" word="Installed" />;
   if (state === 'failed') return <Light state="fail" word="Install failed" detail={live?.error?.message ?? null} />;
   if (state === 'downloading') {
@@ -61,9 +66,11 @@ export function RecommendedModels({
   });
 
   const liveOf = (install: Install) => live.get(keyOf(install.model_id, install.quant));
-  const toInstall = (recommendation?.installs ?? []).filter(
-    (install) => !install.installed && liveOf(install)?.install_state !== 'downloading',
-  );
+  // An install that runs, or waits behind another download, needs no new request.
+  const toInstall = (recommendation?.installs ?? []).filter((install) => {
+    const state = stateOf(install, liveOf(install));
+    return state !== 'installed' && state !== 'downloading';
+  });
   const shortfall = recommendation?.shortfall_bytes ?? 0;
 
   const installAll = async () => {

@@ -3338,6 +3338,11 @@
             "title": "Capabilities",
             "type": "array"
           },
+          "install_state": {
+            "$ref": "#/components/schemas/InstallState",
+            "default": "absent",
+            "description": "Its state in the host's model store, as `GET /models` shows it: `downloading` while an install runs or waits for another download; `absent` on hosts without a model store of this core"
+          },
           "installed": {
             "description": "Installed and complete in the host's model store (only the local host has one)",
             "title": "Installed",

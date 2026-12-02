@@ -391,8 +391,17 @@ const RECOMMENDATION: HostRecommendation = {
       capabilities: ['t2v', 'i2v'],
       size_bytes: 56.5 * GB,
       installed: false,
+      install_state: 'absent',
     },
-    { model_id: 'z-image-turbo', model_name: 'Z-Image Turbo 6B', quant: 'bf16', capabilities: ['t2i'], size_bytes: 15.7 * GB, installed: false },
+    {
+      model_id: 'z-image-turbo',
+      model_name: 'Z-Image Turbo 6B',
+      quant: 'bf16',
+      capabilities: ['t2i'],
+      size_bytes: 15.7 * GB,
+      installed: false,
+      install_state: 'absent',
+    },
   ],
   text_encoder_variant: 'int8',
   text_encoder_reason: 'The largest bf16 text encoder does not fit into the VRAM, so int8.',
@@ -449,7 +458,7 @@ describe('SetupView recommended models', () => {
     let installed = false;
     const { installs, source } = renderRecommended(() => ({
       ...RECOMMENDATION,
-      installs: RECOMMENDATION.installs.map((install) => ({ ...install, installed })),
+      installs: RECOMMENDATION.installs.map((install) => ({ ...install, installed, install_state: installed ? ('installed' as const) : ('absent' as const) })),
       download_bytes: installed ? 0 : RECOMMENDATION.download_bytes,
     }));
     fireEvent.click(await screen.findByRole('button', { name: 'Install recommended models' }));
@@ -482,11 +491,41 @@ describe('SetupView recommended models', () => {
   });
 
   it('shows the calibration result instead of the recommendation once a recommended model was measured', async () => {
-    renderRecommended(() => ({ ...RECOMMENDATION, installs: RECOMMENDATION.installs.map((install) => ({ ...install, installed: true })) }), [
+    renderRecommended(() => ({ ...RECOMMENDATION, installs: RECOMMENDATION.installs.map((install) => ({ ...install, installed: true, install_state: 'installed' as const })) }), [
       { ...MEASURED, quant: 'bf16' },
     ]);
     const panel = await screen.findByRole('region', { name: 'Recommended models' });
     await within(panel).findByText('Runs');
     expect(within(panel).getAllByText('Recommended (not measured)')).toHaveLength(2); // LTX-2.3 was never measured
+  });
+});
+
+describe('SetupView recommended models opened during an install', () => {
+  it('installs only what is not downloading yet, also when the download sent no event since the view opened', async () => {
+    // LTX-2.3 waits behind another download, which sends no progress events; Z-Image is not installed.
+    const { installs } = renderRecommended(() => ({
+      ...RECOMMENDATION,
+      installs: RECOMMENDATION.installs.map((install) =>
+        install.model_id === 'ltx-2.3-distilled-22b' ? { ...install, install_state: 'downloading' as const } : install,
+      ),
+    }));
+    const panel = await screen.findByRole('region', { name: 'Recommended models' });
+    await within(panel).findByText('Downloading');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Install recommended models' }));
+    await waitFor(() => expect(installs()).toStrictEqual(['/api/v1/models/z-image-turbo/install bf16']));
+  });
+
+  it('offers no install while every recommended model is downloading', async () => {
+    const { installs } = renderRecommended(() => ({
+      ...RECOMMENDATION,
+      installs: RECOMMENDATION.installs.map((install) => ({ ...install, install_state: 'downloading' as const })),
+    }));
+    const panel = await screen.findByRole('region', { name: 'Recommended models' });
+    expect(await within(panel).findAllByText('Downloading')).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: 'Install recommended models' })).toBeNull();
+    expect(installs()).toStrictEqual([]);
+    // Calibrating waits for the downloads.
+    expect(screen.getByRole('button', { name: 'Calibrate' }).className).toContain('cw-btn--secondary');
   });
 });

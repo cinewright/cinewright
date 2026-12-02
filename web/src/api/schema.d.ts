@@ -2106,6 +2106,11 @@ export interface components {
              */
             capabilities: components["schemas"]["Capability"][];
             /**
+             * @description Its state in the host's model store, as `GET /models` shows it: `downloading` while an install runs or waits for another download; `absent` on hosts without a model store of this core
+             * @default absent
+             */
+            install_state: components["schemas"]["InstallState"];
+            /**
              * Installed
              * @description Installed and complete in the host's model store (only the local host has one)
              */
