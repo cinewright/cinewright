@@ -210,6 +210,8 @@ export const api = {
   system: (signal?: AbortSignal) => request<Schemas['SystemInfo']>('GET', '/api/v1/system', { signal }),
   /** Quit Cinewright: running jobs return to the queue; the core answers (202), then stops. */
   shutdown: () => request<Schemas['ShutdownStarted']>('POST', '/api/v1/system/shutdown', { body: {} }),
+  /** Start the verified update's setup wizard (#9); the core checks the installer's SHA-256 again first. */
+  installUpdate: () => request<Schemas['UpdateInstallStarted']>('POST', '/api/v1/system/update/install', { body: {} }),
   provisionEngine: (engineId: string) =>
     request<EngineInfo>('POST', '/api/v1/engines/{engine_id}/provision', { params: { engine_id: engineId } }),
   licenses: (signal?: AbortSignal) => request<Schemas['LicenseNotices']>('GET', '/api/v1/licenses', { signal }),

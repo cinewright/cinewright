@@ -15,6 +15,8 @@ from cinewright.api.schemas import (
     ShutdownRequest,
     ShutdownStarted,
     SystemInfo,
+    UpdateInstallRequest,
+    UpdateInstallStarted,
 )
 from cinewright.core.errors import Conflict
 
@@ -52,6 +54,24 @@ def shutdown_system(_: ShutdownRequest, core: Core, request: Request) -> Shutdow
     requeued = core.begin_shutdown()
     request_exit()  # uvicorn finishes this response before it stops
     return ShutdownStarted(requeued=requeued)
+
+
+@router.post(
+    "/system/update/install",
+    response_model=UpdateInstallStarted,
+    status_code=202,
+    operation_id="installUpdate",
+    responses={409: PROBLEM_RESPONSE},
+)
+def install_update(_: UpdateInstallRequest, core: Core) -> UpdateInstallStarted:
+    """Start the setup wizard of the update the last check downloaded and verified (#9), and nothing else.
+
+    The installer's SHA-256 is checked again right before it starts; the wizard then asks this Cinewright to quit. 409
+    when no update is ready, when the downloaded installer is missing or changed (also recorded as the last check's
+    result), or when this Cinewright does not check for updates. Like shutdown, it needs a JSON body, so a browser can
+    send it only from the web UI's own origin.
+    """
+    return core.install_update()
 
 
 @router.post(

@@ -9,6 +9,8 @@ development checkout, keeps running, and the launcher only opens the browser. `-
 
 `--quit` asks a running core to stop (`POST /api/v1/system/shutdown`) and waits until it no longer answers. It never
 starts a core. Setup and the uninstaller run it before they close what is left by force (installer/cinewright.nsi).
+Run from an installation, the core checks for updates (`create_app(install_dir=...)`, #9) unless
+`CINEWRIGHT_UPDATE_CHECK=0`.
 """
 
 from __future__ import annotations
@@ -34,7 +36,7 @@ import uvicorn
 
 from cinewright import __version__
 from cinewright.api.schemas import API_PREFIX
-from cinewright.config import Config, load_config
+from cinewright.config import ENV_UPDATE_CHECK, Config, load_config
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -391,10 +393,14 @@ def build_server(config: Config, app: FastAPI) -> uvicorn.Server:
 
 
 def serve(config: Config) -> bool:
-    """Run the core until it stops; False when it never finished starting (e.g. an invalid registry)."""
+    """Run the core until it stops; False when it never finished starting (e.g. an invalid registry).
+
+    Run from an installation, the core checks for updates (#9) unless `CINEWRIGHT_UPDATE_CHECK` is `0`.
+    """
     from cinewright.app import create_app
 
-    server = build_server(config, create_app(config=config, provision=True))
+    check = os.environ.get(ENV_UPDATE_CHECK, "").strip() != "0"
+    server = build_server(config, create_app(config=config, provision=True, install_dir=installation_dir() if check else None))
     threading.Thread(target=open_when_ready, args=(config,), name="open-browser", daemon=True).start()
     server.run()
     return server.started

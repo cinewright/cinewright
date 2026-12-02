@@ -280,9 +280,9 @@ class Downloader:
         progress: Callable[[int], None] | None = None,
         cancelled: Callable[[], bool] = lambda: False,
     ) -> Path:
-        """Download `url` to `target`. `size` is the exact pinned size; `max_bytes` only bounds a download without one."""
+        """Download `url` to `target`. `size` is the exact expected size; `max_bytes` bounds every download, also one with a size."""
         report = progress or (lambda done: None)
-        limit = size if size is not None else max_bytes
+        limit = min((bound for bound in (size, max_bytes) if bound is not None), default=None)
         if target.is_file():
             if (size is None or target.stat().st_size == size) and _file_sha256(target).hexdigest() == sha256:
                 report(target.stat().st_size)

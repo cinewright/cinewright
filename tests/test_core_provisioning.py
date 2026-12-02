@@ -949,6 +949,26 @@ def test_downloader_stops_at_max_bytes_without_a_pinned_size(tmp_path):
     assert target.read_bytes() == body
 
 
+def test_downloader_stops_at_max_bytes_also_with_a_size(tmp_path):
+    # A size taken from a server's own listing (an update's release) must not lift the bound.
+    body = b"x" * (3 * 1024 * 1024)
+    server = FakeServer()
+    server.files = {"https://example.test/setup.exe": body}
+    downloader = Downloader(httpx.MockTransport(server.handler))
+    seen = []
+    with pytest.raises(HashMismatch):
+        downloader.fetch(
+            "https://example.test/setup.exe",
+            tmp_path / "setup.exe",
+            sha256=sha256(body),
+            size=len(body),
+            max_bytes=1024,
+            progress=seen.append,
+        )
+    assert list(tmp_path.glob("setup.exe*")) == []
+    assert all(done <= 1024 for done in seen)
+
+
 # ---------------------------------------------------------------------- the process runner (real child processes)
 
 

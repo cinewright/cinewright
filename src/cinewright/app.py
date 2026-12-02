@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
@@ -36,6 +37,7 @@ from cinewright.core.core import Core
 from cinewright.core.errors import Unauthorized
 from cinewright.core.service import CoreService
 from cinewright.core.supervisor import WorkerSupervisor
+from cinewright.core.updates import Updater
 from cinewright.security import LocalOnlyMiddleware, is_api_path
 
 log = logging.getLogger(__name__)
@@ -196,6 +198,7 @@ def create_app(
     *,
     supervisor: WorkerSupervisor | None = None,
     provision: bool = False,
+    install_dir: Path | None = None,
 ) -> FastAPI:
     """`supervisor`, when given, runs the local worker from startup to shutdown (only with a `Core`).
 
@@ -203,6 +206,9 @@ def create_app(
     Without a `supervisor`, the core then starts the local worker from the provisioning record as soon as the
     engine is ready: at startup, or when a provisioning run (first run or retry) reaches ready. So the installed
     app starts no worker while provisioning runs or after it failed.
+
+    `install_dir`, the installation folder the launcher runs from, turns on the update check (#9) together with
+    `provision`, on Windows only: the core then checks GitHub for a newer stable release in the background.
     """
     config = config or getattr(core, "config", None) or load_config()
     mcp: Any = None
@@ -233,11 +239,17 @@ def create_app(
                     if not supervised:
                         current.run_local_worker_when_ready(config.base_url)
                         watching = True
+                    if install_dir is not None and sys.platform == "win32":
+                        current.updater = Updater(current.paths, clock=current.clock)
+                        current.updater.start()
             async with AsyncExitStack() as stack:
                 if mcp is not None:
                     await stack.enter_async_context(mcp.lifespan())
                 yield
         finally:
+            if isinstance(current, Core) and current.updater is not None:
+                await asyncio.to_thread(current.updater.stop)
+                current.updater = None
             # Shutdown order: stop granting leases, ask the worker to stop, kill it after the grace period.
             # uvicorn has closed its sockets by now, so a running job returns to the queue when its lease expires.
             if isinstance(current, Core) and (owned is not None or supervised or watching):

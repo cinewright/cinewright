@@ -116,6 +116,7 @@ from cinewright.api.schemas import (
     SystemInfo,
     TextEncoderSwitch,
     TierEstimate,
+    UpdateInstallStarted,
     WorkerEvents,
     WorkerEventsAck,
     WorkerHealth,
@@ -159,6 +160,7 @@ from cinewright.core.provisioning import EngineProvisioner, ProvisioningStatus, 
 from cinewright.core.registry import Registry
 from cinewright.core.scheduler import ACTIVE_STATES, LEASE_SECONDS, PREEMPTED, Scheduler, Tx, WorkerRecord, transition
 from cinewright.core.supervisor import WorkerLaunch, WorkerSupervisor
+from cinewright.core.updates import Updater, read_status
 from cinewright.db.database import Database
 from cinewright_worker.engines.wan2gp import FFMPEG_DIR
 
@@ -332,6 +334,7 @@ class Core:
         self._config_restarted = False  # restarted once since this start because WanGP's config was merged
         self._switch: TextEncoderSwitch | None = None  # the local host's text encoder switch: running, or failed
         self._last_eviction: ModelStoreEviction | None = None  # what the quota removed for the latest install that removed any
+        self.updater: Updater | None = None  # the update check (#9): set by the app's lifespan in an installation only
 
     def stop_leasing(self) -> None:
         """Grant no more leases, the first step of a shutdown; waiting long-polls return without a job."""
@@ -545,7 +548,18 @@ class Core:
     # ------------------------------------------------------------------ system
 
     def system_info(self) -> SystemInfo:
-        return SystemInfo(version=__version__, data_dir=str(self.paths.root), bind=self.config.bind, engines=[self._wan2gp_info()])
+        updater = self.updater
+        update = updater.status() if updater is not None else read_status(self.paths, enabled=False)
+        return SystemInfo(
+            version=__version__, data_dir=str(self.paths.root), bind=self.config.bind, engines=[self._wan2gp_info()], update=update
+        )
+
+    def install_update(self) -> UpdateInstallStarted:
+        """Start the ready update's setup wizard (#9) after checking the installer's SHA-256 again, and nothing else."""
+        updater = self.updater
+        if updater is None:
+            raise Conflict("This Cinewright does not check for updates; only the installed app on Windows does.", code="updates_off")
+        return UpdateInstallStarted(version=updater.install())
 
     def _wan2gp_info(self, status: ProvisioningStatus | None = None) -> EngineInfo:
         """The engine as provisioning reports it; once `ready`, `version` is the pinned commit."""

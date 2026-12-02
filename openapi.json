@@ -4154,6 +4154,10 @@
             "title": "Name",
             "type": "string"
           },
+          "update": {
+            "$ref": "#/components/schemas/UpdateStatus",
+            "description": "The update check: whether it runs here, the last check and a ready update (#9)"
+          },
           "version": {
             "title": "Version",
             "type": "string"
@@ -4163,7 +4167,8 @@
           "version",
           "data_dir",
           "bind",
-          "engines"
+          "engines",
+          "update"
         ],
         "title": "SystemInfo",
         "type": "object"
@@ -4306,6 +4311,121 @@
           "resolution"
         ],
         "title": "TierParams",
+        "type": "object"
+      },
+      "UpdateCheckResult": {
+        "description": "Result of the last check for a newer stable release (#9).",
+        "enum": [
+          "up_to_date",
+          "ready",
+          "refused",
+          "failed"
+        ],
+        "title": "UpdateCheckResult",
+        "type": "string"
+      },
+      "UpdateInstallRequest": {
+        "additionalProperties": false,
+        "description": "Body of `POST /system/update/install`. Empty, but required as JSON, so a browser cannot send it without a preflight.",
+        "properties": {},
+        "title": "UpdateInstallRequest",
+        "type": "object"
+      },
+      "UpdateInstallStarted": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "description": "The version whose setup wizard was started",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "title": "UpdateInstallStarted",
+        "type": "object"
+      },
+      "UpdateStatus": {
+        "additionalProperties": false,
+        "description": "The update check (#9): newer stable releases from GitHub, downloaded and verified into the data folder.",
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last check's result in one or two sentences",
+            "title": "Detail"
+          },
+          "enabled": {
+            "description": "Whether this Cinewright checks for updates: only a Windows installation started by its launcher",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "last_check_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When Cinewright last checked for a newer release; null = never",
+            "title": "Last Check At"
+          },
+          "last_check_result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UpdateCheckResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null = never checked, or the last check's `ready` before a restart, which the first check after it verifies again (`last_check_at` then still says when it ran)"
+          },
+          "latest_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The newest stable release the last check found",
+            "title": "Latest Version"
+          },
+          "ready_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The newer version whose verified installer waits in the data folder; `POST /system/update/install` starts it. null = no update ready",
+            "title": "Ready Version"
+          },
+          "setup_running": {
+            "default": false,
+            "description": "Whether the setup wizard `POST /system/update/install` started still runs (while its process has not ended, or for 10 minutes when it cannot be watched); another install request answers 409 `setup_running` meanwhile",
+            "title": "Setup Running",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "UpdateStatus",
         "type": "object"
       },
       "VideoNotice": {
@@ -7819,6 +7939,60 @@
           }
         },
         "summary": "Shutdown System",
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/api/v1/system/update/install": {
+      "post": {
+        "description": "Start the setup wizard of the update the last check downloaded and verified (#9), and nothing else.\n\nThe installer's SHA-256 is checked again right before it starts; the wizard then asks this Cinewright to quit. 409\nwhen no update is ready, when the downloaded installer is missing or changed (also recorded as the last check's\nresult), or when this Cinewright does not check for updates. Like shutdown, it needs a JSON body, so a browser can\nsend it only from the web UI's own origin.",
+        "operationId": "installUpdate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateInstallRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateInstallStarted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Install Update",
         "tags": [
           "system"
         ]
