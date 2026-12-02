@@ -394,14 +394,65 @@ def test_8_gb_vram_with_32_gb_ram_gets_no_video_model_for_lack_of_about_half_a_g
     assert choices(rec)["t2i"] == (Z_IMAGE, "bf16", True)
 
 
-def test_too_little_vram_for_any_model_names_the_vram_shortfall():
+def test_an_upgrade_is_not_suggested_when_the_store_with_both_quantizations_exceeds_the_quota():
+    registry = Registry.load()
+    # Z-Image bf16 and LTX-2.3 Q4_K_M are installed; Q8_0 would run too. Installing Q8_0 keeps Q4_K_M, so a quota between
+    # the set with Q8_0 in place of Q4_K_M and the store with both would make its quota step remove another model.
+    installed = [(Z_IMAGE, "bf16"), (LTX, "Q4_K_M")]
+    present = {f.key for model_id, quant in installed for f in plan_files(registry, model_id, quant, "int8")}
+
+    def missing(files):
+        return sum(f.size_bytes for f in files if f.key not in present)
+
+    states = {key: InstallState.INSTALLED for key in installed}
+    suggestion = "The larger Q8_0 is expected to run too"
+    in_place = download(registry, [(Z_IMAGE, "bf16"), (LTX, "Q8_0")], "int8")
+    both = download(registry, [*installed, (LTX, "Q8_0")], "int8")
+    assert in_place < both
+
+    def t2v_reason(quota: int) -> str:
+        rec = run("rtx-16gb-ram-64gb", stored_variant="int8", missing_bytes=missing, install_states=states, quota_bytes=quota)
+        assert choices(rec)["t2v"] == (LTX, "Q4_K_M", True)
+        return reasons(rec)["t2v"]
+
+    assert suggestion not in t2v_reason(in_place)
+    assert suggestion not in t2v_reason(both - 1)
+    assert suggestion in t2v_reason(both)
+
+
+def smallest_ltx() -> tuple[int, int]:
+    """LTX-2.3 Q4_K_M's weights and its int8 text encoder, in MB."""
+    registry = Registry.load()
+    q4 = next(q for q in registry.get(LTX).quantizations if q.id == "Q4_K_M")
+    encoder = max(f.size_bytes for c in registry.requirements(LTX) for f in c.files if f.variant == "int8") // MIB
+    return sum(f.size_bytes for f in q4.files) // MIB, encoder
+
+
+def with_memory(vram_mb: int, ram_mb: int) -> HostRecommendation:
     host = profile("rtx-8gb-ram-32gb")
-    small = host.model_copy(update={"gpus": [host.gpus[0].model_copy(update={"vram_total_mb": 4096})]})
+    changed = host.model_copy(update={"ram_total_mb": ram_mb, "gpus": [host.gpus[0].model_copy(update={"vram_total_mb": vram_mb})]})
+    return recommend(changed, Registry.load(), host_name="Local", country="DE", free_disk_bytes=PLENTY, free_disk_measured=True)
 
-    rec = recommend(small, Registry.load(), host_name="Local", country="DE", free_disk_bytes=PLENTY, free_disk_measured=True)
 
-    assert rec.video_notice is not None
-    assert (rec.video_notice.limit, rec.video_notice.missing_bytes) == ("vram", 2 * GB)
+def test_too_little_vram_for_any_model_names_the_vram_that_alone_makes_one_run():
+    weights, encoder = smallest_ltx()
+
+    # With 64 GB of RAM the offloaded Q4_K_M fits, so 6 GB of VRAM is enough: 2 GB are missing.
+    roomy = with_memory(4096, 64 * 1024)
+    assert roomy.video_notice is not None
+    assert (roomy.video_notice.limit, roomy.video_notice.missing_bytes) == ("vram", 2 * GB)
+    assert choices(with_memory(6144, 64 * 1024))["t2v"][0] == LTX
+
+    # With 16 GB of RAM, 6 GB of VRAM would still offer no video model: what is missing is the VRAM that holds Q4_K_M.
+    assert weights + encoder + 8 * 1024 > 16 * 1024
+    tight = with_memory(4096, 16 * 1024)
+    short = (weights + 4 * 1024 - 4096) * MIB
+    assert tight.video_notice is not None
+    assert (tight.video_notice.limit, tight.video_notice.missing_bytes) == ("vram", short)
+    assert short > 2 * GB
+    # That much more VRAM is enough on its own.
+    assert choices(with_memory(4096 + short // MIB, 16 * 1024))["t2v"][0] == LTX
+    assert choices(with_memory(4096 + short // MIB - 1, 16 * 1024))["t2v"][0] is None
 
 
 def test_no_video_notice_where_a_video_model_fits_or_nothing_would_help():
@@ -463,8 +514,8 @@ def test_a_larger_quantization_is_suggested_only_when_it_fits_the_free_disk_and_
     assert suggestion in t2v_reason(free=bf16 + reserve)
     # A drive that does not hold LTX-2.3 bf16 with the reserve: the Models view would refuse it, so it is not suggested.
     assert suggestion not in t2v_reason(free=bf16 + reserve - 1)
-    # Nor when the recommended set with LTX-2.3 bf16 exceeds the quota.
-    with_bf16 = download(registry, [(LTX, "bf16"), (Z_IMAGE, "bf16")], "int8")
+    # Nor when the store with LTX-2.3 bf16 exceeds the quota; installing bf16 keeps the installed Q8_0, so it counts.
+    with_bf16 = download(registry, [(LTX, "Q8_0"), (LTX, "bf16"), (Z_IMAGE, "bf16")], "int8")
     assert suggestion in t2v_reason(quota_bytes=with_bf16)
     assert suggestion not in t2v_reason(quota_bytes=with_bf16 - 1)
 
@@ -730,5 +781,43 @@ def test_a_dismissed_video_notice_stays_dismissed_after_a_restart_and_returns_wh
     try:
         core.detect_hardware()
         assert notice(core).limit == "vram" and not notice(core).dismissed
+    finally:
+        core.close()
+
+
+def test_a_dismissed_video_notice_shows_again_when_its_reason_goes_away_and_returns(config: Config):
+    def core_with(name: str) -> Core:
+        recorded = profile(name)
+        return Core(
+            config,
+            registry=Registry.load(),
+            detect=lambda data_dir, host_id="local": recorded.model_copy(update={"host_id": host_id}),
+            download_transport=httpx.MockTransport(no_network),
+            free_disk=lambda path: FREE_LOCAL,
+        )
+
+    core = core_with("rtx-8gb-ram-32gb")
+    try:
+        core.detect_hardware()
+        core.update_settings(SettingsPatch(dismissed_video_notice="ram"))
+        assert core.recommendations().items[0].video_notice.dismissed
+    finally:
+        core.close()
+
+    # More RAM: the notice goes away, and so does its dismissal.
+    core = core_with("rtx-16gb-ram-64gb")
+    try:
+        core.detect_hardware()
+        assert core.recommendations().items[0].video_notice is None
+        assert core.get_settings().dismissed_video_notice is None
+    finally:
+        core.close()
+
+    # The same reason returns later: the notice shows again.
+    core = core_with("rtx-8gb-ram-32gb")
+    try:
+        core.detect_hardware()
+        returned = core.recommendations().items[0].video_notice
+        assert returned is not None and returned.limit == "ram" and not returned.dismissed
     finally:
         core.close()

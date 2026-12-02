@@ -827,8 +827,13 @@ class Core:
                 item = self._recommend(host.id, host.name, profile, country, variant)
                 notice = item.video_notice
                 # Setup shows the local host's notice; dismissing it stores its limit, so it shows again once that changes.
-                if host.id == LOCAL_HOST_ID and notice is not None and notice.limit == settings.dismissed_video_notice:
-                    item = item.model_copy(update={"video_notice": notice.model_copy(update={"dismissed": True})})
+                # A dismissal ends once its notice goes away or names another limit: a reason that returns shows again.
+                dismissed = settings.dismissed_video_notice
+                if host.id == LOCAL_HOST_ID and dismissed is not None:
+                    if notice is not None and notice.limit == dismissed:
+                        item = item.model_copy(update={"video_notice": notice.model_copy(update={"dismissed": True})})
+                    else:
+                        self.update_settings(SettingsPatch(dismissed_video_notice=None))
                 items.append(item)
         return RecommendationList(items=items)
 

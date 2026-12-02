@@ -46,13 +46,16 @@ The rule, with its thresholds below:
    download and the set exceed the two limits by; what the set still exceeds the quota by is the quota shortfall, and
    nothing should be installed while it is above 0 either. A set left with nothing to download fits here too.
 6. Upgrade, after steps 4 and 5: for a model an installed quantization satisfies (step 3), the reason suggests the
-   largest quantization that is expected to run, is larger and not installed, and in place of the installed one
-   keeps the recommended set within the free disk (with `DISK_RESERVE_MB`) and the quota, in the applied text encoder
-   variant. None is suggested when none does: the Models view could refuse it, or its quota step remove another model.
+   largest quantization that is expected to run, is larger and not installed, and keeps the recommended set within the
+   free disk (with `DISK_RESERVE_MB`) and the quota, in the applied text encoder variant. Installing it does not remove
+   the installed one, so the set it is judged with holds both. None is suggested when none does: the Models view could
+   refuse it, or its quota step remove another model.
 7. Video notice: when no video capability (t2v, i2v) gets a model and at least one lacks it for VRAM or RAM, the
    recommendation names the limit of the closest one and what it lacks: the smallest quantization of each offering
-   model is measured against both ways of step 2 (VRAM with its reserve, or RAM with its text encoder and its reserve,
-   below `MIN_VRAM_MB` the gap to it), and the smallest gap wins. When a video model is picked but not installed and
+   model is measured against both ways of step 2 (VRAM with its reserve, or RAM with its text encoder and its reserve),
+   and the smallest gap wins. Below `MIN_VRAM_MB` the gap is VRAM: the distance to `MIN_VRAM_MB`, or, when the RAM does
+   not hold the model with its text encoder either, its shortfall of VRAM with the reserve, so the amount named is
+   enough on its own. When a video model is picked but not installed and
    step 5 left a disk or quota shortfall, the notice names that shortfall. No GPU and licence exclusions get no
    notice: more memory or disk would not help. The rule itself does not change: what does not run is not offered.
 """
@@ -355,20 +358,22 @@ def recommend(
 
     def fitting_upgrade(pick: _Pick) -> Quantization | None:
         """Step 6: the largest quantization of an installed pick that runs, is larger than the chosen one, is not installed,
-        and fits on the drive and within the quota in place of the chosen one, next to the other recommendations."""
-        chosen_option, options, index = pick.option, pick.options, pick.index
+        and fits on the drive and within the quota next to the recommended set. Its install keeps the chosen one, so the
+        set it is judged with still holds that one's files."""
+        chosen_option = pick.option
+        current = _planned(registry, used.values(), install_variant)
         candidates = [
             option
             for option in pick.runnable
             if option.weights_mb > chosen_option.weights_mb and states.get((pick.model.id, option.quant.id)) != InstallState.INSTALLED
         ]
-        try:
-            for candidate in candidates:
-                pick.options, pick.index = [candidate], 0
-                if sum(excess(*measure())) == 0:
-                    return candidate.quant
-        finally:
-            pick.options, pick.index = options, index
+        for candidate in candidates:
+            files = {file.key: file for file in current}
+            for file in plan_files(registry, pick.model.id, candidate.quant.id, install_variant):
+                files.setdefault(file.key, file)
+            planned = list(files.values())
+            if sum(excess(missing_bytes(planned), _all_bytes(planned))) == 0:
+                return candidate.quant
         return None
 
     for pick in used.values():
@@ -452,7 +457,11 @@ def _memory_gap(
     capability: Capability, profile: HardwareProfile, registry: Registry, country: str, encoder_variant: str
 ) -> tuple[RecommendationLimit, int] | None:
     """What the closest model offering `capability` lacks to run (rule step 2): its smallest quantization's shortfall of VRAM
-    with `VRAM_RESERVE_MB`, or of RAM with its text encoder and `RAM_RESERVE_MB`, whichever is smaller, in bytes."""
+    with `VRAM_RESERVE_MB`, or of RAM with its text encoder and `RAM_RESERVE_MB`, whichever is smaller, in bytes.
+
+    Below `MIN_VRAM_MB` more RAM alone does not help, so the gap is VRAM: at least the distance to `MIN_VRAM_MB`, and the
+    shortfall of VRAM with its reserve when the RAM does not hold the weights with the text encoder either. The amount is
+    then enough on its own."""
     vram_mb = max((gpu.vram_total_mb for gpu in profile.gpus), default=0)
     gaps: list[tuple[int, RecommendationLimit]] = []
     for model in registry.all():
@@ -463,8 +472,13 @@ def _memory_gap(
             continue
         weights = min(_weights_mb(quant) for quant in sized)
         encoder = _model_encoder_mb(registry, model.id, encoder_variant)
-        gaps.append((weights + VRAM_RESERVE_MB - vram_mb, "vram"))
-        gaps.append((weights + encoder + RAM_RESERVE_MB - profile.ram_total_mb, "ram"))
+        vram_gap = weights + VRAM_RESERVE_MB - vram_mb
+        ram_gap = weights + encoder + RAM_RESERVE_MB - profile.ram_total_mb
+        if vram_mb < MIN_VRAM_MB:
+            gaps.append((max(MIN_VRAM_MB - vram_mb, vram_gap if ram_gap > 0 else 0), "vram"))
+        else:
+            gaps.append((vram_gap, "vram"))
+            gaps.append((ram_gap, "ram"))
     if not gaps:
         return None
     missing, limit = min(gaps, key=lambda gap: gap[0])
@@ -479,11 +493,13 @@ def _none_reason(
     if not profile.gpus:
         return "No NVIDIA GPU was found, so no local model is expected to run on this host.", "no_gpu", None
     if vram_mb < MIN_VRAM_MB:
+        # The amount is what VRAM alone lacks: the distance to MIN_VRAM_MB, or more when the RAM cannot hold the weights.
+        low = _memory_gap(capability, profile, registry, country, encoder_variant)
         return (
             f"The GPU has {_mb(vram_mb)} of VRAM, less than the {_mb(MIN_VRAM_MB)} a local model needs even with offloading, so none is "
             "recommended.",
             "vram",
-            (MIN_VRAM_MB - vram_mb) * MIB,
+            low[1] if low is not None else (MIN_VRAM_MB - vram_mb) * MIB,
         )
     offering = [model for model in registry.all() if capability in model.capabilities]
     if not offering:

@@ -1092,7 +1092,7 @@ class VideoNotice(Contract):
     dismissed: bool = Field(
         default=False,
         description="The user dismissed the notice for this `limit` (`settings.dismissed_video_notice`); it shows again once "
-        "`limit` changes",
+        "`limit` changes or the notice goes away and returns",
     )
 
 
@@ -1242,7 +1242,7 @@ class Settings(Contract):
     dismissed_video_notice: VideoLimit | None = Field(
         default=None,
         description="The `limit` of the local host's `video_notice` the user dismissed in Setup; the notice shows again when its "
-        "limit differs. null = none dismissed",
+        "limit differs. The core clears it once the notice goes away or names another limit. null = none dismissed",
     )
 
 

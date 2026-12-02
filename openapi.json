@@ -3893,7 +3893,7 @@
                 "type": "null"
               }
             ],
-            "description": "The `limit` of the local host's `video_notice` the user dismissed in Setup; the notice shows again when its limit differs. null = none dismissed",
+            "description": "The `limit` of the local host's `video_notice` the user dismissed in Setup; the notice shows again when its limit differs. The core clears it once the notice goes away or names another limit. null = none dismissed",
             "title": "Dismissed Video Notice"
           },
           "kwh_price_eur": {
@@ -4314,7 +4314,7 @@
         "properties": {
           "dismissed": {
             "default": false,
-            "description": "The user dismissed the notice for this `limit` (`settings.dismissed_video_notice`); it shows again once `limit` changes",
+            "description": "The user dismissed the notice for this `limit` (`settings.dismissed_video_notice`); it shows again once `limit` changes or the notice goes away and returns",
             "title": "Dismissed",
             "type": "boolean"
           },

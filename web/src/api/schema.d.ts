@@ -2426,7 +2426,7 @@ export interface components {
             country: string;
             /**
              * Dismissed Video Notice
-             * @description The `limit` of the local host's `video_notice` the user dismissed in Setup; the notice shows again when its limit differs. null = none dismissed
+             * @description The `limit` of the local host's `video_notice` the user dismissed in Setup; the notice shows again when its limit differs. The core clears it once the notice goes away or names another limit. null = none dismissed
              */
             dismissed_video_notice?: ("vram" | "ram" | "disk" | "quota") | null;
             /** Kwh Price Eur */
@@ -2597,7 +2597,7 @@ export interface components {
         VideoNotice: {
             /**
              * Dismissed
-             * @description The user dismissed the notice for this `limit` (`settings.dismissed_video_notice`); it shows again once `limit` changes
+             * @description The user dismissed the notice for this `limit` (`settings.dismissed_video_notice`); it shows again once `limit` changes or the notice goes away and returns
              * @default false
              */
             dismissed: boolean;
