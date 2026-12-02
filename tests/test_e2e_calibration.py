@@ -22,7 +22,7 @@ from test_e2e_mock import LiveCore
 from test_e2e_mock import live_core as live_core  # noqa: PLC0414 - the fixture, used by name
 from test_worker_peak_vram import MIB, FakeCuda
 
-from cinewright.api.schemas import CalibrationReport, CalibrationRun, CalibrationStatus, Job, JobKind, JobState
+from cinewright.api.schemas import CalibrationReport, CalibrationRun, CalibrationStatus, Job, JobKind, JobState, QualityTier
 from cinewright_worker.__main__ import MOCK_STAND_IN_MODELS
 from cinewright_worker.client import WorkerClient
 from cinewright_worker.engines.mock import MockAdapter
@@ -90,25 +90,26 @@ def test_a_calibration_run_benchmarks_every_installed_quantization_with_the_mock
     mark_installed(live_core.core, *INSTALLED)
 
     run = start(live_core)
-    assert len(run.jobs) == 3 and run.skipped == []
-    queued = {
-        (job.route.model_id, job.route.quant): job
-        for job in (Job.model_validate(live_core.http.get(f"{API}/jobs/{i}").json()) for i in run.jobs)
-    }
-    assert set(queued) == set(INSTALLED)
-    assert all(job.kind == JobKind.BENCHMARK for job in queued.values())
-    i2v = queued[("wan-2.2-i2v-14b", "int8")]
-    assert len(i2v.request.inputs) == 1  # the start image
+    # One benchmark per quality tier resolution of each installed quantization (#136): 3 x 3.
+    assert len(run.jobs) == 9 and run.skipped == []
+    queued = [Job.model_validate(live_core.http.get(f"{API}/jobs/{i}").json()) for i in run.jobs]
+    assert {(job.route.model_id, job.route.quant) for job in queued} == set(INSTALLED)
+    assert all(job.kind == JobKind.BENCHMARK for job in queued)
+    i2v_jobs = [job for job in queued if job.route.model_id == "wan-2.2-i2v-14b"]
+    assert [job.request.params.resolution for job in i2v_jobs] == ["832x480", "672x384", "1280x720"]
+    assert all(len(job.request.inputs) == 1 for job in i2v_jobs)  # the start image, at each benchmark's resolution
+    i2v = i2v_jobs[0]
     image = live_core.http.get(f"{API}/assets/{i2v.request.inputs[0]}").json()
     assert image["media_type"] == "image/png" and image["provenance"]["job_id"] is None
-    assert [len(job.request.inputs) for key, job in queued.items() if key != ("wan-2.2-i2v-14b", "int8")] == [0, 0]
+    assert all(len(job.request.inputs) == 0 for job in queued if job.route.model_id != "wan-2.2-i2v-14b")
 
     jobs = wait_for_end(live_core, run.jobs)
-    assert [job.state for job in jobs] == [JobState.SUCCEEDED] * 3
+    assert [job.state for job in jobs] == [JobState.SUCCEEDED] * 9
     assert all(job.outputs == [] for job in jobs)
     first = report(live_core)
     assert first.running == []
-    by_quant = {(row.model_id, row.quant): row for row in first.items}
+    assert len(first.items) == 9 and all(row.tiers for row in first.items)
+    by_quant = {(row.model_id, row.quant): row for row in first.items if QualityTier.BALANCED in row.tiers}
     assert set(by_quant) == set(INSTALLED)
     assert {key: row.resolution for key, row in by_quant.items()} == {
         ("ltx-2.3-distilled-22b", "int8"): "1280x704",
@@ -128,7 +129,7 @@ def test_a_calibration_run_benchmarks_every_installed_quantization_with_the_mock
         ("wan-2.2-i2v-14b", "int8"): CalibrationStatus.RUNS,
         ("z-image-turbo", "int8"): CalibrationStatus.RUNS,
     }
-    # Every capability light of an installed quantization shows the measurement (one row per quantization and resolution).
+    # Every capability light of an installed quantization shows its balanced tier's measurement.
     lights = live_core.http.get(f"{API}/capabilities").json()["items"]
     for entry in (e for e in lights if (e["model_id"], e["quant"]) in by_quant):
         assert entry["status"] == by_quant[(entry["model_id"], entry["quant"])].status, entry
@@ -139,23 +140,24 @@ def test_a_calibration_run_benchmarks_every_installed_quantization_with_the_mock
         estimate = live_core.http.post(f"{API}/estimate", json={**body, "prompt": "a bay", "model": ltx.model_id}).json()
         assert estimate["feasible"] and estimate["eta_seconds"] == pytest.approx(ltx.seconds_per_step * 8), (body, estimate)
     assets = live_core.http.get(f"{API}/assets").json()["items"]
-    assert [asset["sha256"] for asset in assets] == i2v.request.inputs  # benchmarks create no assets
+    starts = {job.request.inputs[0] for job in i2v_jobs}
+    assert {asset["sha256"] for asset in assets} == starts and len(assets) == 3  # benchmarks create no assets
 
     second = start(live_core)
     wait_for_end(live_core, second.jobs)
     replaced = report(live_core)
-    assert len(replaced.items) == 3
-    before = {(row.model_id, row.quant): row.measured_at for row in first.items}
-    assert all(row.measured_at > before[(row.model_id, row.quant)] for row in replaced.items)
+    assert len(replaced.items) == 9
+    before = {(row.model_id, row.quant, row.resolution): row.measured_at for row in first.items}
+    assert all(row.measured_at > before[(row.model_id, row.quant, row.resolution)] for row in replaced.items)
 
     # A benchmark cancelled while the worker runs it: the worker stops the engine and reports `cancelled`, and the core
     # keeps the earlier row of that quantization; the other benchmarks of the run replace theirs.
     cancelled_run = start(live_core)
-    # The LTX benchmark, whose 8 locked steps (about 2 s) leave the most time for the cancel to arrive.
+    # The balanced LTX benchmark, whose 8 locked steps (about 2 s) leave the most time for the cancel to arrive.
     [target_id] = [
-        job_id
-        for job_id in cancelled_run.jobs
-        if Job.model_validate(live_core.http.get(f"{API}/jobs/{job_id}").json()).route.model_id == "ltx-2.3-distilled-22b"
+        job.id
+        for job in (Job.model_validate(live_core.http.get(f"{API}/jobs/{job_id}").json()) for job_id in cancelled_run.jobs)
+        if job.route.model_id == "ltx-2.3-distilled-22b" and job.request.params.resolution == "1280x704"
     ]
     deadline = time.monotonic() + TIMEOUT_S
     while (target := Job.model_validate(live_core.http.get(f"{API}/jobs/{target_id}").json())).state != JobState.RUNNING:
@@ -166,13 +168,13 @@ def test_a_calibration_run_benchmarks_every_installed_quantization_with_the_mock
     assert ended[target.id].state == JobState.CANCELLED
     assert all(job.state == JobState.SUCCEEDED for job_id, job in ended.items() if job_id != target.id)
     latest = report(live_core)
-    replaced_by_quant = {(row.model_id, row.quant): row for row in replaced.items}
-    kept = (target.route.model_id, target.route.quant)
+    replaced_by_key = {(row.model_id, row.quant, row.resolution): row for row in replaced.items}
+    kept = (target.route.model_id, target.route.quant, target.request.params.resolution)
     for row in latest.items:
-        if (row.model_id, row.quant) == kept:
-            assert row == replaced_by_quant[kept]  # unchanged, measured_at included
+        if (row.model_id, row.quant, row.resolution) == kept:
+            assert row == replaced_by_key[kept]  # unchanged, measured_at included
         else:
-            assert row.measured_at > replaced_by_quant[(row.model_id, row.quant)].measured_at
+            assert row.measured_at > replaced_by_key[(row.model_id, row.quant, row.resolution)].measured_at
     replaced = latest
 
     # Without a worker taking jobs, a third run waits in the queue; its cancelled jobs write nothing.

@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 from conftest import TEST_MODELS
 
-from cinewright.api.schemas import CalibrationResult, CalibrationStatus, DataClass, HostKind, JobRequest, Limits, Settings
+from cinewright.api.schemas import CalibrationResult, CalibrationStatus, DataClass, HostKind, JobRequest, Limits, QualityTier, Settings
 from cinewright.core.registry import Registry
 from cinewright.core.router import HostInfo, WorkerInfo, effective_params, geo_excluded, plan
 
@@ -255,7 +255,7 @@ def ltx_plan(row: CalibrationResult, capability: str, **params):
 
 def test_a_benchmark_row_applies_to_every_job_of_its_quantization_at_its_resolution():
     # One row per host, model, quantization and resolution (#4): a measured LTX row gives every capability and clip
-    # length at 1280x704 an ETA (the locked 8 steps), and other resolutions stay uncalibrated.
+    # length at 1280x704 an ETA (the locked 8 steps).
     runs = ltx_benchmark_row(CalibrationStatus.RUNS, seconds_per_step=12.5)
     for capability, params in (("t2v", {}), ("t2v", {"frames": 241}), ("t2v", {"frames": 121}), ("t2i", {}), ("i2v", {})):
         assert ltx_plan(runs, capability, **params).eta_seconds == 12.5 * 8, (capability, params)
@@ -266,6 +266,66 @@ def test_a_benchmark_row_applies_to_every_job_of_its_quantization_at_its_resolut
         assert ltx_plan(oom, capability, **params).reasons == [
             "feasibility: ltx-2.3-distilled-22b int8 does not run on local (ran out of the GPU's memory of 15.9 GB at 1280x704)"
         ], (capability, params)
+
+
+def ltx_tier_rows() -> list[CalibrationResult]:
+    """A calibration run of LTX-2.3 int8 at its three tier resolutions: draft and balanced run, best ran out of memory."""
+    draft = ltx_benchmark_row(CalibrationStatus.RUNS, seconds_per_step=6.0).model_copy(update={"resolution": "960x512"})
+    balanced = ltx_benchmark_row(CalibrationStatus.RUNS, seconds_per_step=12.5).model_copy(update={"peak_vram_mb": 9000})
+    best = ltx_benchmark_row(CalibrationStatus.WONT_RUN, detail="ran out of the GPU's memory of 15.9 GB at 1920x1088")
+    return [draft, balanced, best.model_copy(update={"resolution": "1920x1088"})]
+
+
+def ltx_tier_plan(resolution: str):
+    models = Registry.load().all()
+    ltx = next(m for m in models if m.id == "ltx-2.3-distilled-22b")
+    req = request(capability="t2v", model=ltx.id, quant="int8", params={"resolution": resolution})
+    served = tuple(b.model_type for b in ltx.engines)
+    return run(req, workers=[worker(models=served)], calib=ltx_tier_rows(), installed=frozenset({(ltx.id, "int8")}), models=models)
+
+
+def test_a_tier_resolution_uses_its_own_row_with_status_eta_and_peak():
+    balanced = ltx_tier_plan("1280x704")
+    assert (balanced.eta_seconds, balanced.peak_vram_mb, balanced.status) == (100.0, 9000, CalibrationStatus.RUNS)
+    assert "feasibility: calibration on local: runs" in balanced.reasons and balanced.reasons[-1] == "runtime: 100 s"
+    draft = ltx_tier_plan("960x512")
+    assert (draft.eta_seconds, draft.peak_vram_mb) == (48.0, None)  # the draft row has no peak reading
+    best = ltx_tier_plan("1920x1088")
+    assert best.reasons == [
+        "feasibility: ltx-2.3-distilled-22b int8 does not run on local (ran out of the GPU's memory of 15.9 GB at 1920x1088)"
+    ]
+
+
+def test_another_resolution_is_judged_from_the_nearest_row_and_the_reasons_say_so():
+    # 9:16 at the balanced pixel count: the balanced row's numbers, no peak (not measured there).
+    portrait = ltx_tier_plan("704x1280")
+    assert (portrait.feasible, portrait.eta_seconds, portrait.peak_vram_mb, portrait.status) == (True, 100.0, None, CalibrationStatus.RUNS)
+    assert portrait.reasons[-1] == "runtime: about 100 s, estimated from the calibration at 1280x704 by pixel count"
+    assert (
+        "feasibility: calibration on local: runs, judged from the measurement at 1280x704 (runs); 704x1280 was not measured"
+        in portrait.reasons
+    )
+    # At least as many pixels as a resolution that ran out of memory: refused.
+    tall = ltx_tier_plan("1088x1920")
+    assert tall.reasons == [
+        "feasibility: ltx-2.3-distilled-22b int8 does not run on local at 1088x1920, as it did not run at 1920x1088 "
+        "(ran out of the GPU's memory of 15.9 GB at 1920x1088)"
+    ]
+    # Between balanced and best, above every usable row: scaled up from balanced, status unknown.
+    square = ltx_tier_plan("1408x1408")
+    assert (square.feasible, round(square.eta_seconds), square.status) == (True, 220, None)
+    assert "feasibility: calibration on local: unknown, judged from the measurement at 1280x704 (runs); 1408x1408 was not measured" in (
+        square.reasons
+    )
+
+
+def test_a_request_without_tier_or_resolution_resolves_to_today_s_defaults_on_every_registry_model():
+    # Gate 1 runs the default request; the balanced tier must not change what it renders.
+    for model in Registry.load().all():
+        capability = model.capabilities[0]
+        params = effective_params(request(capability=capability), model)
+        assert (params.resolution, params.steps) == model.tier_params(QualityTier.BALANCED), model.id
+        assert (params.resolution, params.steps) == (model.defaults["resolution"], model.defaults["steps"]), model.id
 
 
 def test_ranking_prefers_measured_runs_over_uncalibrated():

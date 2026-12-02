@@ -1012,6 +1012,11 @@ export interface components {
             /** Seconds Per Step */
             seconds_per_step?: number | null;
             status: components["schemas"]["CalibrationStatus"];
+            /**
+             * Tiers
+             * @description Quality tiers of the model whose resolution this row measured; empty for another resolution
+             */
+            tiers?: components["schemas"]["QualityTier"][];
         };
         /**
          * CalibrationRun
@@ -1154,6 +1159,11 @@ export interface components {
             eta_seconds?: number | null;
             /** Feasible */
             feasible: boolean;
+            /**
+             * Peak Vram Mb
+             * @description Peak VRAM the calibration measured at the job's resolution; null when not measured there
+             */
+            peak_vram_mb?: number | null;
             /** Reasons */
             reasons?: string[];
             /**
@@ -1162,6 +1172,8 @@ export interface components {
              */
             requires_approval: boolean;
             route?: components["schemas"]["Route"] | null;
+            /** @description Calibration status of the route at the job's resolution; null when not calibrated */
+            status?: components["schemas"]["CalibrationStatus"] | null;
         };
         /**
          * EventKind
@@ -1634,6 +1646,10 @@ export interface components {
             /** Name */
             name: string;
             prompt_dialect: components["schemas"]["PromptDialect"];
+            /** Quality Tiers */
+            quality_tiers: {
+                [key: string]: components["schemas"]["TierParams"];
+            };
             /** Quantizations */
             quantizations: components["schemas"]["ModelQuantState"][];
             source: components["schemas"]["ModelSource"];
@@ -1971,6 +1987,12 @@ export interface components {
             steps?: number | null;
         };
         /**
+         * QualityTier
+         * @description Quality tier of a job: the registry's `quality_tiers` of a model map it to resolution and steps.
+         * @enum {string}
+         */
+        QualityTier: "draft" | "balanced" | "best";
+        /**
          * QuotaEviction
          * @description An installed quantization the storage quota removes, or removed, to make room for an install.
          */
@@ -2171,6 +2193,22 @@ export interface components {
              * @enum {string}
              */
             variant: "bf16" | "int8";
+        };
+        /**
+         * TierParams
+         * @description Parameters of one quality tier of a model, at the model's own (default) aspect ratio.
+         */
+        TierParams: {
+            /**
+             * Resolution
+             * @description `WIDTHxHEIGHT`, one of the model's `limits.resolutions`
+             */
+            resolution: string;
+            /**
+             * Steps
+             * @description Denoising steps; null keeps the model's default (always null when the steps are locked)
+             */
+            steps?: number | null;
         };
         /**
          * UpdateCheckResult

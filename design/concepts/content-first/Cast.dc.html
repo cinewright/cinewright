@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Cast · Cinewright</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./content-first.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&amp;family=Geist+Mono:wght@400..600&amp;display=swap">
+<style>
+body{margin:0;background:#0f0b1a}
+a{color:#b9a0ff}a:hover{color:#f4f0fb}
+</style>
+</helmet>
+<div class="app" style="font-family: Geist, 'Segoe UI', system-ui, sans-serif; color: #ddd6ea">
+<div class="app__rail"><dc-import name="Rail" active="cast" hint-size="232px,900px"></dc-import></div>
+<main class="app__main">
+<div class="topbar">
+<label class="search"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3a8 8 0 1 0 0 16a8 8 0 1 0 0-16 M21 21l-4.3-4.3"></path></svg><input type="search" placeholder="Search cast" aria-label="Search"></label>
+<div class="topbar__end">
+<span class="t-caption">New work is</span><span class="cw-tag" data-class="private"><svg class="i i--12" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11h14v10H5z M8 11V7a4 4 0 0 1 8 0v4"></path></svg>Private</span>
+<a class="cw-btn cw-btn--ghost" href="#help"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>Help</a>
+</div>
+</div>
+<div class="view-head">
+<div><h1 class="t-title">Cast</h1><p>Characters, faces, pets and products that stay the same in every shot.</p></div>
+<button type="button" class="cw-btn cw-btn--secondary"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14 M5 12h14"></path></svg>New cast member</button>
+</div>
+<div class="grid g5">
+<a class="card" href="#"><div class="frame frame--portrait"><img src="/_blob/cec9beb951f54bbe3031c7307991b79b" alt=""></div><span class="card__body"><span class="card__row"><span class="card__name">Mara</span><span class="cw-tag" data-class="biometric"><svg class="i i--12" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2 M17 3h2a2 2 0 0 1 2 2v2 M21 17v2a2 2 0 0 1-2 2h-2 M7 21H5a2 2 0 0 1-2-2v-2 M8 14s1.5 2 4 2 4-2 4-2 M9 9h.01 M15 9h.01"></path></svg>Biometric</span></span><span class="t-caption">Real person · in 14 shots</span></span></a>
+<a class="card" href="#"><div class="frame frame--portrait"><img src="/_blob/2a88ad4f2a401ecc25775ee4efe97f53" alt=""></div><span class="card__body"><span class="card__row"><span class="card__name">Rook</span><span class="cw-tag" data-class="private"><svg class="i i--12" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11h14v10H5z M8 11V7a4 4 0 0 1 8 0v4"></path></svg>Private</span></span><span class="t-caption">Fictional · in 31 shots</span></span></a>
+<a class="card" href="#"><div class="frame frame--portrait"><img src="/_blob/3d7e9a52f0bdd768c3d69899ef4acaa5" alt=""></div><span class="card__body"><span class="card__row"><span class="card__name">Verde bottle</span><span class="cw-tag" data-class="private"><svg class="i i--12" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11h14v10H5z M8 11V7a4 4 0 0 1 8 0v4"></path></svg>Private</span></span><span class="t-caption">Product · in 8 shots</span></span></a>
+<a class="card" href="#"><div class="frame frame--portrait"><img src="/_blob/2a579f217b50baa8b48f6c8e680dde28" alt=""></div><span class="card__body"><span class="card__row"><span class="card__name">Juno</span><span class="cw-tag" data-class="private"><svg class="i i--12" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11h14v10H5z M8 11V7a4 4 0 0 1 8 0v4"></path></svg>Private</span></span><span class="t-caption">Pet · training</span><div class="cw-progress" style="margin-top: 6px"><span style="width: 62%"></span></div><span class="t-value muted" style="font-size: 12px">62% · 14:20 left</span></span></a>
+<button type="button" class="slot" style="aspect-ratio: auto; min-height: 280px; border-radius: 10px"><svg class="i i--24" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14 M5 12h14"></path></svg><span class="t-label">New cast member</span><span class="t-caption">10 to 20 photos</span></button>
+</div>
+
+<section class="panel" style="gap: 20px" aria-label="New cast member">
+<div class="card__row" style="flex-wrap: wrap">
+<h2 class="t-title" style="font-size: 20px">New cast member</h2>
+<ol class="steps"><li class="done"><b><svg class="i i--12" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></b>Kind</li><li aria-current="step"><b>2</b>Photos and consent</li><li><b>3</b>Train</li></ol>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 24px">
+<div style="flex: 0 0 280px; display: flex; flex-direction: column; gap: 16px">
+<label class="field"><span class="field__label">Name</span><input class="search" style="color: #f4f0fb; font: 400 14px/20px Geist, sans-serif" value="Theo"></label>
+<div class="field"><div class="field__label">Kind</div><div class="seg seg--fill" role="group" aria-label="Kind"><button type="button" aria-pressed="true">Person</button><button type="button" aria-pressed="false">Fictional</button><button type="button" aria-pressed="false">Product</button><button type="button" aria-pressed="false">Pet</button></div></div>
+<div class="field"><div class="field__label">Good photos</div><p class="t-caption" style="margin: 0">Different angles and light, face clearly visible, one person per photo. Phone photos are fine.</p></div>
+</div>
+<div style="flex: 999 1 480px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
+<div class="card__row"><span class="t-label strong">12 of 10 to 20 photos</span><button type="button" class="cw-btn cw-btn--sm cw-btn--secondary"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M17 8l-5-5-5 5 M12 3v12"></path></svg>Add photos</button></div>
+<div class="photos"><div class="frame frame--sq"><img src="/_blob/cec9beb951f54bbe3031c7307991b79b" alt="Photo 1" style="object-position: 50% 50%"></div><div class="frame frame--sq"><img src="/_blob/cec9beb951f54bbe3031c7307991b79b" alt="Photo 2" style="object-position: 40% 30%"></div><div class="frame frame--sq"><img src="/_blob/12db297da7238dce5cb5f67c6ba08e69" alt="Photo 3" style="object-position: 50% 50%"></div><div class="frame frame--sq"><img src="/_blob/cec9beb951f54bbe3031c7307991b79b" alt="Photo 4" style="object-position: 60% 40%"></div><div class="frame frame--sq flag"><img src="/_blob/12db297da7238dce5cb5f67c6ba08e69" alt="Photo 5" style="object-position: 30% 40%"></div><div class="frame frame--sq"><img src="/_blob/cec9beb951f54bbe3031c7307991b79b" alt="Photo 6" style="object-position: 50% 20%"></div><div class="frame frame--sq"><img src="/_blob/cec9beb951f54bbe3031c7307991b79b" alt="Photo 7" style="object-position: 45% 60%"></div><div class="frame frame--sq"><img src="/_blob/12db297da7238dce5cb5f67c6ba08e69" alt="Photo 8" style="object-position: 60% 50%"></div><div class="frame frame--sq"><img src="/_blob/cec9beb951f54bbe3031c7307991b79b" alt="Photo 9" style="object-position: 55% 45%"></div><div class="frame frame--sq flag"><img src="/_blob/12db297da7238dce5cb5f67c6ba08e69" alt="Photo 10" style="object-position: 40% 60%"></div><div class="frame frame--sq"><img src="/_blob/cec9beb951f54bbe3031c7307991b79b" alt="Photo 11" style="object-position: 35% 50%"></div><div class="frame frame--sq"><img src="/_blob/cec9beb951f54bbe3031c7307991b79b" alt="Photo 12" style="object-position: 65% 35%"></div></div>
+<p class="t-caption" style="margin: 0; color: #f7b84d">Photos 5 and 10 are blurry. Replace them for a sharper likeness, or train anyway.</p>
+<div class="cw-banner"><svg class="i i--20" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2 M17 3h2a2 2 0 0 1 2 2v2 M21 17v2a2 2 0 0 1-2 2h-2 M7 21H5a2 2 0 0 1-2-2v-2 M8 14s1.5 2 4 2 4-2 4-2 M9 9h.01 M15 9h.01"></path></svg><div class="cw-banner__text" style="display: flex; flex-direction: column; gap: 8px"><p class="cw-banner__title">This is a real person’s face</p><p class="cw-banner__body">The photos and the trained likeness are Biometric data. They stay on this PC and run only on hosts you approve.</p><label class="check"><input type="checkbox">I have Theo’s consent to create and use this likeness.</label></div></div>
+</div>
+</div>
+<hr class="divider">
+<div class="card__row" style="flex-wrap: wrap">
+<div class="estimate"><span>Training takes about <b>38:00</b> on RTX 5080</span><span>Runs in the background; you can keep creating</span></div>
+<div style="display: flex; gap: 8px"><button type="button" class="cw-btn cw-btn--ghost">Back</button><button type="button" class="cw-btn cw-btn--primary" disabled>Confirm consent to train</button></div>
+</div>
+</section>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview": {"width": 1440, "height": 1340}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

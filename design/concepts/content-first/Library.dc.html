@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Library · Cinewright</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./content-first.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&amp;family=Geist+Mono:wght@400..600&amp;display=swap">
+<style>
+body{margin:0;background:#0f0b1a}
+a{color:#b9a0ff}a:hover{color:#f4f0fb}
+</style>
+</helmet>
+<div class="app" style="font-family: Geist, 'Segoe UI', system-ui, sans-serif; color: #ddd6ea">
+<div class="app__rail"><dc-import name="Rail" active="library" hint-size="232px,900px"></dc-import></div>
+<main class="app__main">
+<div class="topbar">
+<label class="search"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3a8 8 0 1 0 0 16a8 8 0 1 0 0-16 M21 21l-4.3-4.3"></path></svg><input type="search" placeholder="Search by prompt, cast or preset" aria-label="Search"></label>
+<div class="topbar__end">
+<span class="t-caption">New work is</span><span class="cw-tag" data-class="private"><svg class="i i--12" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11h14v10H5z M8 11V7a4 4 0 0 1 8 0v4"></path></svg>Private</span>
+<a class="cw-btn cw-btn--ghost" href="#help"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>Help</a>
+</div>
+</div>
+<div class="view-head">
+<div><h1 class="t-title">Library</h1><p>Everything you and your agents made. 248 items · 18.4 GB.</p></div>
+<div style="display: flex; gap: 8px; flex-wrap: wrap"><div class="seg" role="group" aria-label="Type"><button type="button" aria-pressed="true">All</button><button type="button" aria-pressed="false">Videos</button><button type="button" aria-pressed="false">Images</button><button type="button" aria-pressed="false">Audio</button></div><button type="button" class="cw-btn cw-btn--secondary"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M17 8l-5-5-5 5 M12 3v12"></path></svg>Import</button></div>
+</div>
+<div class="topbar">
+<button type="button" class="chip">Cast: any <svg class="i i--12" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button>
+<button type="button" class="chip">Preset: any <svg class="i i--12" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button>
+<button type="button" class="chip">Made by: anyone <svg class="i i--12" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button>
+<button type="button" class="chip">Data class: any <svg class="i i--12" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button>
+<span class="topbar__end t-caption">Newest first</span>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start">
+<div class="grid g4" style="flex: 999 1 560px; min-width: 0"><a class="card" href="#" aria-current="true"><div class="frame "><img src="/_blob/0f77abb7d003efd69a5181c38a469df4" alt=""><span class="frame__tc">00:05</span></div></a><a class="card" href="#"><div class="frame "><img src="/_blob/b250f1999a3add12bc98457dcdcf41c4" alt=""><span class="frame__tc">00:05</span></div></a><a class="card" href="#"><div class="frame "><img src="/_blob/51e72f6b1ee0083156447ecd2a48e6ff" alt=""><span class="frame__tc">00:10</span></div></a><a class="card" href="#"><div class="frame "><img src="/_blob/12db297da7238dce5cb5f67c6ba08e69" alt=""></div></a><a class="card" href="#"><div class="frame "><img src="/_blob/62d79ae067c7fb177668a6d9f8f6d8e0" alt=""></div></a><a class="card" href="#"><div class="frame "><img src="/_blob/4304aea7e8548ab1a4e4c79a2225d363" alt=""><span class="frame__tc">00:05</span></div></a><a class="card" href="#"><div class="frame "><img src="/_blob/8b9e65e6aa017ed7c449ad4c8b2fa88c" alt=""><span class="frame__tc">00:05</span></div></a><a class="card" href="#"><div class="frame "><img src="/_blob/9433e7793dd732b850112e85784b3312" alt=""><span class="frame__tc">00:05</span></div></a><a class="card" href="#"><div class="frame "><img src="/_blob/0734e785190fa105ee4b0bd56143e093" alt=""><span class="frame__tc">00:04</span></div></a><a class="card" href="#"><div class="frame "><img src="/_blob/9ff5a7f42c65b0cd868c03ae84f77162" alt=""><span class="frame__tc">00:08</span></div></a><a class="card" href="#"><div class="frame "><img src="/_blob/cec9beb951f54bbe3031c7307991b79b" alt="" style="object-position: 50% 30%"></div></a><a class="card" href="#"><div class="frame "><img src="/_blob/2a579f217b50baa8b48f6c8e680dde28" alt=""></div></a></div>
+<aside class="panel" style="flex: 0 0 380px; min-width: 0" aria-label="Selected item">
+<div class="frame "><img src="/_blob/0f77abb7d003efd69a5181c38a469df4" alt=""><div class="frame__play"><span><svg class="i i--20" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z"></path></svg></span></div><span class="frame__tc">00:05</span></div>
+<div class="actions"><button type="button" class="cw-btn cw-btn--sm cw-btn--secondary"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8 M21 3v5h-5 M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16 M8 16H3v5"></path></svg>Remix</button><button type="button" class="cw-btn cw-btn--sm cw-btn--secondary"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h14 M11 6l6 6-6 6 M21 5v14"></path></svg>Extend</button><button type="button" class="cw-btn cw-btn--sm cw-btn--secondary"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6 M9 21H3v-6 M21 3l-7 7 M3 21l7-7"></path></svg>Upscale</button><button type="button" class="cw-btn cw-btn--sm cw-btn--ghost"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3"></path></svg>Download</button><button type="button" class="cw-btn cw-btn--sm cw-btn--ghost cw-btn--icon" aria-label="More" title="More"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01 M12 12h.01 M19 12h.01"></path></svg></button></div>
+<div class="field"><div class="field__label">Prompt <button type="button" class="cw-btn cw-btn--sm cw-btn--ghost cw-btn--icon" aria-label="Copy prompt" title="Copy prompt"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8h13v13H8z M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"></path></svg></button></div><p class="prompt">A lighthouse keeper climbs the spiral stairs at dusk, lantern swinging, warm light on wet stone</p></div>
+<dl class="kv">
+<dt>Preset</dt><dd>Dolly in</dd>
+<dt>Cast</dt><dd style="display: flex; align-items: center; gap: 8px"><img class="avatar" src="/_blob/cec9beb951f54bbe3031c7307991b79b" alt="">Mara <span class="cw-tag" data-class="biometric"><svg class="i i--12" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2 M17 3h2a2 2 0 0 1 2 2v2 M21 17v2a2 2 0 0 1-2 2h-2 M7 21H5a2 2 0 0 1-2-2v-2 M8 14s1.5 2 4 2 4-2 4-2 M9 9h.01 M15 9h.01"></path></svg>Biometric</span></dd>
+<dt>Quality</dt><dd>Balanced · 1080p</dd>
+<dt>Length</dt><dd class="mono">00:05 · 24 fps</dd>
+<dt>Made by</dt><dd>You · 2 min ago</dd>
+</dl>
+<div class="cw-prov">
+<div class="cw-prov__head"><h3 class="t-heading">Provenance</h3><span class="cw-tag" data-class="private"><svg class="i i--12" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11h14v10H5z M8 11V7a4 4 0 0 1 8 0v4"></path></svg>Private</span></div>
+<dl class="cw-prov__body">
+<dt>Model</dt><dd>ltx-2.3-distilled-22b</dd>
+<dt>Quantization</dt><dd>int8</dd>
+<dt>Seed</dt><dd>2814033</dd>
+<dt>Host</dt><dd>local · RTX 5080</dd>
+<dt>Run time</dt><dd>01:46 · 4.1 s/step</dd>
+<dt>Recipe</dt><dd>dolly-in v3</dd>
+<dt>Asset</dt><dd class="is-hash" title="sha256:9f2c41d0a8e3b7c6d5f4e3a2b1c0d9e877b2e41a">sha256:9f2c41d0…77b2e41a</dd>
+</dl>
+</div>
+</aside>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview": {"width": 1440, "height": 1260}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
