@@ -109,7 +109,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Assets */
+        /**
+         * List Assets
+         * @description The Library, newest first, narrowed by the filters (all must hold), with the whole Library's totals.
+         */
         get: operations["listAssets"];
         put?: never;
         /**
@@ -147,7 +150,11 @@ export interface paths {
         delete: operations["deleteAsset"];
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Update Asset
+         * @description Mark or unmark the asset as a favourite.
+         */
+        patch: operations["updateAsset"];
         trace?: never;
     };
     "/api/v1/assets/{sha256}/content": {
@@ -159,6 +166,26 @@ export interface paths {
         };
         /** Get Asset Content */
         get: operations["getAssetContent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assets/{sha256}/poster": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Asset Poster
+         * @description The first frame of a video as a small JPEG, for grids; 404 for an asset without one (not a video, or not made yet).
+         */
+        get: operations["getAssetPoster"];
         put?: never;
         post?: never;
         delete?: never;
@@ -932,6 +959,31 @@ export interface components {
             /** Items */
             items: components["schemas"]["Agent"][];
         };
+        /**
+         * Alternative
+         * @description A local way to run a request that did not fit: a patch to the request and the estimate of the patched request.
+         */
+        Alternative: {
+            /** Eta Seconds */
+            eta_seconds?: number | null;
+            /**
+             * Label
+             * @description What the patch does, as a button says it, e.g. `Retry as Balanced`
+             */
+            label: string;
+            params?: components["schemas"]["JobParams"] | null;
+            /**
+             * Patch
+             * @description JSON merge patch (RFC 7396) to apply to the request, e.g. {"quality": "balanced"}
+             */
+            patch: {
+                [key: string]: unknown;
+            };
+            /** Peak Vram Mb */
+            peak_vram_mb?: number | null;
+            route: components["schemas"]["Route"];
+            status?: components["schemas"]["CalibrationStatus"] | null;
+        };
         /** Approval */
         Approval: {
             /**
@@ -977,10 +1029,21 @@ export interface components {
              */
             created_at: string;
             data_class: components["schemas"]["DataClass"];
+            /**
+             * Favourite
+             * @default false
+             */
+            favourite: boolean;
             /** Job Id */
             job_id?: string | null;
             /** Media Type */
             media_type: string;
+            /**
+             * Poster
+             * @description A video with a poster frame: GET /assets/{sha256}/poster serves it as a JPEG
+             * @default false
+             */
+            poster: boolean;
             provenance: components["schemas"]["Provenance"];
             /**
              * Sha256
@@ -996,6 +1059,13 @@ export interface components {
             items: components["schemas"]["Asset"][];
             /** Next Cursor */
             next_cursor?: string | null;
+            /** @description The whole Library's size, for its header */
+            totals?: components["schemas"]["LibraryTotals"] | null;
+        };
+        /** AssetPatch */
+        AssetPatch: {
+            /** Favourite */
+            favourite?: boolean | null;
         };
         /**
          * BenchmarkMeasurements
@@ -1200,6 +1270,11 @@ export interface components {
         };
         /** Estimate */
         Estimate: {
+            /**
+             * Alternatives
+             * @description For an infeasible request: local ways to run it that fit, each with its estimate
+             */
+            alternatives?: components["schemas"]["Alternative"][];
             /** Cost Eur */
             cost_eur?: number | null;
             /** Eta Seconds */
@@ -1477,6 +1552,11 @@ export interface components {
         /** JobError */
         JobError: {
             /**
+             * Alternatives
+             * @description For `oom`: local ways to run the request that fit, each with its estimate
+             */
+            alternatives?: components["schemas"]["Alternative"][];
+            /**
              * Code
              * @description Stable machine code, e.g. `oom`, `engine_failed`, `cancelled`
              */
@@ -1658,6 +1738,16 @@ export interface components {
              */
             wait_seconds: number;
         };
+        /** LibraryTotals */
+        LibraryTotals: {
+            /**
+             * Count
+             * @description Assets in the Library, whatever the filters
+             */
+            count: number;
+            /** Size Bytes */
+            size_bytes: number;
+        };
         /** License */
         License: {
             /**
@@ -1715,6 +1805,11 @@ export interface components {
              */
             resolutions?: string[];
         };
+        /**
+         * MediaKind
+         * @enum {string}
+         */
+        MediaKind: "image" | "video" | "audio";
         /** ModelDetail */
         ModelDetail: {
             /** Capabilities */
@@ -2810,6 +2905,18 @@ export interface operations {
             query?: {
                 cursor?: string | null;
                 limit?: number;
+                /** @description Words of the prompt; each matches as a prefix */
+                q?: string | null;
+                media?: components["schemas"]["MediaKind"] | null;
+                /** @description `human` (web UI), or an agent's name */
+                made_by?: string | null;
+                data_class?: components["schemas"]["DataClass"] | null;
+                /** @description Only favourites */
+                favourite?: boolean;
+                /** @description Phase 2: no asset names a preset yet, so the list is empty */
+                preset?: string | null;
+                /** @description Phase 2: no asset names a cast member yet, so the list is empty */
+                cast?: string | null;
             };
             header?: never;
             path?: never;
@@ -3013,6 +3120,52 @@ export interface operations {
             };
         };
     };
+    updateAsset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sha256: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssetPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Asset"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
     getAssetContent: {
         parameters: {
             query?: never;
@@ -3031,6 +3184,48 @@ export interface operations {
                 };
                 content: {
                     "application/octet-stream": unknown;
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    getAssetPoster: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sha256: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The video's poster frame */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/jpeg": unknown;
                 };
             };
             /** @description Not Found */

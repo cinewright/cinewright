@@ -9,7 +9,8 @@ from starlette.concurrency import run_in_threadpool
 from cinewright.api.deps import UPLOAD_MEDIA_TYPES, Core, binary_body, mcp_agent, receive_upload, upload_media_type
 from cinewright.api.problems import PROBLEM_RESPONSE
 from cinewright.api.routes.jobs import AGENT_DESCRIPTION, AGENT_HEADER, AGENT_PATTERN, AUTHORIZATION_DESCRIPTION, CLIENT_HEADER
-from cinewright.api.schemas import Asset, AssetList, ClientKind, DataClass, JobRequest, Provenance
+from cinewright.api.schemas import Asset, AssetList, AssetPatch, ClientKind, DataClass, JobRequest, MediaKind, Provenance
+from cinewright.core.core import LibraryQuery
 
 router = APIRouter(tags=["assets"], responses={404: PROBLEM_RESPONSE, 422: PROBLEM_RESPONSE})
 
@@ -53,13 +54,43 @@ async def upload_asset(
 
 
 @router.get("/assets", response_model=AssetList, operation_id="listAssets")
-def list_assets(core: Core, cursor: str | None = Query(default=None), limit: int = Query(default=50, ge=1, le=200)) -> AssetList:
-    return core.list_assets(cursor, limit)
+def list_assets(
+    core: Core,
+    cursor: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    q: str | None = Query(default=None, max_length=200, description="Words of the prompt; each matches as a prefix"),
+    media: MediaKind | None = Query(default=None),
+    made_by: str | None = Query(default=None, max_length=80, description="`human` (web UI), or an agent's name"),
+    data_class: DataClass | None = Query(default=None),
+    favourite: bool = Query(default=False, description="Only favourites"),
+    preset: str | None = Query(default=None, max_length=80, description="Phase 2: no asset names a preset yet, so the list is empty"),
+    cast: str | None = Query(default=None, max_length=80, description="Phase 2: no asset names a cast member yet, so the list is empty"),
+) -> AssetList:
+    """The Library, newest first, narrowed by the filters (all must hold), with the whole Library's totals."""
+    query = LibraryQuery(text=q, media=media, made_by=made_by, data_class=data_class, favourite=favourite, preset=preset, cast=cast)
+    return core.list_assets(cursor, limit, query)
 
 
 @router.get("/assets/{sha256}", response_model=Asset, operation_id="getAsset")
 def get_asset(core: Core, sha256: str = ShaPath) -> Asset:
     return core.get_asset(sha256)
+
+
+@router.patch("/assets/{sha256}", response_model=Asset, operation_id="updateAsset")
+def update_asset(patch: AssetPatch, core: Core, sha256: str = ShaPath) -> Asset:
+    """Mark or unmark the asset as a favourite."""
+    return core.update_asset(sha256, patch)
+
+
+@router.get(
+    "/assets/{sha256}/poster",
+    operation_id="getAssetPoster",
+    response_class=FileResponse,
+    responses={200: {"description": "The video's poster frame", "content": {"image/jpeg": {}}}},
+)
+def get_asset_poster(core: Core, sha256: str = ShaPath) -> FileResponse:
+    """The first frame of a video as a small JPEG, for grids; 404 for an asset without one (not a video, or not made yet)."""
+    return FileResponse(core.poster_path(sha256), media_type="image/jpeg", headers={"Content-Security-Policy": CONTENT_SECURITY_POLICY})
 
 
 @router.delete("/assets/{sha256}", status_code=204, operation_id="deleteAsset", responses={409: PROBLEM_RESPONSE})

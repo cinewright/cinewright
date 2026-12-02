@@ -22,6 +22,7 @@ def test_bundled_migrations_apply_once(tmp_path):
             "0005_agent_tokens",
             "0006_input_roles",
             "0007_generations",
+            "0008_library_index",
         ]
         assert db.migrate() == []
         assert db.query_one("PRAGMA journal_mode")[0] == "wal"
@@ -92,10 +93,41 @@ def test_migration_0006_names_every_stored_input_as_the_start_input(tmp_path):
                 "VALUES (?, 'queued', 'interactive', 'i2v', 'private', ?, 'ui', '2026-12-01T00:00:00Z')",
                 (job_id, json.dumps(request)),
             )
-        assert db.migrate() == ["0006_input_roles", "0007_generations"]
+        assert db.migrate() == ["0006_input_roles", "0007_generations", "0008_library_index"]
         stored = {row["id"]: json.loads(row["request"]) for row in db.query("SELECT id, request FROM jobs")}
         assert stored["old"]["inputs"] == [{"sha256": "a" * 64, "role": "start"}, {"sha256": "b" * 64, "role": "start"}]
         assert stored["none"]["inputs"] == []
         assert JobRequest.model_validate(stored["old"]).input_hashes == ["a" * 64, "b" * 64]
+    finally:
+        db.close()
+
+
+def test_migration_0008_indexes_the_prompts_of_existing_assets_and_keeps_the_index_in_step(tmp_path):
+    earlier = tmp_path / "earlier"
+    earlier.mkdir()
+    for path in sorted(bundled_migrations().glob("*.sql")):
+        if path.name < "0008":
+            (earlier / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    db = Database(tmp_path / "db" / "test.sqlite3")
+    try:
+        db.migrate(earlier)
+        insert = (
+            "INSERT INTO assets (sha256, media_type, size_bytes, data_class, provenance, created_at) "
+            "VALUES (?, 'image/png', 1, 'private', ?, '2026-12-01T00:00:00Z')"
+        )
+        db.execute(insert, ("a" * 64, json.dumps({"prompt": "A lighthouse at dusk"})))
+        assert db.migrate() == ["0008_library_index"]
+        db.execute(insert, ("b" * 64, json.dumps({"prompt": "Red coupé at sunset"})))
+        db.execute(insert, ("c" * 64, json.dumps({})))  # an upload has no prompt
+
+        def found(match: str) -> list[str]:
+            return [row["sha256"] for row in db.query("SELECT sha256 FROM assets_fts WHERE assets_fts MATCH ? ORDER BY sha256", (match,))]
+
+        assert found('"light"*') == ["a" * 64]
+        assert found('"coupe"') == ["b" * 64]  # diacritics do not matter
+        db.execute("DELETE FROM assets WHERE sha256 = ?", ("a" * 64,))
+        assert found('"lighthouse"') == []
+        row = db.query_one("SELECT favourite, poster_sha256, poster_error FROM assets WHERE sha256 = ?", ("b" * 64,))
+        assert tuple(row) == (0, None, None)
     finally:
         db.close()

@@ -23,6 +23,8 @@ function asset(sha256: string, createdAt: string, params: Asset['provenance']['p
     data_class: 'private',
     job_id: 'job-1',
     created_at: createdAt,
+    favourite: false,
+    poster: false,
     provenance: {
       schema: 'cinewright.provenance/1',
       asset: { sha256, media_type: 'video/mp4', size_bytes: 4 * 1024 ** 2 },
@@ -133,6 +135,36 @@ describe('LibraryView', () => {
     const pressed = screen.getAllByRole('button', { pressed: true });
     expect(pressed).toHaveLength(1);
     expect(within(pressed[0] as HTMLElement).getByText('2026-11-01T08:00:00Z')).toBeTruthy();
+  });
+
+  it('searches by prompt, filters favourites, marks a favourite and shows a video by its poster frame', async () => {
+    const withPoster = { ...asset(NEW_SHA, '2026-11-25T12:00:00Z'), poster: true };
+    let recorded: ApiCall[] = [];
+    const lastList = () => recorded.filter((call) => call.path === '/api/v1/assets').at(-1);
+    const calls = renderAt('#/library', {
+      'GET /api/v1/assets': () =>
+        lastList()?.query?.q === 'harbour'
+          ? { items: [withPoster], next_cursor: null, totals: { count: 2, size_bytes: 8 * 1024 ** 2 } }
+          : { items: [withPoster, asset(OLD_SHA, '2026-11-24T12:00:00Z')], next_cursor: null, totals: { count: 2, size_bytes: 8 * 1024 ** 2 } },
+      [`PATCH /api/v1/assets/${NEW_SHA}`]: (body) => ({ ...withPoster, ...(body as object) }),
+    });
+    recorded = calls;
+    expect(await screen.findByText('2 items · 8.0 MB')).toBeTruthy();
+    // The grid shows the poster frame, not the clip.
+    const poster = await screen.findByRole('img', { name: `video/mp4 ${NEW_SHA.slice(0, 8)}` });
+    expect(poster.getAttribute('src')).toBe(`/api/v1/assets/${NEW_SHA}/poster`);
+
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search by prompt' }), { target: { value: 'harbour' } });
+    await waitFor(() => expect(calls.some((call) => call.path === '/api/v1/assets' && call.query?.q === 'harbour')).toBe(true));
+    await waitFor(() => expect(screen.getAllByRole('button', { pressed: false }).filter((b) => b.classList.contains('asset'))).toHaveLength(1));
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Favourites' }));
+    await waitFor(() => expect(calls.some((call) => call.path === '/api/v1/assets' && call.query?.favourite === 'true')).toBe(true));
+
+    fireEvent.click(screen.getAllByRole('button').find((b) => b.classList.contains('asset')) as HTMLElement);
+    fireEvent.click(await screen.findByRole('button', { name: 'Favourite', pressed: false }));
+    await waitFor(() => expect(calls.some((call) => call.method === 'PATCH' && (call.body as { favourite?: boolean }).favourite === true)).toBe(true));
+    expect(await screen.findByRole('button', { name: 'Favourite', pressed: true })).toBeTruthy();
   });
 
   it("copies the selected asset's full hash with the icon beside it", async () => {

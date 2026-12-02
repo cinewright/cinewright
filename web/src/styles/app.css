@@ -878,3 +878,29 @@ a.cw-btn {
   align-items: center;
   gap: var(--space-2);
 }
+
+/* Local alternatives (#142): one click runs the patched request. */
+.alternatives {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.alternatives__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* Library filters (#141): search, media and favourites in one wrapping row. */
+.library__filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.library__filters input[type='search'] {
+  flex: 1 1 260px;
+  min-width: 0;
+}

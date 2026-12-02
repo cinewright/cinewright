@@ -20,6 +20,7 @@ from cinewright.api.schemas import (
     ClientKind,
     DataClass,
     JobCompletion,
+    JobFailure,
     JobRequest,
     LeaseRequest,
     PromptDialect,
@@ -29,7 +30,7 @@ from cinewright.api.schemas import (
 )
 from cinewright.app import create_app
 from cinewright.core import dialect
-from cinewright.core.core import Core
+from cinewright.core.core import Core, _merge_patch
 from cinewright.core.errors import CoreError
 from cinewright.core.registry import Registry
 
@@ -302,3 +303,61 @@ def test_an_asset_with_provenance_stored_in_the_0_0_1_format_still_loads(mvp):
         assert provenance["params"] is None and provenance["model"]["quant"] == "bf16" and provenance["seed"] == 1234
         assert client.get(f"{API}/assets/{sha256}/provenance").status_code == 200
         assert any(item["sha256"] == sha256 for item in client.get(f"{API}/assets").json()["items"])
+
+
+def calibrate(core: Core, resolution: str, status: str, seconds_per_step: float | None = None) -> None:
+    """Store a calibration row of LTX-2.3 int8 on the local host, as a calibration run would."""
+    with core.db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO calibration_results (host_id, model_id, quant, resolution, status, seconds_per_step, detail, engine, measured_at) "
+            "VALUES ('local', ?, 'int8', ?, ?, ?, ?, 'wan2gp', '2026-12-02T00:00:00Z')",
+            (LTX, resolution, status, seconds_per_step, f"ran out of the GPU's memory at {resolution}" if status == "wont_run" else None),
+        )
+
+
+def test_an_out_of_memory_failure_at_best_offers_retry_as_balanced_with_its_eta(mvp):
+    mark_installed(mvp, (LTX, "int8"))
+    worker_id = register(mvp, LTX_TYPE)
+    calibrate(mvp, "1280x704", "runs", 12.5)
+    calibrate(mvp, "960x512", "runs", 6.0)
+
+    job_id = submit(mvp, capability="t2v", quality="best")
+    job = lease(mvp, worker_id)
+    error = {"code": "oom", "message": "Out of VRAM at step 3 of 8."}
+    mvp.fail_job(worker_id, job.job_id, JobFailure(lease_id=job.lease_id, error=error))
+
+    failed = mvp.get_job(job_id)
+    assert failed.state == "failed"
+    alternatives = failed.error.alternatives
+    assert [(a.label, a.patch) for a in alternatives] == [
+        ("Retry as Balanced", {"quality": "balanced"}),
+        ("Retry as Draft", {"quality": "draft"}),
+        ("Shorter clip: 113 frames", {"params": {"frames": 113}}),  # about half of 241 on the 17 + 8n grid
+    ]
+    assert (alternatives[0].eta_seconds, alternatives[0].params.resolution) == (100.0, "1280x704")
+    assert alternatives[1].eta_seconds == 48.0
+    # The patch applied to the request is a request that runs as is.
+    retried = JobRequest.model_validate({**failed.request.model_dump(mode="json"), **alternatives[0].patch})
+    assert mvp.estimate(retried).feasible
+
+
+def test_an_infeasible_estimate_lists_local_alternatives_and_other_failures_none(mvp):
+    mark_installed(mvp, (LTX, "int8"))
+    worker_id = register(mvp, LTX_TYPE)
+    calibrate(mvp, "1920x1088", "wont_run")
+    calibrate(mvp, "1280x704", "runs", 12.5)
+
+    best = mvp.estimate(JobRequest(capability="t2v", prompt=PROMPT, quality="best"))
+    assert not best.feasible
+    assert [a.label for a in best.alternatives][:1] == ["Retry as Balanced"]
+    assert mvp.estimate(JobRequest(capability="t2v", prompt=PROMPT)).alternatives == []  # feasible: nothing to offer
+
+    job_id = submit(mvp, capability="t2v")
+    job = lease(mvp, worker_id)
+    mvp.fail_job(worker_id, job.job_id, JobFailure(lease_id=job.lease_id, error={"code": "engine_failed", "message": "Broken."}))
+    assert mvp.get_job(job_id).error.alternatives == []
+
+
+def test_merge_patch_follows_rfc_7396():
+    request = {"quality": "best", "params": {"frames": 241, "seed": 4}, "model": "x"}
+    assert _merge_patch(request, {"params": {"frames": 121}, "model": None}) == {"quality": "best", "params": {"frames": 121, "seed": 4}}
