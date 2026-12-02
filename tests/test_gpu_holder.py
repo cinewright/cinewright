@@ -172,3 +172,14 @@ def test_with_one_worker_per_host_nothing_changes(core):
     heartbeat(core, worker, BF16)
     job_id = submit(core, "bf16")
     assert lease(core, worker).job_id == job_id
+
+
+def test_a_worker_asked_to_release_for_a_batch_job_may_still_run_its_own_interactive_job(engines):
+    core, wan, vlm = engines
+    batch = submit(core, "Q8_0", priority="batch")
+    assert lease(core, vlm) is None
+    assert heartbeat(core, wan, BF16).release  # asked for the batch job
+    own = submit(core, "bf16")  # then an interactive job arrives for Wan2GP
+    assert lease(core, wan).job_id == own
+    assert core._release_asked == {}
+    assert core.get_job(batch).state == JobState.QUEUED
