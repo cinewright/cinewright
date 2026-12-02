@@ -425,6 +425,52 @@ def test_a_sha256_mismatch_with_the_asset_digest_refuses_the_update(core: Core, 
     assert "does not match the SHA-256" in status.detail
 
 
+def test_a_release_naming_an_installer_over_the_size_limit_is_refused_before_any_download(core: Core):
+    release = installer_with(size=updates.MAX_INSTALLER_BYTES + 1)
+    with pytest.raises(UpdateRefused) as refused:
+        parse_release(release)
+    assert refused.value.code == "installer_too_large"
+    assert parse_release(installer_with(size=updates.MAX_INSTALLER_BYTES)).size == updates.MAX_INSTALLER_BYTES
+
+    github = FakeGitHub(release)
+    updater, _ = make_updater(core, github)
+    assert updater.check() is UpdateCheckResult.REFUSED
+    assert not any(url.startswith(DOWNLOAD.format(tag="v0.4.0", version="0.4.0")) for url in github.urls)
+    assert ASSET_HOST not in github.urls
+    assert updater.ready is None
+    assert "512 MB" in updater.status().detail
+
+
+def test_an_installer_download_stops_at_the_size_limit_whatever_size_the_release_names(core: Core, monkeypatch: pytest.MonkeyPatch):
+    # The release names the size it was uploaded with; the download is still capped at MAX_INSTALLER_BYTES.
+    big = b"MZ" + bytes(4096)
+    digest = hashlib.sha256(big).hexdigest()
+    release = release_json("0.4.0", digest=digest)
+    release["assets"][1]["size"] = len(big)
+    github = FakeGitHub(release, body=big)
+    feed = github.feed()
+    parsed = parse_release(release)
+    monkeypatch.setattr(updates, "MAX_INSTALLER_BYTES", 1024)
+    target = core.paths.root / "updates" / "CinewrightSetup-0.4.0.exe"
+    with pytest.raises(UpdateRefused) as refused:
+        feed.download(parsed, target)
+    assert refused.value.code == "digest_mismatch"
+    assert not list(target.parent.glob("CinewrightSetup-*"))
+
+
+def test_an_oversized_answer_from_githubs_api_is_not_read_further(core: Core, monkeypatch: pytest.MonkeyPatch):
+    github = FakeGitHub(release_json("0.4.0"))
+    github.attestations = {"attestations": [{"bundle": {"padding": "x" * 4096}}]}
+    monkeypatch.setattr(updates, "MAX_API_RESPONSE_BYTES", 2048)
+    updater, launched = make_updater(core, github)
+    assert updater.check() is UpdateCheckResult.FAILED
+    assert updater.ready is None and launched == []
+    assert "larger than" in updater.status().detail
+
+    monkeypatch.setattr(updates, "MAX_API_RESPONSE_BYTES", 8 * 1024 * 1024)
+    assert updater.check() is UpdateCheckResult.READY
+
+
 def test_a_refusal_also_deletes_an_installer_verified_before(core: Core):
     feed = FakeGitHub(release_json("0.3.5"))
     updater, _ = make_updater(core, feed)

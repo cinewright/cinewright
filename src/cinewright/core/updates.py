@@ -71,7 +71,12 @@ DOWNLOAD_PREFIX = f"https://github.com/{REPOSITORY}/releases/download/"
 UPDATE_HOSTS = frozenset({"api.github.com", "github.com", "release-assets.githubusercontent.com"})
 GITHUB_HEADERS = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "cinewright-updater"}
 HTTP_TIMEOUT_S = 30.0
+# The installer is about 100 MB; a release naming a larger size is refused before anything is downloaded, and no download
+# is written past this, whatever size the release names.
 MAX_INSTALLER_BYTES = 512 * 1024 * 1024
+# An answer of GitHub's API (the latest release, the attestations with their inline bundles, about 11 KB each) is read
+# into memory; a larger answer is not read further and the check fails.
+MAX_API_RESPONSE_BYTES = 8 * 1024 * 1024
 
 # What the attestation's signing certificate must say (Fulcio's certificate extensions, OIDs 1.3.6.1.4.1.57264.1.*).
 OIDC_ISSUER = "https://token.actions.githubusercontent.com"
@@ -188,6 +193,12 @@ def parse_release(data: Mapping[str, Any]) -> Release:
     if digest is None:
         raise UpdateRefused("no_digest", f"Release {tag} names no SHA-256 for its installer, so it cannot be verified.")
     size = asset.get("size")
+    if isinstance(size, int) and size > MAX_INSTALLER_BYTES:
+        raise UpdateRefused(
+            "installer_too_large",
+            f"The installer of release {tag} is {size:,} bytes, more than the {MAX_INSTALLER_BYTES // (1024 * 1024)} MB "
+            "an update may have, so it was not downloaded.",
+        )
     return Release(
         tag=tag,
         version=version,
@@ -222,13 +233,20 @@ class ReleaseFeed:
             with httpx.Client(
                 transport=self._new_transport(), follow_redirects=True, timeout=HTTP_TIMEOUT_S, headers=GITHUB_HEADERS
             ) as client:
-                response = client.get(url)
+                with client.stream("GET", url) as response:
+                    if response.status_code != 200:
+                        raise UpdateCheckFailed(f"GitHub answered HTTP {response.status_code}.")
+                    body = bytearray()
+                    for chunk in response.iter_bytes():
+                        body += chunk
+                        if len(body) > MAX_API_RESPONSE_BYTES:  # also bounds an answer without, or with a false, Content-Length
+                            raise UpdateCheckFailed(
+                                f"GitHub's answer is larger than {MAX_API_RESPONSE_BYTES // (1024 * 1024)} MB, so it was not read further."
+                            )
         except httpx.HTTPError as exc:
             raise UpdateCheckFailed(f"GitHub could not be reached ({type(exc).__name__}).") from exc
-        if response.status_code != 200:
-            raise UpdateCheckFailed(f"GitHub answered HTTP {response.status_code}.")
         try:
-            return response.json()
+            return json.loads(body)
         except ValueError as exc:
             raise UpdateCheckFailed("GitHub answered with something other than JSON.") from exc
 
