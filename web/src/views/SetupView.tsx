@@ -1,6 +1,8 @@
-// Setup and calibration: engine provisioning (state from /system, live progress from `engine` events),
-// hardware profile with "Detect again" and driver guidance, model status lights from /capabilities, and
-// calibration runs (POST /calibration/runs, followed through the job events of its benchmark jobs).
+// Setup and calibration, in the order of the first start: hardware profile with "Detect again" and driver guidance,
+// engine provisioning (state from /system, live progress from `engine` events), the models recommended for this
+// hardware with one "Install recommended models" button (#44), then model status lights from /capabilities and
+// calibration runs (POST /calibration/runs, followed through the job events of its benchmark jobs). The Calibrate button
+// becomes the primary action once the recommended models are installed.
 
 import { RefreshCw } from 'lucide-react';
 import { Fragment, useEffect, useRef, useState } from 'react';
@@ -11,6 +13,7 @@ import { CopyValue } from '../components/CopyValue';
 import { CapabilityChip } from '../components/DataClassTag';
 import { ErrorBanner, RetryButton } from '../components/Feedback';
 import { bestResult } from '../components/ModelCard';
+import { RecommendedModels, recommendationPending } from '../components/RecommendedModels';
 import { FailShape, Light, PendingLight, StatusLight } from '../components/StatusLight';
 import { DASH, formatMb, formatSecondsPerStep, formatTimestamp, truncateMiddle } from '../lib/format';
 import { useApi } from '../lib/useApi';
@@ -302,6 +305,7 @@ export function SetupView() {
   const hardware = useApi((signal) => api.hardware(signal));
   const capabilities = useApi((signal) => api.capabilities(signal));
   const calibration = useApi((signal) => api.calibration(signal));
+  const recommendations = useApi((signal) => api.recommendations(signal));
   const [detecting, setDetecting] = useState(false);
   const [detectError, setDetectError] = useState<unknown>();
   const [starting, setStarting] = useState(false);
@@ -332,7 +336,10 @@ export function SetupView() {
     setDetectError(undefined);
     api
       .detectHardware()
-      .then(hardware.setData)
+      .then((detected) => {
+        hardware.setData(detected);
+        recommendations.reload(); // it follows the hardware
+      })
       .catch(setDetectError)
       .finally(() => setDetecting(false));
   };
@@ -340,17 +347,23 @@ export function SetupView() {
   const profile = hardware.data;
   const entries = capabilities.data?.items ?? [];
   const results = calibration.data?.items ?? [];
+  const hostId = profile?.host_id ?? 'local';
+  // One primary action at a time: installing the recommended models comes before calibrating them.
+  const installFirst = recommendationPending(recommendations.data?.items.find((item) => item.host_id === hostId));
 
   return (
     <div className="view">
       <header className="view__head">
         <h1 className="view__title">Setup and calibration</h1>
-        <button type="button" className="cw-btn cw-btn--primary" onClick={calibrate} disabled={starting || run.active}>
+        <button
+          type="button"
+          className={installFirst ? 'cw-btn cw-btn--secondary' : 'cw-btn cw-btn--primary'}
+          onClick={calibrate}
+          disabled={starting || run.active}
+        >
           {run.active ? 'Calibrating' : starting ? 'Starting' : 'Calibrate'}
         </button>
       </header>
-
-      <EnginePanel />
 
       <section className="panel" aria-labelledby="hardware-title">
         <div className="panel__head">
@@ -385,6 +398,10 @@ export function SetupView() {
           </div>
         ) : null}
       </section>
+
+      <EnginePanel />
+
+      <RecommendedModels state={recommendations} hostId={hostId} results={results} />
 
       <section className="panel" aria-labelledby="models-title">
         <h2 id="models-title" className="panel__title">

@@ -1,0 +1,295 @@
+"""Model recommendations (#44): the rule against recorded hardware profiles, one recommendation per host in the core,
+the recommended text encoder variant as the store's default, and `GET /recommendations`.
+
+The rule runs on the bundled registry (the real descriptors and their pinned file sizes); free disk is faked.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+from conftest import API, BASE_URL, no_network
+from fastapi.testclient import TestClient
+from test_core_modelstore import Env, fixture_registry
+
+from cinewright.api.schemas import Capability, HardwareProfile, HostRecommendation, RecommendationList
+from cinewright.app import create_app
+from cinewright.config import Config
+from cinewright.core.clock import to_iso
+from cinewright.core.core import Core
+from cinewright.core.modelstore import plan_files
+from cinewright.core.recommendation import DISK_RESERVE_MB, recommend
+from cinewright.core.registry import Registry
+
+PROFILES = Path(__file__).parent / "data" / "hardware"
+MIB = 1024 * 1024
+GB = 1024**3
+LTX = "ltx-2.3-distilled-22b"
+Z_IMAGE = "z-image-turbo"
+PLENTY = 2000 * GB  # free disk that holds every recommendation
+
+
+def profile(name: str) -> HardwareProfile:
+    return HardwareProfile.model_validate_json((PROFILES / f"{name}.json").read_text(encoding="utf-8"))
+
+
+def run(name: str, registry: Registry | None = None, *, country: str = "DE", free: int = PLENTY, **kwargs) -> HostRecommendation:
+    return recommend(
+        profile(name),
+        registry or Registry.load(),
+        host_name="Local",
+        country=country,
+        free_disk_bytes=free,
+        free_disk_measured=True,
+        **kwargs,
+    )
+
+
+def choices(rec: HostRecommendation) -> dict[str, tuple[str | None, str | None, bool]]:
+    return {c.capability.value: (c.model_id, c.quant, c.offload) for c in rec.capabilities}
+
+
+def reasons(rec: HostRecommendation) -> dict[str, str]:
+    return {c.capability.value: c.reason for c in rec.capabilities}
+
+
+def download(registry: Registry, installs: list[tuple[str, str]], variant: str) -> int:
+    files = {f.key: f for model_id, quant in installs for f in plan_files(registry, model_id, quant, variant)}
+    return sum(f.size_bytes for f in files.values())
+
+
+def with_geo_exclusion(model_id: str, exclusions: list[str]) -> Registry:
+    """The bundled registry with `model_id`'s licence excluding `exclusions`."""
+    bundled = Registry.load()
+    models = []
+    for model in bundled.all():
+        if model.id == model_id:
+            model = model.model_copy(update={"license": model.license.model_copy(update={"geo_exclusions": exclusions})})
+        models.append(model)
+    return Registry(models, bundled.components())
+
+
+# ---------------------------------------------------------------------- the rule on recorded profiles
+
+
+def test_16_gb_vram_with_64_gb_ram_gets_the_largest_quantizations_and_the_int8_text_encoder():
+    rec = run("rtx-16gb-ram-64gb")
+
+    # Z-Image bf16 (11.5 GB) fits into 16 GB of VRAM with the reserve; LTX-2.3 bf16 (35.4 GB) runs streamed from RAM.
+    assert choices(rec) == {"t2i": (Z_IMAGE, "bf16", False), "t2v": (LTX, "bf16", True), "i2v": (LTX, "bf16", True)}
+    assert reasons(rec)["t2i"].startswith("Z-Image Turbo 6B bf16, in VRAM: its weights (11.5 GB) fit into the 15.9 GB of VRAM")
+    assert "with offloading" in reasons(rec)["t2v"] and "63.8 GB of RAM" in reasons(rec)["t2v"]
+    # Gemma 3's bf16 text encoder (22.7 GB) is larger than the VRAM.
+    assert rec.text_encoder_variant == "int8"
+    assert rec.text_encoder_reason.startswith("The largest bf16 text encoder of the recommended models (22.7 GB) does not fit into")
+    assert [(i.model_id, i.quant, i.capabilities) for i in rec.installs] == [
+        (LTX, "bf16", [Capability.T2V, Capability.I2V]),
+        (Z_IMAGE, "bf16", [Capability.T2I]),
+    ]
+    assert rec.download_bytes == download(Registry.load(), [(LTX, "bf16"), (Z_IMAGE, "bf16")], "int8")
+    assert rec.shortfall_bytes == 0 and rec.free_disk_bytes == PLENTY and rec.free_disk_measured
+
+
+def test_8_gb_vram_with_32_gb_ram_gets_quantizations_that_fit_the_ram_with_offloading():
+    rec = run("rtx-8gb-ram-32gb")
+
+    # LTX-2.3 bf16 needs more RAM than 32 GB with the reserve, so the largest GGUF that fits, Q8_0 (19.2 GB), runs offloaded.
+    assert choices(rec) == {"t2i": (Z_IMAGE, "bf16", True), "t2v": (LTX, "Q8_0", True), "i2v": (LTX, "Q8_0", True)}
+    assert "Larger quantizations need more memory than this host has: bf16 (35.4 GB)" in reasons(rec)["t2v"]
+    assert "8.0 GB of VRAM" in reasons(rec)["t2i"] and "31.8 GB of RAM" in reasons(rec)["t2i"]
+    assert rec.text_encoder_variant == "int8"
+    assert "8.0 GB of VRAM" in rec.text_encoder_reason
+    assert rec.download_bytes == download(Registry.load(), [(LTX, "Q8_0"), (Z_IMAGE, "bf16")], "int8")
+
+
+def test_without_a_gpu_nothing_is_recommended_and_int8_applies():
+    rec = run("no-gpu")
+
+    assert choices(rec) == {"t2i": (None, None, False), "t2v": (None, None, False), "i2v": (None, None, False)}
+    assert set(reasons(rec).values()) == {"No NVIDIA GPU was found, so no local model is expected to run on this host."}
+    assert rec.installs == [] and rec.download_bytes == 0 and rec.shortfall_bytes == 0
+    assert rec.text_encoder_variant == "int8"
+    assert rec.text_encoder_reason == "No model is recommended, so the smaller int8 text encoder applies."
+
+
+def test_bf16_text_encoder_only_when_vram_ram_and_free_disk_hold_it_with_headroom():
+    rec = run("rtx-32gb-ram-128gb")
+    assert rec.text_encoder_variant == "bf16"
+    assert rec.text_encoder_reason.startswith("The bf16 text encoders fit into VRAM (22.7 GB of 31.8 GB)")
+    assert rec.download_bytes == download(Registry.load(), [(LTX, "bf16"), (Z_IMAGE, "bf16")], "bf16")
+
+    # The same host with a drive that holds the int8 download but not the bf16 one gets int8.
+    int8 = download(Registry.load(), [(LTX, "bf16"), (Z_IMAGE, "bf16")], "int8")
+    tight = run("rtx-32gb-ram-128gb", free=int8 + DISK_RESERVE_MB * MIB)
+    assert tight.text_encoder_variant == "int8"
+    assert "would not leave 10.0 GB free" in tight.text_encoder_reason
+    assert choices(tight) == choices(rec) and tight.shortfall_bytes == 0
+
+
+def test_a_chosen_text_encoder_variant_sizes_the_download():
+    rec = run("rtx-16gb-ram-64gb", stored_variant="bf16")
+
+    assert rec.text_encoder_variant == "int8"  # still the recommendation
+    assert rec.download_bytes == download(Registry.load(), [(LTX, "bf16"), (Z_IMAGE, "bf16")], "bf16")
+
+
+@pytest.mark.parametrize("name", ["rtx-16gb-ram-64gb", "rtx-8gb-ram-32gb", "no-gpu", "rtx-32gb-ram-128gb"])
+def test_a_model_whose_licence_excludes_the_country_is_never_recommended(name):
+    excluded = with_geo_exclusion(Z_IMAGE, ["EU"])
+
+    rec = run(name, excluded, country="DE")
+
+    assert Z_IMAGE not in {c.model_id for c in rec.capabilities} | {i.model_id for i in rec.installs}
+    if name != "no-gpu":
+        # t2i goes to the next model that offers it, LTX-2.3, which the video capabilities install anyway.
+        assert choices(rec)["t2i"][0] == LTX
+        assert run(name, excluded, country="US").capabilities[0].model_id == Z_IMAGE  # the exclusion is per country
+
+
+def test_with_every_model_of_a_capability_excluded_it_has_none_and_says_why():
+    bundled = Registry.load()
+    models = [m.model_copy(update={"license": m.license.model_copy(update={"geo_exclusions": ["EU"]})}) for m in bundled.all()]
+
+    rec = run("rtx-16gb-ram-64gb", Registry(models, bundled.components()))
+
+    assert rec.installs == []
+    assert reasons(rec)["t2v"] == "The licence of every model that offers t2v excludes DE."
+
+
+def test_too_little_free_disk_steps_down_quantizations_then_reports_the_shortfall():
+    registry = Registry.load()
+    smallest = download(registry, [(LTX, "Q4_K_M"), (Z_IMAGE, "int8")], "int8")
+    reserve = DISK_RESERVE_MB * MIB
+
+    # Room for LTX-2.3 Q8_0 with Z-Image bf16, not for bf16: the largest step down goes first (LTX bf16 -> Q8_0).
+    middle = download(registry, [(LTX, "Q8_0"), (Z_IMAGE, "bf16")], "int8")
+    rec = run("rtx-16gb-ram-64gb", free=middle + reserve)
+    assert choices(rec)["t2v"] == (LTX, "Q8_0", True) and choices(rec)["t2i"] == (Z_IMAGE, "bf16", False)
+    assert "The larger bf16 does not fit on the drive of the model store" in reasons(rec)["t2v"]
+    assert rec.shortfall_bytes == 0
+
+    # Not even the smallest quantizations fit: the shortfall is what is missing, the headroom included.
+    rec = run("rtx-16gb-ram-64gb", free=40 * GB)
+    assert choices(rec)["t2v"] == (LTX, "Q4_K_M", True) and choices(rec)["t2i"] == (Z_IMAGE, "int8", False)
+    assert rec.download_bytes == smallest
+    assert rec.shortfall_bytes == smallest + reserve - 40 * GB > 0
+
+
+def test_files_already_in_the_store_need_no_space():
+    registry = Registry.load()
+    full = run("rtx-16gb-ram-64gb")
+
+    # Once the recommended models are installed, free disk dropped, but nothing is left to download: the choice holds.
+    rec = run("rtx-16gb-ram-64gb", free=5 * GB, missing_bytes=lambda files: 0, installed={(LTX, "bf16"), (Z_IMAGE, "bf16")})
+    assert choices(rec) == choices(full)
+    assert rec.download_bytes == 0 and rec.shortfall_bytes == 0
+    assert all(install.installed for install in rec.installs)
+    assert rec.installs[0].size_bytes == download(registry, [(LTX, "bf16")], "int8")
+
+
+# ---------------------------------------------------------------------- the core: one recommendation per host
+
+FREE_LOCAL = 900 * GB
+
+
+@pytest.fixture
+def local_core(config: Config):
+    instance = Core(
+        config,
+        registry=Registry.load(),
+        detect=lambda data_dir, host_id="local": profile("rtx-16gb-ram-64gb").model_copy(update={"host_id": host_id}),
+        download_transport=httpx.MockTransport(no_network),
+        free_disk=lambda path: FREE_LOCAL,
+    )
+    instance.detect_hardware()
+    yield instance
+    instance.close()
+
+
+def add_host(core: Core, host_id: str, name: str, recorded: HardwareProfile | None, *, revoked: bool = False) -> None:
+    now = to_iso(core.clock())
+    core.db.execute(
+        "INSERT INTO hosts (id, name, kind, allowed_data_classes, enrolled_at, revoked_at, created_at) "
+        "VALUES (?, ?, 'remote_own', ?, ?, ?, ?)",
+        (host_id, name, json.dumps(["public", "private"]), now, now if revoked else None, now),
+    )
+    if recorded is not None:
+        core.db.execute(
+            "INSERT INTO hardware_profiles (host_id, profile, detected_at) VALUES (?, ?, ?)",
+            (host_id, recorded.model_dump_json(), to_iso(recorded.detected_at)),
+        )
+
+
+def test_two_hosts_get_one_recommendation_each_local_free_disk_read_now_remote_from_its_profile(local_core):
+    second = profile("rtx-32gb-ram-128gb")
+    add_host(local_core, "workstation", "Workstation", second)
+    add_host(local_core, "no-profile", "Not reported", None)  # no stored profile: no recommendation
+    add_host(local_core, "revoked", "Revoked", profile("rtx-8gb-ram-32gb"), revoked=True)
+
+    items = local_core.recommendations().items
+
+    assert [(item.host_id, item.host_name) for item in items] == [("local", "Local"), ("workstation", "Workstation")]
+    local, remote = items
+    assert local.free_disk_bytes == FREE_LOCAL and local.free_disk_measured  # the faked reading, not the profile's snapshot
+    assert remote.free_disk_bytes == second.disk_free_mb * MIB and not remote.free_disk_measured
+    assert choices(local)["t2v"] == (LTX, "bf16", True) and local.text_encoder_variant == "int8"
+    assert choices(remote)["t2v"] == (LTX, "bf16", True) and remote.text_encoder_variant == "bf16"
+    assert not any(install.installed for item in items for install in item.installs)
+
+
+def test_get_recommendations_serves_them(local_core):
+    client = TestClient(create_app(local_core), base_url=BASE_URL)
+
+    response = client.get(f"{API}/recommendations")
+
+    assert response.status_code == 200, response.text
+    body = RecommendationList.model_validate(response.json())
+    assert [item.host_id for item in body.items] == ["local"]
+    assert body.items[0] == local_core.recommendations().items[0]
+
+
+def test_the_recommended_variant_is_the_default_while_the_host_has_none(local_core):
+    assert local_core.models.stored_variant() is None
+    assert local_core.models.text_encoder_variant() == "int8"  # the recommendation for 16 GB of VRAM
+
+    local_core.db.execute(
+        "UPDATE hardware_profiles SET profile = ? WHERE host_id = 'local'",
+        (profile("rtx-32gb-ram-128gb").model_copy(update={"host_id": "local"}).model_dump_json(),),
+    )
+    assert local_core.models.text_encoder_variant() == "bf16"
+
+    local_core.db.execute("UPDATE hosts SET text_encoder_variant = 'int8' WHERE id = 'local'")
+    assert local_core.models.text_encoder_variant() == "int8"  # a chosen variant wins
+
+
+def test_installs_in_progress_keep_the_variant_they_started_with(tmp_path):
+    env = Env(tmp_path)
+    try:
+        default = ["bf16"]
+        env.store = env.new_store(default_variant=lambda: default[0])
+        assert env.store.text_encoder_variant() == "bf16"
+
+        install = env.store.prepare_install(Z_IMAGE, "int8")
+        default[0] = "int8"  # free disk dropped meanwhile, so the recommendation changed
+
+        assert install.variant == "bf16" and env.store.text_encoder_variant() == "bf16"
+        assert env.store.prepare_install(LTX, "Q4_K_M").variant == "bf16"
+    finally:
+        env.db.close()
+
+
+def test_missing_bytes_counts_only_what_the_store_does_not_hold(tmp_path):
+    env = Env(tmp_path)
+    try:
+        registry, _ = fixture_registry()
+        files = plan_files(registry, Z_IMAGE, "int8", "int8")
+        assert env.store.missing_bytes(files) == sum(f.size_bytes for f in files)
+
+        env.store.install(Z_IMAGE, "int8")
+
+        assert env.store.missing_bytes(files) == 0
+    finally:
+        env.db.close()

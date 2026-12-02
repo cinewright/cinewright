@@ -1,0 +1,21 @@
+{
+  "host_id": "local",
+  "os": "Windows 11 (10.0.22631)",
+  "cpu": "Intel(R) Core(TM) i5-12400F",
+  "ram_total_mb": 32607,
+  "disk_free_mb": 400000,
+  "gpus": [
+    {
+      "index": 0,
+      "name": "NVIDIA GeForce RTX 4060",
+      "vram_total_mb": 8188,
+      "driver_version": "581.57",
+      "compute_capability": "8.9",
+      "pcie_link": "Gen4 x8"
+    }
+  ],
+  "cuda_driver_ok": true,
+  "required_driver": "580",
+  "notes": [],
+  "detected_at": "2026-12-01T10:00:00Z"
+}

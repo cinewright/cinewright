@@ -111,17 +111,20 @@ function InstallActions({ state, label, controls }: { state: Schemas['InstallSta
   }
 }
 
-/** `live` is the latest `model` event for this quantization, newer than `quant`; `controls` adds the actions. */
+/** `live` is the latest `model` event for this quantization, newer than `quant`; `controls` adds the actions.
+ * `recommended`: the hardware recommendation picked it, which the card says until a calibration result replaces it. */
 export function ModelCard({
   model,
   quant,
   live,
   controls,
+  recommended = false,
 }: {
   model: ModelSummary;
   quant: Schemas['ModelQuantState'];
   live?: ModelInstall;
   controls?: InstallControls;
+  recommended?: boolean;
 }) {
   const result = bestResult(quant.calibration);
   const license = model.license;
@@ -135,7 +138,7 @@ export function ModelCard({
           <h3 className="cw-model-card__name">{model.name}</h3>
           <div className="cw-model-card__vendor">{model.vendor}</div>
         </div>
-        <StatusLight status={result?.status} />
+        <StatusLight status={result?.status} recommended={recommended} />
       </div>
       <div className="cw-model-card__caps">
         {model.capabilities.map((cap) => (

@@ -67,6 +67,7 @@ from cinewright.api.schemas import (
     HostKind,
     HostList,
     HostPatch,
+    HostRecommendation,
     InstallState,
     Job,
     JobCompletion,
@@ -95,6 +96,7 @@ from cinewright.api.schemas import (
     ProvenanceAsset,
     QuotaEviction,
     RecipeList,
+    RecommendationList,
     Route,
     Settings,
     SettingsPatch,
@@ -112,7 +114,7 @@ from cinewright.api.schemas import (
     WorkerRegistration,
 )
 from cinewright.config import Config
-from cinewright.core import agents, calibration, dialect, hardware, router
+from cinewright.core import agents, calibration, dialect, hardware, recommendation, router
 from cinewright.core.assets import (
     BlobStore,
     BlobWriter,
@@ -291,6 +293,7 @@ class Core:
         self.provisioner.on_change = self._engine_changed
         self.provisioner.driver = self._engine_driver
         self._ensure_local_host()
+        self._free_disk = free_disk
         self.models = ModelStore(
             self.db,
             self.registry,
@@ -301,6 +304,7 @@ class Core:
             transport=download_transport,
             engine_root=self._engine_root,
             clock=clock,
+            default_variant=self._default_variant,
         )
         self._background: set[threading.Thread] = set()  # installs and text encoder switches
         self._background_lock = threading.Lock()
@@ -773,6 +777,53 @@ class Core:
             self._publish_model(*key, InstallState.ABSENT)
         if any(key[1] in installed for key in removed):
             self._restart_for_models()
+
+    def recommendations(self) -> RecommendationList:
+        """The model recommendation (#44) of every host that is not revoked and has a stored hardware profile.
+
+        The local host's free disk is read now, on the drive of its model store, and files its store holds or has
+        downloaded count as done; any other host's comes from its stored profile, as the core cannot measure its drive.
+        """
+        country = self.get_settings().country
+        variants = {row["id"]: row["text_encoder_variant"] for row in self.db.query("SELECT id, text_encoder_variant FROM hosts")}
+        items = []
+        for host in self._hosts():
+            profile = self._stored_hardware(host.id)
+            if profile is not None:
+                items.append(self._recommend(host.id, host.name, profile, country, variants.get(host.id)))
+        return RecommendationList(items=items)
+
+    def _recommend(self, host_id: str, name: str, profile: HardwareProfile, country: str, variant: str | None) -> HostRecommendation:
+        profile = profile.model_copy(update={"host_id": host_id})
+        if host_id != LOCAL_HOST_ID:
+            free = profile.disk_free_mb * 1024 * 1024
+            return recommendation.recommend(
+                profile,
+                self.registry,
+                host_name=name,
+                country=country,
+                free_disk_bytes=free,
+                free_disk_measured=False,
+                stored_variant=variant,
+            )
+        return recommendation.recommend(
+            profile,
+            self.registry,
+            host_name=name,
+            country=country,
+            free_disk_bytes=self._free_disk(self.paths.models_dir),
+            free_disk_measured=True,
+            stored_variant=variant,
+            installed=self.models.installed(),
+            missing_bytes=self.models.missing_bytes,
+        )
+
+    def _default_variant(self) -> str:
+        """The local host's text encoder variant while none is stored: the one its recommendation gives (#44)."""
+        profile = self._stored_hardware(LOCAL_HOST_ID)
+        if profile is None:
+            return "int8"
+        return self._recommend(LOCAL_HOST_ID, LOCAL_HOST_NAME, profile, self.get_settings().country, None).text_encoder_variant
 
     def calibration(self) -> CalibrationReport:
         return CalibrationReport(items=self._calibration_rows(), running=self._running_benchmarks())

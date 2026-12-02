@@ -833,7 +833,8 @@ class Host(Contract):
     )
     text_encoder_variant: TextEncoderVariant | None = Field(
         default=None,
-        description="Text encoder variant of the host's models (WanGP `text_encoder_quantization`); null = not chosen yet, `int8` applies",
+        description="Text encoder variant of the host's models (WanGP `text_encoder_quantization`); null = not chosen yet, the "
+        "variant `GET /recommendations` recommends for the host applies",
     )
     text_encoder_switch: TextEncoderSwitch | None = Field(
         default=None,
@@ -844,6 +845,65 @@ class Host(Contract):
 
 class HostList(Contract):
     items: list[Host]
+
+
+# --------------------------------------------------------------------------- model recommendations (#44)
+
+
+class CapabilityRecommendation(Contract):
+    """The model and quantization recommended for one capability on one host, or none, with the reason."""
+
+    capability: Capability
+    model_id: ModelId | None = Field(default=None, description="null = no model for this capability is expected to run on the host")
+    quant: str | None = None
+    offload: bool = Field(
+        default=False, description="Expected to run only with offloading: the weights exceed the VRAM, so WanGP streams them from RAM"
+    )
+    reason: str = Field(description="Why this choice, or why none, in one or two sentences")
+
+
+class RecommendedInstall(Contract):
+    """One quantization the recommendation installs."""
+
+    model_id: ModelId
+    model_name: str
+    quant: str
+    capabilities: list[Capability] = Field(description="The recommended capabilities it serves")
+    size_bytes: int = Field(description="Its files with its shared files in the host's text encoder variant, each counted once")
+    installed: bool = Field(description="Installed and complete in the host's model store (only the local host has one)")
+
+
+class HostRecommendation(Contract):
+    """What suits one host before any calibration, derived from its hardware profile, free disk and the registry's file sizes.
+
+    Not measured: calibration results replace it once they exist.
+    """
+
+    host_id: str
+    host_name: str
+    capabilities: list[CapabilityRecommendation] = Field(description="One entry each for t2i, t2v and i2v")
+    installs: list[RecommendedInstall] = Field(description="The quantizations of the recommended models, in registry order")
+    text_encoder_variant: TextEncoderVariant = Field(
+        description="Recommended text encoder variant; the host's default while its `text_encoder_variant` is not chosen"
+    )
+    text_encoder_reason: str
+    download_bytes: int = Field(
+        description="What installing the recommended models still downloads in the host's text encoder variant (the recommended one "
+        "while none is chosen), each shared file once; files already in the model store or downloaded count as done"
+    )
+    free_disk_bytes: int = Field(
+        description="Free space of the drive of the model store: read for this answer on the local host, the stored profile's "
+        "`disk_free_mb` on other hosts"
+    )
+    free_disk_measured: bool = Field(description="true when `free_disk_bytes` was read for this answer")
+    shortfall_bytes: int = Field(
+        description="Free space missing for the download with the headroom the rule keeps free; 0 when it fits. Nothing should be "
+        "installed while it is above 0"
+    )
+
+
+class RecommendationList(Contract):
+    items: list[HostRecommendation] = Field(description="One per host that is not revoked and has a stored hardware profile")
 
 
 class HostPatch(Contract):

@@ -25,6 +25,7 @@ from test_core_modelstore import UMT5_INT8, WAN_I2V_INT8, WAN_T2V_INT8, Z_IMAGE_
 
 from cinewright.api.schemas import (
     ClientKind,
+    HardwareProfile,
     InstallRefusal,
     JobRequest,
     LeaseRequest,
@@ -60,6 +61,13 @@ class StubSupervisor:
         self.restarts += 1
 
 
+def detect_without_gpu(data_dir: Path, host_id: str = "local") -> HardwareProfile:
+    """`fake_detect` without its GPU. The fixture registry's stand-in files are tiny, so with a GPU the recommendation
+    (#44) would make bf16 the default text encoder variant; without one it is int8, WanGP's own default, which these
+    tests install unless they choose a variant."""
+    return fake_detect(data_dir, host_id).model_copy(update={"gpus": [], "cuda_driver_ok": None})
+
+
 class Store:
     """A core with the fixture registry, the fake hub, faked free space and a stub supervisor, served by a TestClient."""
 
@@ -72,7 +80,7 @@ class Store:
         self.core = Core(
             config,
             registry=self.registry,
-            detect=fake_detect,
+            detect=detect_without_gpu,
             clock=clock,
             download_transport=httpx.MockTransport(self._handle),
             free_disk=lambda path: self.free,

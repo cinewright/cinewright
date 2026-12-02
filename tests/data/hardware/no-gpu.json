@@ -1,0 +1,12 @@
+{
+  "host_id": "local",
+  "os": "Windows 11 (10.0.26100)",
+  "cpu": "Intel(R) Core(TM) Ultra 7 155U",
+  "ram_total_mb": 32374,
+  "disk_free_mb": 250000,
+  "gpus": [],
+  "cuda_driver_ok": null,
+  "required_driver": "580",
+  "notes": ["No NVIDIA GPU found, so no local engine can generate images or video."],
+  "detected_at": "2026-12-01T10:00:00Z"
+}

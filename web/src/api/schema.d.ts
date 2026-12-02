@@ -606,6 +606,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/recommendations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Recommendations
+         * @description The models and text encoder variant recommended per host before any calibration, with the reasons.
+         *
+         *     Derived from each host's hardware profile, the free disk of the drive that holds its model store and the registry's
+         *     file sizes; never a model whose licence excludes `settings.country`. Not measured: calibration results replace it.
+         *     One item per host that is not revoked and has a stored hardware profile.
+         */
+        get: operations["listRecommendations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings": {
         parameters: {
             query?: never;
@@ -1037,6 +1061,31 @@ export interface components {
             /** Items */
             items: components["schemas"]["CapabilityEntry"][];
         };
+        /**
+         * CapabilityRecommendation
+         * @description The model and quantization recommended for one capability on one host, or none, with the reason.
+         */
+        CapabilityRecommendation: {
+            capability: components["schemas"]["Capability"];
+            /**
+             * Model Id
+             * @description null = no model for this capability is expected to run on the host
+             */
+            model_id?: string | null;
+            /**
+             * Offload
+             * @description Expected to run only with offloading: the weights exceed the VRAM, so WanGP streams them from RAM
+             * @default false
+             */
+            offload: boolean;
+            /** Quant */
+            quant?: string | null;
+            /**
+             * Reason
+             * @description Why this choice, or why none, in one or two sentences
+             */
+            reason: string;
+        };
         /** CastList */
         CastList: {
             /** Items */
@@ -1248,7 +1297,7 @@ export interface components {
             text_encoder_switch?: components["schemas"]["TextEncoderSwitch"] | null;
             /**
              * Text Encoder Variant
-             * @description Text encoder variant of the host's models (WanGP `text_encoder_quantization`); null = not chosen yet, `int8` applies
+             * @description Text encoder variant of the host's models (WanGP `text_encoder_quantization`); null = not chosen yet, the variant `GET /recommendations` recommends for the host applies
              */
             text_encoder_variant?: ("bf16" | "int8") | null;
             /** @description State and VRAM use of the host's worker, as last reported by a worker registered since the core started. On the local host the core's process supervision overrides it while the worker starts or is down. null = no worker */
@@ -1271,6 +1320,56 @@ export interface components {
              * @description Switch the host's text encoder variant: the core checks free disk space, installs the variant's files, restarts the worker and removes the previous variant's files. Refused while a job runs on the host
              */
             text_encoder_variant?: ("bf16" | "int8") | null;
+        };
+        /**
+         * HostRecommendation
+         * @description What suits one host before any calibration, derived from its hardware profile, free disk and the registry's file sizes.
+         *
+         *     Not measured: calibration results replace it once they exist.
+         */
+        HostRecommendation: {
+            /**
+             * Capabilities
+             * @description One entry each for t2i, t2v and i2v
+             */
+            capabilities: components["schemas"]["CapabilityRecommendation"][];
+            /**
+             * Download Bytes
+             * @description What installing the recommended models still downloads in the host's text encoder variant (the recommended one while none is chosen), each shared file once; files already in the model store or downloaded count as done
+             */
+            download_bytes: number;
+            /**
+             * Free Disk Bytes
+             * @description Free space of the drive of the model store: read for this answer on the local host, the stored profile's `disk_free_mb` on other hosts
+             */
+            free_disk_bytes: number;
+            /**
+             * Free Disk Measured
+             * @description true when `free_disk_bytes` was read for this answer
+             */
+            free_disk_measured: boolean;
+            /** Host Id */
+            host_id: string;
+            /** Host Name */
+            host_name: string;
+            /**
+             * Installs
+             * @description The quantizations of the recommended models, in registry order
+             */
+            installs: components["schemas"]["RecommendedInstall"][];
+            /**
+             * Shortfall Bytes
+             * @description Free space missing for the download with the headroom the rule keeps free; 0 when it fits. Nothing should be installed while it is above 0
+             */
+            shortfall_bytes: number;
+            /** Text Encoder Reason */
+            text_encoder_reason: string;
+            /**
+             * Text Encoder Variant
+             * @description Recommended text encoder variant; the host's default while its `text_encoder_variant` is not chosen
+             * @enum {string}
+             */
+            text_encoder_variant: "bf16" | "int8";
         };
         /**
          * InstallRefusal
@@ -1987,6 +2086,41 @@ export interface components {
             name: string;
             /** Version */
             version: number;
+        };
+        /** RecommendationList */
+        RecommendationList: {
+            /**
+             * Items
+             * @description One per host that is not revoked and has a stored hardware profile
+             */
+            items: components["schemas"]["HostRecommendation"][];
+        };
+        /**
+         * RecommendedInstall
+         * @description One quantization the recommendation installs.
+         */
+        RecommendedInstall: {
+            /**
+             * Capabilities
+             * @description The recommended capabilities it serves
+             */
+            capabilities: components["schemas"]["Capability"][];
+            /**
+             * Installed
+             * @description Installed and complete in the host's model store (only the local host has one)
+             */
+            installed: boolean;
+            /** Model Id */
+            model_id: string;
+            /** Model Name */
+            model_name: string;
+            /** Quant */
+            quant: string;
+            /**
+             * Size Bytes
+             * @description Its files with its shared files in the host's text encoder variant, each counted once
+             */
+            size_bytes: number;
         };
         /** Route */
         Route: {
@@ -4188,6 +4322,56 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RecipeList"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    listRecommendations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecommendationList"];
                 };
             };
             /** @description Not Found */

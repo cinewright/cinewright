@@ -1,9 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { CalibrationResult, CapabilityEntry, EngineInfo, HardwareProfile } from '../api/client';
+import type { CalibrationResult, CapabilityEntry, EngineInfo, HardwareProfile, HostRecommendation } from '../api/client';
 import { EventsProvider } from '../api/events';
-import { ProblemAnswer, stubApi } from '../test/api';
+import { ProblemAnswer, StatusAnswer, stubApi } from '../test/api';
 import { stubClipboard } from '../test/clipboard';
 import { EnginePanel, SetupView } from './SetupView';
 
@@ -204,6 +204,7 @@ function renderSetup(state: { running: string[]; calibrated: boolean }, start: (
     'GET /api/v1/capabilities': () => ({ items: [{ ...Z_IMAGE, status: state.calibrated ? 'runs' : null }] }),
     'GET /api/v1/calibration': () => ({ items: state.calibrated ? [MEASURED] : [], running: state.running }),
     'POST /api/v1/calibration/runs': start,
+    'GET /api/v1/recommendations': () => ({ items: [] }),
   });
   render(
     <EventsProvider>
@@ -319,6 +320,7 @@ function renderHardware(profile: HardwareProfile, detected: HardwareProfile = pr
     'POST /api/v1/hardware/detect': () => detected,
     'GET /api/v1/capabilities': () => ({ items: [] }),
     'GET /api/v1/calibration': () => ({ items: [], running: [] }),
+    'GET /api/v1/recommendations': () => ({ items: [] }),
   });
   render(
     <EventsProvider>
@@ -369,5 +371,122 @@ describe('SetupView hardware', () => {
     expect(screen.getByText('None usable: macOS is not supported (no CUDA)')).toBeTruthy();
     expect(screen.queryByText('No GPU found')).toBeNull();
     expect(screen.queryByRole('region', GUIDANCE)).toBeNull();
+  });
+});
+
+const GB = 1024 ** 3;
+const RECOMMENDATION: HostRecommendation = {
+  host_id: 'local',
+  host_name: 'Local',
+  capabilities: [
+    { capability: 't2i', model_id: 'z-image-turbo', quant: 'bf16', offload: false, reason: 'Z-Image Turbo 6B bf16, in VRAM: its weights fit.' },
+    { capability: 't2v', model_id: 'ltx-2.3-distilled-22b', quant: 'bf16', offload: true, reason: 'LTX bf16, with offloading.' },
+    { capability: 'i2v', model_id: 'ltx-2.3-distilled-22b', quant: 'bf16', offload: true, reason: 'LTX bf16, with offloading.' },
+  ],
+  installs: [
+    {
+      model_id: 'ltx-2.3-distilled-22b',
+      model_name: 'LTX-2 2.3 Distilled 1.0 22B',
+      quant: 'bf16',
+      capabilities: ['t2v', 'i2v'],
+      size_bytes: 56.5 * GB,
+      installed: false,
+    },
+    { model_id: 'z-image-turbo', model_name: 'Z-Image Turbo 6B', quant: 'bf16', capabilities: ['t2i'], size_bytes: 15.7 * GB, installed: false },
+  ],
+  text_encoder_variant: 'int8',
+  text_encoder_reason: 'The largest bf16 text encoder does not fit into the VRAM, so int8.',
+  download_bytes: 72.2 * GB,
+  free_disk_bytes: 500 * GB,
+  free_disk_measured: true,
+  shortfall_bytes: 0,
+};
+
+/** The Setup view against a core that recommends `recommendation()` (asked again on every request). */
+function renderRecommended(recommendation: () => HostRecommendation, calibrated: CalibrationResult[] = []) {
+  FakeEventSource.instances = [];
+  vi.stubGlobal('EventSource', FakeEventSource);
+  const calls = stubApi({
+    'GET /api/v1/system': () => ({ name: 'Cinewright', version: '0.4.0', api_version: '1', data_dir: 'C:/data', bind: '127.0.0.1:8737', engines: [ENGINE] }),
+    'GET /api/v1/hardware': () => HARDWARE,
+    'GET /api/v1/capabilities': () => ({ items: [] }),
+    'GET /api/v1/calibration': () => ({ items: calibrated, running: [] }),
+    'GET /api/v1/recommendations': () => ({ items: [recommendation()] }),
+    'POST /api/v1/models/ltx-2.3-distilled-22b/install': () => new StatusAnswer(202),
+    'POST /api/v1/models/z-image-turbo/install': () => new StatusAnswer(202),
+  });
+  render(
+    <EventsProvider>
+      <SetupView />
+    </EventsProvider>,
+  );
+  const installs = () =>
+    calls.filter((call) => call.method === 'POST' && call.path.endsWith('/install')).map((call) => `${call.path} ${String(call.query.quant)}`);
+  return { calls, installs, source: FakeEventSource.instances[0] as FakeEventSource };
+}
+
+function modelEvent(model: Record<string, unknown>) {
+  return { kind: 'model', model, created_at: '2026-12-01T10:00:00Z' };
+}
+
+describe('SetupView recommended models', () => {
+  it('lists the recommended models with the total download and free disk after hardware and engine', async () => {
+    renderRecommended(() => RECOMMENDATION);
+    const panel = await screen.findByRole('region', { name: 'Recommended models' });
+    const headings = screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent);
+    expect(headings.slice(0, 4)).toStrictEqual(['Hardware', 'Engine', 'Recommended models', 'Model status']);
+
+    await within(panel).findByText('72.2 GB');
+    expect(within(panel).getByText('500.0 GB')).toBeTruthy();
+    expect(within(panel).getAllByText('Recommended (not measured)')).toHaveLength(3);
+    expect(within(panel).getByText('Z-Image Turbo 6B bf16, in VRAM: its weights fit.')).toBeTruthy();
+    // Installing comes first, so Calibrate is not the primary action yet.
+    expect(screen.getByRole('button', { name: 'Install recommended models' }).className).toContain('cw-btn--primary');
+    expect(screen.getByRole('button', { name: 'Calibrate' }).className).toContain('cw-btn--secondary');
+  });
+
+  it('installs every recommended model with one button, then makes Calibrate the primary action', async () => {
+    let installed = false;
+    const { installs, source } = renderRecommended(() => ({
+      ...RECOMMENDATION,
+      installs: RECOMMENDATION.installs.map((install) => ({ ...install, installed })),
+      download_bytes: installed ? 0 : RECOMMENDATION.download_bytes,
+    }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Install recommended models' }));
+    await waitFor(() =>
+      expect(installs()).toStrictEqual(['/api/v1/models/ltx-2.3-distilled-22b/install bf16', '/api/v1/models/z-image-turbo/install bf16']),
+    );
+
+    act(() => source.emit('model', modelEvent({ model_id: 'z-image-turbo', quant: 'bf16', install_state: 'downloading', progress: { phase: 'download', percent: 40 } })));
+    expect(await screen.findByText('Downloading · 40 %')).toBeTruthy();
+
+    installed = true;
+    act(() => source.emit('model', modelEvent({ model_id: 'z-image-turbo', quant: 'bf16', install_state: 'installed' })));
+    await screen.findByText('The recommended models are installed: calibrate them to measure how they run here.');
+    expect(screen.queryByRole('button', { name: 'Install recommended models' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Calibrate' }).className).toContain('cw-btn--primary');
+  });
+
+  it('names the shortfall and starts no download when the free disk is too small', async () => {
+    const { installs } = renderRecommended(() => ({ ...RECOMMENDATION, free_disk_bytes: 40 * GB, shortfall_bytes: 42.2 * GB }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Not enough free disk for the recommended models');
+    expect(alert.textContent).toContain('The download needs 72.2 GB, and 40.0 GB are free on the drive of the model store.');
+    expect(alert.textContent).toContain('Free up 42.2 GB more there');
+    const button = screen.getByRole('button', { name: 'Install recommended models' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    await act(async () => undefined);
+    expect(installs()).toStrictEqual([]);
+  });
+
+  it('shows the calibration result instead of the recommendation once a recommended model was measured', async () => {
+    renderRecommended(() => ({ ...RECOMMENDATION, installs: RECOMMENDATION.installs.map((install) => ({ ...install, installed: true })) }), [
+      { ...MEASURED, quant: 'bf16' },
+    ]);
+    const panel = await screen.findByRole('region', { name: 'Recommended models' });
+    await within(panel).findByText('Runs');
+    expect(within(panel).getAllByText('Recommended (not measured)')).toHaveLength(2); // LTX-2.3 was never measured
   });
 });

@@ -49,6 +49,7 @@ from cinewright.api.schemas import (
     OutputUploaded,
     PresetList,
     RecipeList,
+    RecommendationList,
     Settings,
     SettingsPatch,
     SystemEvent,
@@ -100,6 +101,7 @@ class CoreService(Protocol):
         ...
 
     def remove_model(self, model_id: str, quant: str | None) -> None: ...
+    def recommendations(self) -> RecommendationList: ...
     def calibration(self) -> CalibrationReport: ...
     def start_calibration(self) -> CalibrationRun:
         """Queue one benchmark job per installed quantization a local worker serves; 409 (`Conflict`) when none can run."""

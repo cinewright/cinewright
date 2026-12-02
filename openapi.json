@@ -623,6 +623,57 @@
         "title": "CapabilityList",
         "type": "object"
       },
+      "CapabilityRecommendation": {
+        "additionalProperties": false,
+        "description": "The model and quantization recommended for one capability on one host, or none, with the reason.",
+        "properties": {
+          "capability": {
+            "$ref": "#/components/schemas/Capability"
+          },
+          "model_id": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "pattern": "^[a-z0-9]+(?:-[a-z0-9.]+)*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null = no model for this capability is expected to run on the host",
+            "title": "Model Id"
+          },
+          "offload": {
+            "default": false,
+            "description": "Expected to run only with offloading: the weights exceed the VRAM, so WanGP streams them from RAM",
+            "title": "Offload",
+            "type": "boolean"
+          },
+          "quant": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quant"
+          },
+          "reason": {
+            "description": "Why this choice, or why none, in one or two sentences",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "capability",
+          "reason"
+        ],
+        "title": "CapabilityRecommendation",
+        "type": "object"
+      },
       "CastList": {
         "additionalProperties": false,
         "properties": {
@@ -1154,7 +1205,7 @@
                 "type": "null"
               }
             ],
-            "description": "Text encoder variant of the host's models (WanGP `text_encoder_quantization`); null = not chosen yet, `int8` applies",
+            "description": "Text encoder variant of the host's models (WanGP `text_encoder_quantization`); null = not chosen yet, the variant `GET /recommendations` recommends for the host applies",
             "title": "Text Encoder Variant"
           },
           "worker_health": {
@@ -1227,6 +1278,83 @@
           }
         },
         "title": "HostPatch",
+        "type": "object"
+      },
+      "HostRecommendation": {
+        "additionalProperties": false,
+        "description": "What suits one host before any calibration, derived from its hardware profile, free disk and the registry's file sizes.\n\nNot measured: calibration results replace it once they exist.",
+        "properties": {
+          "capabilities": {
+            "description": "One entry each for t2i, t2v and i2v",
+            "items": {
+              "$ref": "#/components/schemas/CapabilityRecommendation"
+            },
+            "title": "Capabilities",
+            "type": "array"
+          },
+          "download_bytes": {
+            "description": "What installing the recommended models still downloads in the host's text encoder variant (the recommended one while none is chosen), each shared file once; files already in the model store or downloaded count as done",
+            "title": "Download Bytes",
+            "type": "integer"
+          },
+          "free_disk_bytes": {
+            "description": "Free space of the drive of the model store: read for this answer on the local host, the stored profile's `disk_free_mb` on other hosts",
+            "title": "Free Disk Bytes",
+            "type": "integer"
+          },
+          "free_disk_measured": {
+            "description": "true when `free_disk_bytes` was read for this answer",
+            "title": "Free Disk Measured",
+            "type": "boolean"
+          },
+          "host_id": {
+            "title": "Host Id",
+            "type": "string"
+          },
+          "host_name": {
+            "title": "Host Name",
+            "type": "string"
+          },
+          "installs": {
+            "description": "The quantizations of the recommended models, in registry order",
+            "items": {
+              "$ref": "#/components/schemas/RecommendedInstall"
+            },
+            "title": "Installs",
+            "type": "array"
+          },
+          "shortfall_bytes": {
+            "description": "Free space missing for the download with the headroom the rule keeps free; 0 when it fits. Nothing should be installed while it is above 0",
+            "title": "Shortfall Bytes",
+            "type": "integer"
+          },
+          "text_encoder_reason": {
+            "title": "Text Encoder Reason",
+            "type": "string"
+          },
+          "text_encoder_variant": {
+            "description": "Recommended text encoder variant; the host's default while its `text_encoder_variant` is not chosen",
+            "enum": [
+              "bf16",
+              "int8"
+            ],
+            "title": "Text Encoder Variant",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host_id",
+          "host_name",
+          "capabilities",
+          "installs",
+          "text_encoder_variant",
+          "text_encoder_reason",
+          "download_bytes",
+          "free_disk_bytes",
+          "free_disk_measured",
+          "shortfall_bytes"
+        ],
+        "title": "HostRecommendation",
         "type": "object"
       },
       "InstallRefusal": {
@@ -3178,6 +3306,72 @@
           "version"
         ],
         "title": "RecipeSummary",
+        "type": "object"
+      },
+      "RecommendationList": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "One per host that is not revoked and has a stored hardware profile",
+            "items": {
+              "$ref": "#/components/schemas/HostRecommendation"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "RecommendationList",
+        "type": "object"
+      },
+      "RecommendedInstall": {
+        "additionalProperties": false,
+        "description": "One quantization the recommendation installs.",
+        "properties": {
+          "capabilities": {
+            "description": "The recommended capabilities it serves",
+            "items": {
+              "$ref": "#/components/schemas/Capability"
+            },
+            "title": "Capabilities",
+            "type": "array"
+          },
+          "installed": {
+            "description": "Installed and complete in the host's model store (only the local host has one)",
+            "title": "Installed",
+            "type": "boolean"
+          },
+          "model_id": {
+            "maxLength": 80,
+            "pattern": "^[a-z0-9]+(?:-[a-z0-9.]+)*$",
+            "title": "Model Id",
+            "type": "string"
+          },
+          "model_name": {
+            "title": "Model Name",
+            "type": "string"
+          },
+          "quant": {
+            "title": "Quant",
+            "type": "string"
+          },
+          "size_bytes": {
+            "description": "Its files with its shared files in the host's text encoder variant, each counted once",
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "model_id",
+          "model_name",
+          "quant",
+          "capabilities",
+          "size_bytes",
+          "installed"
+        ],
+        "title": "RecommendedInstall",
         "type": "object"
       },
       "Route": {
@@ -6381,6 +6575,61 @@
         "summary": "List Recipes",
         "tags": [
           "library"
+        ]
+      }
+    },
+    "/api/v1/recommendations": {
+      "get": {
+        "description": "The models and text encoder variant recommended per host before any calibration, with the reasons.\n\nDerived from each host's hardware profile, the free disk of the drive that holds its model store and the registry's\nfile sizes; never a model whose licence excludes `settings.country`. Not measured: calibration results replace it.\nOne item per host that is not revoked and has a stored hardware profile.",
+        "operationId": "listRecommendations",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecommendationList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Implemented"
+          }
+        },
+        "summary": "List Recommendations",
+        "tags": [
+          "registry"
         ]
       }
     },

@@ -1,15 +1,18 @@
 // Models: the model store (installed size per model, total, quota, free disk, what the quota removed last), the text
 // encoder variant of the local host, and one card per model and quantization with install, live download progress and
 // remove. An install the drive holds only after the quota removes models asks first, naming them.
+// The hardware recommendation (GET /recommendations) marks the recommended cards and text encoder variant per host until
+// calibration measures them.
 // Install states load from /models and follow `model` events, which are never replayed: the list loads again when an
 // install ends or a model is removed, and whenever the event stream (re)opens.
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 
 import {
   api,
   evictionNeeded,
   type Host,
+  type HostRecommendation,
   type ModelInstall,
   type ModelStoreUsage,
   type ModelSummary,
@@ -19,6 +22,7 @@ import {
 import { useEventsConnected, useSystemEvents } from '../api/events';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { ErrorBanner, RetryButton } from '../components/Feedback';
+import { CapabilityChip } from '../components/DataClassTag';
 import { ModelCard } from '../components/ModelCard';
 import { Light, PendingLight } from '../components/StatusLight';
 import { DASH, formatBytes } from '../lib/format';
@@ -30,7 +34,8 @@ type Switch = NonNullable<Host['text_encoder_switch']>;
 type Pending = 'install' | 'remove';
 
 const VARIANTS: Variant[] = ['int8', 'bf16'];
-/** Applies while a host has no variant chosen (WanGP's default). */
+/** Applies while a host has no variant chosen and no recommendation loaded (WanGP's default); the core applies the
+ * recommended variant then. */
 const DEFAULT_VARIANT: Variant = 'int8';
 /** A text encoder switch sends no events; GET /hosts shows it as `text_encoder_switch` until it is done or failed. */
 const SWITCH_POLL_MS = 5000;
@@ -195,6 +200,7 @@ function EvictionDialog({ ask, onConfirm, onCancel }: { ask: EvictionAsk; onConf
 
 function TextEncoderPanel({
   host,
+  recommendation,
   switchingTo,
   failed,
   installing,
@@ -202,6 +208,8 @@ function TextEncoderPanel({
   starting,
 }: {
   host: Host;
+  /** The host's recommendation; its variant applies while the host has none chosen. */
+  recommendation: HostRecommendation | null;
   switchingTo: Variant | null;
   /** The last switch, when it failed. */
   failed: Switch | null;
@@ -209,7 +217,8 @@ function TextEncoderPanel({
   onSwitch: (variant: Variant) => void;
   starting: boolean;
 }) {
-  const current = host.text_encoder_variant ?? DEFAULT_VARIANT;
+  const recommended = recommendation?.text_encoder_variant ?? null;
+  const current = host.text_encoder_variant ?? recommended ?? DEFAULT_VARIANT;
   const [choice, setChoice] = useState<Variant>(current);
   // Follow the host once a switch is done, or when another change arrives.
   useEffect(() => setChoice(current), [current]);
@@ -238,6 +247,7 @@ function TextEncoderPanel({
               <input type="radio" name="text-encoder-variant" value={variant} checked={choice === variant} onChange={() => setChoice(variant)} />
               <span className="cw-mono">{variant}</span>
               {variant === current ? <span className="text-caption cw-muted">in use</span> : null}
+              {variant === recommended ? <span className="text-caption cw-muted">recommended</span> : null}
             </label>
           ))}
         </div>
@@ -264,10 +274,44 @@ function TextEncoderPanel({
         </button>
       </div>
       <p className="text-caption cw-muted">
-        {host.text_encoder_variant == null ? `Not chosen yet, so ${DEFAULT_VARIANT}, WanGP's default, applies. ` : ''}
+        {host.text_encoder_variant == null
+          ? `Not chosen yet, so ${current}, ${recommended ? 'the variant recommended for this computer' : "WanGP's default"}, applies. `
+          : ''}
         One variant serves every model on this computer. int8 takes about half the disk space of bf16. A switch first checks the
         free disk space and is refused while a job runs.
       </p>
+      {recommendation ? <p className="text-caption cw-muted">Recommended: {recommendation.text_encoder_reason}</p> : null}
+    </section>
+  );
+}
+
+/** The recommendation of each host besides the local one, whose cards and text encoder panel show its own. */
+function OtherHostsPanel({ recommendations }: { recommendations: HostRecommendation[] }) {
+  return (
+    <section className="panel stack" aria-labelledby="host-recommendations-title">
+      <h2 id="host-recommendations-title" className="panel__title">
+        Recommended on other hosts
+      </h2>
+      {recommendations.map((item) => (
+        <div key={item.host_id} className="stack stack--tight" aria-label={`Recommended on ${item.host_name}`}>
+          <div className="text-caption cw-muted">
+            {item.host_name} · <span className="cw-mono">{item.host_id}</span>
+          </div>
+          <dl className="kv">
+            {item.capabilities.map((choice) => (
+              <Fragment key={choice.capability}>
+                <dt>
+                  <CapabilityChip value={choice.capability} />
+                </dt>
+                <dd>{choice.model_id ? `${item.installs.find((i) => i.model_id === choice.model_id)?.model_name ?? choice.model_id} ${choice.quant}` : DASH}</dd>
+              </Fragment>
+            ))}
+            <dt>Text encoder</dt>
+            <dd className="cw-mono">{item.text_encoder_variant}</dd>
+          </dl>
+        </div>
+      ))}
+      <p className="text-caption cw-muted">From the hardware each host reported, not measured; calibration replaces it.</p>
     </section>
   );
 }
@@ -275,6 +319,8 @@ function TextEncoderPanel({
 export function ModelsView() {
   const { models, live, refresh } = useModelStates();
   const hosts = useApi((signal) => api.hosts(signal));
+  const recommendations = useApi((signal) => api.recommendations(signal));
+  const { reload: reloadRecommendations } = recommendations;
   const [pending, setPending] = useState<ReadonlyMap<string, Pending>>(new Map());
   const [actionError, setActionError] = useState<{ title: string; error: unknown } | null>(null);
   const [confirm, setConfirm] = useState<{ model: ModelSummary; quant: Quant } | null>(null);
@@ -295,6 +341,10 @@ export function ModelsView() {
 
   const items = models.data?.items ?? [];
   const local = hosts.data?.items.find((host) => host.kind === 'local');
+  const localRecommendation = recommendations.data?.items.find((item) => item.host_id === local?.id) ?? null;
+  const otherRecommendations = (recommendations.data?.items ?? []).filter((item) => item.host_id !== local?.id);
+  const isRecommended = (model: ModelSummary, quant: Quant) =>
+    localRecommendation?.installs.some((item) => item.model_id === model.id && item.quant === quant.quant) ?? false;
   const switchState = local?.text_encoder_switch ?? null;
   const switchingTo = switchState && !switchState.error ? switchState.variant : null;
   const switchFailed = switchState?.error ? switchState : null;
@@ -304,6 +354,7 @@ export function ModelsView() {
   useSystemEvents((event) => {
     const install = event.kind === 'model' ? event.model : null;
     if (!install || !ENDED.has(install.install_state)) return;
+    reloadRecommendations(); // the download left to do and free disk changed
     const label = `${items.find((model) => model.id === install.model_id)?.name ?? install.model_id} ${install.quant}`;
     if (install.install_state === 'installed') announce(`${label} is installed.`);
     else if (install.install_state === 'failed') announce(`The install of ${label} failed. ${install.error?.message ?? ''}`.trim());
@@ -339,9 +390,10 @@ export function ModelsView() {
     if (switchingTo && !was) announce(`Switching the text encoder to ${switchingTo}.`);
     if (was && !switchingTo) {
       void refresh(); // installed sizes changed with the variant
+      reloadRecommendations(); // and so did the download a recommendation still needs
       announce(failedMessage ? `The switch to ${was} failed. ${failedMessage}` : `The text encoder is switched to ${was}.`);
     }
-  }, [switchingTo, failedMessage, refresh, announce]);
+  }, [switchingTo, failedMessage, refresh, reloadRecommendations, announce]);
 
   // Free disk drops while a download fills the store's drive.
   useEffect(() => {
@@ -423,6 +475,7 @@ export function ModelsView() {
         {local ? (
           <TextEncoderPanel
             host={local}
+            recommendation={localRecommendation}
             switchingTo={switchingTo}
             failed={switchFailed}
             installing={installing}
@@ -430,6 +483,7 @@ export function ModelsView() {
             starting={switchStarting}
           />
         ) : null}
+        {otherRecommendations.length > 0 ? <OtherHostsPanel recommendations={otherRecommendations} /> : null}
       </div>
 
       {!models.loading && !models.error && items.length === 0 ? <p className="cw-muted">No models in the registry.</p> : null}
@@ -444,6 +498,7 @@ export function ModelsView() {
                 model={model}
                 quant={quant}
                 live={live.get(key)?.install}
+                recommended={isRecommended(model, quant)}
                 controls={{
                   onInstall: () => install(model, quant),
                   onRemove: () => setConfirm({ model, quant }),

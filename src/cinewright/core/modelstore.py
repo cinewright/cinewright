@@ -454,12 +454,15 @@ class ModelStore:
         engine_root: Callable[[], Path | None] = lambda: None,
         architectures: Mapping[str, str] | None = None,
         clock: Clock = utcnow,
+        default_variant: Callable[[], str] = lambda: DEFAULT_TEXT_ENCODER_VARIANT,
     ) -> None:
         """`quota_bytes` reads the quota (`settings.model_store_quota_gb` times `GB`), None for none. `free_bytes` measures the drive.
 
         `transport` replaces the network (tests); `engine_root` names the provisioned Wan2GP root, None while there is
         none. `architectures` maps a model type Wan2GP does not define to the architecture of its finetune definition;
         the core passes none yet, as every registry type is a Wan2GP built-in.
+        `default_variant` gives the text encoder variant while the host has none stored; the core passes the variant its
+        recommendation (#44) gives for the host, the default is WanGP's own (`int8`).
         One store per core start: it marks an install the previous start left `downloading` as failed, and counts the
         files that start left unreferenced as files a collection could not delete.
         """
@@ -474,6 +477,7 @@ class ModelStore:
         self._engine_root = engine_root
         self._architectures = dict(architectures or {})
         self._clock = clock
+        self._default_variant = default_variant
         self._lock = threading.RLock()  # plans, registrations and removals
         # One install downloads and registers at a time: two may want the same file, and the first moves it into place.
         self._download_lock = threading.Lock()
@@ -498,10 +502,22 @@ class ModelStore:
     # ------------------------------------------------------------------ queries
 
     def text_encoder_variant(self) -> str:
-        """The host's text encoder variant; `int8` (Wan2GP's default) until one is chosen or installed."""
+        """The host's text encoder variant; until one is chosen or installed, `default_variant`.
+
+        While none is stored and installs are in progress, the variant they install: the first install stores its variant
+        only when it registers, and the default may change meanwhile (free disk drops as they download), so every install
+        started before that stays on one variant.
+        """
         row = self.db.query_one("SELECT text_encoder_variant FROM hosts WHERE id = ?", (self.host_id,))
         value = row["text_encoder_variant"] if row is not None else None
-        return value if value in TEXT_ENCODER_VARIANTS else DEFAULT_TEXT_ENCODER_VARIANT
+        if value in TEXT_ENCODER_VARIANTS:
+            return value
+        with self._lock:
+            active = next(iter(self._active.values()), None)
+        if active is not None:
+            return active.variant
+        default = self._default_variant()
+        return default if default in TEXT_ENCODER_VARIANTS else DEFAULT_TEXT_ENCODER_VARIANT
 
     def stored_variant(self) -> str | None:
         """The host's text encoder variant as stored: None until one is chosen or installed."""
@@ -527,6 +543,11 @@ class ModelStore:
     def plan(self, model_id: str, quant: str, variant: str | None = None) -> list[PlannedFile]:
         """`plan_files` with the host's text encoder variant unless `variant` is given."""
         return plan_files(self.registry, model_id, quant, variant or self.text_encoder_variant())
+
+    def missing_bytes(self, files: Iterable[PlannedFile]) -> int:
+        """What installing `files` still downloads: files the store holds count as done, staged downloads as far as they got."""
+        stored = self._stored()
+        return sum(max(file.size_bytes - self._staged_bytes(file), 0) for file in files if not self._present(file, stored))
 
     def usage(self) -> StoreUsage:
         rows = self.db.query("SELECT model_id, quant, size_bytes FROM installed_models WHERE state = 'installed' ORDER BY model_id, quant")

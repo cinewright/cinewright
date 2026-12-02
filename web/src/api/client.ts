@@ -21,6 +21,7 @@ export type Estimate = Schemas['Estimate'];
 export type HardwareProfile = Schemas['HardwareProfile'];
 export type Host = Schemas['Host'];
 export type HostPatch = Schemas['HostPatch'];
+export type HostRecommendation = Schemas['HostRecommendation'];
 export type InstallRefusal = Schemas['InstallRefusal'];
 export type Job = Schemas['Job'];
 export type JobError = Schemas['JobError'];
@@ -228,6 +229,8 @@ export const api = {
    */
   startCalibration: () => request<CalibrationRun>('POST', '/api/v1/calibration/runs'),
   models: (signal?: AbortSignal) => request<Schemas['ModelList']>('GET', '/api/v1/models', { signal }),
+  /** The models and text encoder variant recommended per host before calibration, with the download size and free disk. */
+  recommendations: (signal?: AbortSignal) => request<Schemas['RecommendationList']>('GET', '/api/v1/recommendations', { signal }),
   /**
    * Starts the install in the background (202); progress follows as `model` events. `evict` confirms the removals an
    * `eviction_needed` refusal listed (see `evictionNeeded`).
