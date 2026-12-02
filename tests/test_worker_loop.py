@@ -441,7 +441,7 @@ def test_after_a_preemption_the_engine_did_not_confirm_in_time_the_next_job_wait
     core.queue.append(make_job("job-1", params={"steps": 200}))  # the batch job
     core.queue.append(make_job("job-2", params={"steps": 3}))  # the interactive job that preempted it
     adapter = LateStoppingAdapter(stop_delay=0.6, step_seconds=0.02)
-    loop, thread, _ = start_loop(core, tmp_path, adapter=adapter, cancel_timeout=0.1)
+    loop, thread, _ = start_loop(core, tmp_path, adapter=adapter, cancel_timeout=0.1, engine_idle_timeout=10)
     deadline = time.monotonic() + 10
     while not core.completed:
         assert time.monotonic() < deadline, "the interactive job did not complete"
