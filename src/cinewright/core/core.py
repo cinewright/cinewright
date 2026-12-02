@@ -223,6 +223,10 @@ class _FileInUse(Exception):
     """The OS refused to delete an asset's file; raised inside the deletion's transaction to roll its records back."""
 
 
+def _interactive(row: sqlite3.Row | None) -> bool:
+    return row is not None and row["priority"] == Priority.INTERACTIVE.value
+
+
 def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -321,6 +325,7 @@ class Core:
         # One GPU holder per host (#170): per worker asked to release its model, when it was asked and for which waiting
         # worker. Changed only inside write transactions, which the core serializes.
         self._release_asked: dict[str, tuple[datetime, str]] = {}
+        self._holding: set[str] = set()  # workers that hold their host's GPU (`_note_holding`), besides those in a job
         self.provisioner = (
             provisioner
             if provisioner is not None
@@ -2165,9 +2170,10 @@ class Core:
             ).fetchall()
             preempt = self.scheduler.preemptions(tx, self._worker_record(tx.conn, worker_id))
             self._note_preemptions(tx, preempt)
+            busy = self._has_active_job(tx.conn, worker_id)
+            self._note_holding(tx, worker_id, heartbeat.health.loaded_model is not None, busy)
             # Asked while it still reports a model and runs no job; a heartbeat without a model is the confirmation.
-            held = heartbeat.health.loaded_model is not None
-            release = held and worker_id in self._release_asked and not self._has_active_job(tx.conn, worker_id)
+            release = heartbeat.health.loaded_model is not None and worker_id in self._release_asked and not busy
         return HeartbeatAck(cancel=[row["id"] for row in rows], preempt=preempt, release=release)
 
     @staticmethod
@@ -2175,49 +2181,77 @@ class Core:
         row = conn.execute("SELECT 1 FROM jobs WHERE worker_id = ? AND state IN (?, ?)", (worker_id, *ACTIVE_STATES)).fetchone()
         return row is not None
 
-    def _gpu_workers(self, tx: Tx, host_id: str) -> dict[str, bool]:
-        """The workers of a host that may hold its GPU: seen within `WORKER_STALE_SECONDS`, not retired by a restart (its
-        process ends, which frees the memory). Maps each to whether it holds the GPU: it runs a job or reports a model."""
+    def _note_holding(self, tx: Tx, worker_id: str, reports_model: bool, busy: bool) -> None:
+        """Update, once committed, whether a worker holds its host's GPU from what it reported (heartbeat, lease request).
+
+        A report of a model marks it; only a report of no model while it runs no job clears it. A worker also holds from
+        the moment it leases a job (`_try_lease`), so a short job that ends before any heartbeat reported its model still
+        counts. A cleared mark that answers a release request wakes the waiting long-polls, so the hand-over is quick.
+        """
+        if reports_model:
+            tx.after_commit.append(lambda: self._holding.add(worker_id))
+        elif not busy:
+            if worker_id in self._release_asked:
+                tx.wake_workers = True
+            tx.after_commit.append(lambda: self._holding.discard(worker_id))
+
+    def _gpu_workers(self, tx: Tx, host_id: str) -> dict[str, tuple[str, bool]]:
+        """The workers of a host that may hold its GPU, each with its engine and whether it holds the GPU now.
+
+        Only workers seen within `WORKER_STALE_SECONDS` and not retired by a restart count (a retired worker's process ends,
+        which frees its memory), and of each engine only the newest registration: an older one of the same engine is a
+        process that crashed or was restarted, so its last report must not block its replacement. A worker holds the GPU
+        while it runs a job or since it leased or reported a model, until it reported none while idle (`_note_holding`).
+        """
         cutoff = to_iso(tx.now - timedelta(seconds=WORKER_STALE_SECONDS))
-        rows = tx.conn.execute("SELECT id, health FROM workers WHERE host_id = ? AND last_seen_at >= ?", (host_id, cutoff)).fetchall()
+        rows = tx.conn.execute(
+            "SELECT id, engine FROM workers WHERE host_id = ? AND last_seen_at >= ? ORDER BY registered_at, rowid", (host_id, cutoff)
+        ).fetchall()
+        newest = {row["engine"]: row["id"] for row in rows if row["id"] not in self._retired}
         return {
-            row["id"]: self._has_active_job(tx.conn, row["id"]) or WorkerHealth.model_validate_json(row["health"]).loaded_model is not None
-            for row in rows
-            if row["id"] not in self._retired
+            worker_id: (engine, worker_id in self._holding or self._has_active_job(tx.conn, worker_id))
+            for engine, worker_id in newest.items()
         }
 
     def _gpu_turn(self, tx: Tx, worker: WorkerRecord) -> bool:
         """Whether the worker may lease now with respect to its host's GPU (#170): one engine process holds it at a time.
 
-        Another worker of the host that holds the GPU blocks the lease. When this worker has a job to lease, the core asks
-        each idle holder to release its model (`HeartbeatAck.release`); it confirms with a heartbeat that reports no model,
-        and this worker's next lease request gets the job. A holder that runs a job is never asked: it is asked once the job
-        ended. A worker asked to release leases nothing until the waiting worker leased (or no longer waits), so it cannot
-        take the GPU back first. A holder that has not confirmed after `GPU_RELEASE_TIMEOUT_S` fails the waiting job with
-        `gpu_release_timeout`, and the next job asks again. With one worker per host nothing changes.
+        Another engine's worker on the host that holds the GPU (`_gpu_workers`) blocks the lease. When this worker has a job
+        to lease, the core asks each idle holder to release its model (`HeartbeatAck.release`); it confirms with a heartbeat
+        that reports no model, and this worker's next lease request gets the job. A holder that runs a job is never asked:
+        it is asked once the job ended. Nor is it asked for a batch job while it has an interactive job of its own to run.
+        A worker asked to release leases nothing until the waiting worker leased, went away or has nothing left to run, so it
+        cannot take the GPU back first, unless it has an interactive job and the waiting one is a batch job. A holder that has
+        not confirmed after `GPU_RELEASE_TIMEOUT_S` fails the waiting job with `gpu_release_timeout`, and the next job asks
+        again. Workers of one engine (a restarted worker and its predecessor) never block each other, so with one engine per
+        host nothing changes. The changes of the request state apply once the transaction committed.
         """
         workers = self._gpu_workers(tx, worker.host_id)
+        own = self.scheduler.next_candidate(tx, worker)
         asked = self._release_asked.get(worker.id)
         if asked is not None:
             waiter = asked[1]
-            if waiter in workers and self.scheduler.next_candidate(tx, self._worker_record(tx.conn, waiter)) is not None:
+            waiting = self.scheduler.next_candidate(tx, self._worker_record(tx.conn, waiter)) if waiter in workers else None
+            if waiting is not None and not (_interactive(own) and not _interactive(waiting)):
                 return False
-            del self._release_asked[worker.id]  # the waiting worker went away or has nothing to run any more
-        holders = [worker_id for worker_id, holds in workers.items() if holds and worker_id != worker.id]
+            tx.after_commit.append(lambda: self._release_asked.pop(worker.id, None))  # the waiting worker no longer blocks it
+        holders = [holder for holder, (engine, holds) in workers.items() if holds and holder != worker.id and engine != worker.engine]
         if not holders:
             return True
-        waiting = self.scheduler.next_candidate(tx, worker)
-        if waiting is None:
+        if own is None:
             return False
         for holder in holders:
             if self._has_active_job(tx.conn, holder):
                 continue
+            if not _interactive(own) and _interactive(self.scheduler.next_candidate(tx, self._worker_record(tx.conn, holder))):
+                continue  # its own interactive job goes first
             request = self._release_asked.get(holder)
             if request is None or request[1] != worker.id:
-                self._release_asked[holder] = (tx.now, worker.id)
+                entry = (tx.now, worker.id)
+                tx.after_commit.append(lambda holder=holder, entry=entry: self._release_asked.__setitem__(holder, entry))
             elif (tx.now - request[0]).total_seconds() >= GPU_RELEASE_TIMEOUT_S:
-                self._fail_release_timeout(tx, waiting)
-                del self._release_asked[holder]
+                self._fail_release_timeout(tx, own)
+                tx.after_commit.append(lambda holder=holder: self._release_asked.pop(holder, None))
         return False
 
     def _fail_release_timeout(self, tx: Tx, row: sqlite3.Row) -> None:
@@ -2291,14 +2325,21 @@ class Core:
             worker = self._worker_record(tx.conn, worker_id)
             if abandon:  # before the GPU check: a job this worker dropped holds no GPU
                 self.scheduler.abandon(tx, worker.id)
+            if loaded is not ...:  # the freshest report of the model it holds
+                self._note_holding(tx, worker.id, loaded is not None, False)
             if not self._gpu_turn(tx, worker):
                 return None
             row = self.scheduler.lease_next(tx, worker, abandon=False, loaded=loaded)
             if row is None:
                 return None
-            for holder, (_, waiter) in list(self._release_asked.items()):
-                if waiter == worker.id:  # the waiting worker has the GPU now; the released ones may lease again
-                    del self._release_asked[holder]
+
+            def took_gpu() -> None:  # it holds the GPU from now on; the workers that released for it may lease again
+                self._holding.add(worker.id)
+                for holder, (_, waiter) in list(self._release_asked.items()):
+                    if waiter == worker.id:
+                        del self._release_asked[holder]
+
+            tx.after_commit.append(took_gpu)
             job = self._worker_job(tx.conn, row)
         if worker.host_id == LOCAL_HOST_ID and job.kind == JobKind.GENERATION:
             self.models.mark_used(job.model_id, job.quant)  # after the transaction: lock order; a benchmark is no use
@@ -2561,6 +2602,7 @@ class Core:
             for holder, (_, waiter) in list(self._release_asked.items()):
                 if holder not in keep or waiter not in keep:
                     del self._release_asked[holder]
+            self._holding.intersection_update(keep)
 
         tx.after_commit.append(forget)
 

@@ -1,8 +1,8 @@
 """One GPU holder per host end to end (#170): two worker loops with mock engines on the local host, over real HTTP.
 
-The first engine serves Z-Image, the second Wan 2.2 T2V. Each records when it loads and releases a model on one shared
-timeline. A text-to-video job that waits while the first engine holds Z-Image starts only after the first engine
-released it, and the release happens only once the first engine's job ended.
+A worker of a second engine, `vlm` (as the vision-language model of #16 will run), holds its model on the GPU and has
+nothing to run. A Wan2GP worker gets a Z-Image job. Both engines write to one shared timeline: the Z-Image job starts
+only after the `vlm` engine released its model, which the core asked for in a heartbeat acknowledgement.
 """
 
 from __future__ import annotations
@@ -26,10 +26,10 @@ TIMEOUT_S = 60
 
 
 class TimelineAdapter(MockAdapter):
-    """A mock engine that writes its loads, job ends and releases to a shared timeline."""
+    """A mock engine that writes its job starts, job ends and releases to a shared timeline."""
 
-    def __init__(self, label: str, timeline: list[tuple[float, str, str]], models: tuple[str, ...]) -> None:
-        super().__init__(models=models, engine="wan2gp", step_seconds=0.05, load_seconds=0.1)
+    def __init__(self, label: str, timeline: list[tuple[float, str, str]], engine: str, models: tuple[str, ...]) -> None:
+        super().__init__(models=models, engine=engine, step_seconds=0.05, load_seconds=0.1)
         self.label = label
         self.timeline = timeline
 
@@ -46,15 +46,18 @@ class TimelineAdapter(MockAdapter):
 
 
 @pytest.fixture
-def engines(live_core: LiveCore, tmp_path) -> Iterator[list[tuple[float, str, str]]]:
+def engines(live_core: LiveCore, tmp_path) -> Iterator[tuple[list[tuple[float, str, str]], TimelineAdapter]]:
     mark_installed(live_core.core, ("z-image-turbo", "int8"))
-    mark_installed(live_core.core, ("wan-2.2-t2v-14b", "int8"))
     timeline: list[tuple[float, str, str]] = []
+    vlm = TimelineAdapter("vlm", timeline, "vlm", ())
+    vlm.loaded = ("vlm-small", "int4")  # it already holds its model
+    wan = TimelineAdapter("wan", timeline, "wan2gp", ("z_image",))
     stop = threading.Event()
     threads = []
-    for label, models in (("image", ("z_image",)), ("video", ("t2v_2_2",))):
+    for label, adapter in (("vlm", vlm), ("wan", wan)):
+        (tmp_path / label).mkdir()
         loop = WorkerLoop(
-            TimelineAdapter(label, timeline, models),
+            adapter,
             WorkerClient(live_core.url, timeout=10),
             live_core.enrollment_token,
             stop_event=stop,
@@ -64,47 +67,39 @@ def engines(live_core: LiveCore, tmp_path) -> Iterator[list[tuple[float, str, st
             heartbeat_interval=0.1,
             work_dir=str(tmp_path / label),
         )
-        (tmp_path / label).mkdir()
         thread = threading.Thread(target=loop.run, daemon=True, name=f"{label}-worker")
         thread.start()
         threads.append(thread)
+    core = live_core.core
     deadline = time.monotonic() + TIMEOUT_S
-    while len(live_core.core._online_workers()) < 2:
+    while len(core._online_workers()) < 2 or not core._holding:  # registered, and the vlm worker reported its model
         assert time.monotonic() < deadline, "the workers did not register"
         time.sleep(0.05)
     try:
-        yield timeline
+        yield timeline, vlm
     finally:
         stop.set()
         for thread in threads:
             thread.join(timeout=20)
 
 
-def submit(live_core: LiveCore, body: dict) -> str:
-    response = live_core.http.post(f"{API}/jobs", json={"prompt": "a lighthouse", **body})
-    assert response.status_code == 202, response.text
-    return response.json()["id"]
-
-
-def wait_for_end(live_core: LiveCore, *job_ids: str) -> list[Job]:
+def wait_for_end(live_core: LiveCore, job_id: str) -> Job:
     deadline = time.monotonic() + TIMEOUT_S
     while True:
-        jobs = [Job.model_validate(live_core.http.get(f"{API}/jobs/{job_id}").json()) for job_id in job_ids]
-        if all(job.state in (JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED) for job in jobs):
-            return jobs
-        assert time.monotonic() < deadline, [job.state for job in jobs]
+        job = Job.model_validate(live_core.http.get(f"{API}/jobs/{job_id}").json())
+        if job.state in (JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED):
+            return job
+        assert time.monotonic() < deadline, job.state
         time.sleep(0.05)
 
 
-def test_the_second_engine_never_starts_before_the_first_released_the_gpu(live_core, engines):
-    timeline = engines
-    image = submit(live_core, {"capability": "t2i", "model": "z-image-turbo", "params": {"steps": 6}})
-    deadline = time.monotonic() + TIMEOUT_S
-    while ("image", "start") not in [(label, what) for _, label, what in timeline]:
-        assert time.monotonic() < deadline, "the image job did not start"
-        time.sleep(0.01)
-    video = submit(live_core, {"capability": "t2v", "model": "wan-2.2-t2v-14b", "params": {"steps": 2}})
-    jobs = wait_for_end(live_core, image, video)
-    assert [job.state for job in jobs] == [JobState.SUCCEEDED, JobState.SUCCEEDED]
+def test_an_engine_starts_only_after_the_other_engine_released_the_gpu(live_core, engines):
+    timeline, vlm = engines
+    body = {"prompt": "a lighthouse", "capability": "t2i", "model": "z-image-turbo", "params": {"steps": 6}}
+    response = live_core.http.post(f"{API}/jobs", json=body)
+    assert response.status_code == 202, response.text
+    job = wait_for_end(live_core, response.json()["id"])
+    assert job.state == JobState.SUCCEEDED
     events = [(label, what) for _, label, what in sorted(timeline)]
-    assert events[:4] == [("image", "start"), ("image", "end"), ("image", "release"), ("video", "start")]
+    assert events[:3] == [("vlm", "release"), ("wan", "start"), ("wan", "end")]
+    assert vlm.releases == [("vlm-small", "int4")]

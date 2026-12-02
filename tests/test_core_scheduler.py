@@ -7,7 +7,6 @@ import json
 import time
 
 import pytest
-from conftest import finish_job
 
 from cinewright.api.schemas import ClientKind, Heartbeat, JobRequest, JobState, LeaseRequest, WorkerEvents, WorkerRegistration
 from cinewright.core.errors import Conflict
@@ -28,18 +27,14 @@ def lease(core, worker_id, wait=0.0):
 
 
 def test_interactive_jobs_are_leased_before_batch_then_oldest_first(core):
-    worker = register(core)  # one worker that finishes each job: a new lease would release its previous one
+    workers = [register(core) for _ in range(4)]  # one job per worker: a new lease releases the worker's previous one
     batch = submit(core, "batch")
     first = submit(core, "interactive")
     second = submit(core, "interactive")
-    order = []
-    for _ in range(3):
-        job = lease(core, worker).job
-        order.append(job.job_id)
-        finish_job(core, worker, job.job_id, job.lease_id)
+    order = [lease(core, worker).job.job_id for worker in workers[:3]]
     assert order == [first, second, batch]
-    assert lease(core, worker) is None
-    assert core.get_job(first).state == JobState.SUCCEEDED
+    assert lease(core, workers[3]) is None
+    assert core.get_job(first).state == JobState.LEASED
 
 
 def test_a_worker_only_leases_jobs_whose_engine_model_it_serves(core):
