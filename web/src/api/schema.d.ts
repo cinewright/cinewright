@@ -1298,6 +1298,12 @@ export interface components {
             text_encoder_variant?: ("bf16" | "int8") | null;
         };
         /**
+         * InputRole
+         * @description What a job input is for: `start` frame or image (phase 1); `end` frame and `reference` image arrive in phase 2.
+         * @enum {string}
+         */
+        InputRole: "start" | "end" | "reference";
+        /**
          * InstallRefusal
          * @description An install refused before any byte was downloaded or removed (409); `detail` gives cause and consequence.
          */
@@ -1447,6 +1453,16 @@ export interface components {
             /** Lease Id */
             lease_id: string;
         };
+        /** JobInput */
+        JobInput: {
+            /** @description What the input is for; phase 1 accepts `start` only */
+            role: components["schemas"]["InputRole"];
+            /**
+             * Sha256
+             * @description The input asset (uploaded with POST /assets)
+             */
+            sha256: string;
+        };
         /**
          * JobKind
          * @description What a job does: `generation` makes outputs; `benchmark` measures a model on the local host for calibration.
@@ -1516,9 +1532,9 @@ export interface components {
             deadline?: string | null;
             /**
              * Inputs
-             * @description Input assets (images, clips, audio)
+             * @description Input assets with their roles (images, clips, audio)
              */
-            inputs?: string[];
+            inputs?: components["schemas"]["JobInput"][];
             /**
              * Model
              * @description Pin a registry model; null lets the router choose

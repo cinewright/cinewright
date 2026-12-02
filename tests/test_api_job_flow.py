@@ -68,7 +68,7 @@ def test_full_job_flow_as_a_worker(client):
     input_sha = Asset.model_validate(upload.json()).sha256
 
     auth = register_worker(client)
-    job = submit(client, capability="i2i", inputs=[input_sha])
+    job = submit(client, capability="i2i", inputs=[{"sha256": input_sha, "role": "start"}])
     assert job.state == JobState.QUEUED
     assert job.route.model_id == "test-image"
 
@@ -418,3 +418,28 @@ def test_uploads_are_stored_off_the_event_loop(client, monkeypatch):
         *("stage_upload", "write", "finish", "add_asset"),
         *("check_output", "stage_upload", "write", "finish", "store_output", "check_output"),  # store_output checks again
     ]
+
+
+def test_inputs_name_their_role_and_phase_1_accepts_start_only(client):
+    sha = client.post(f"{API}/assets", content=PNG, headers={"Content-Type": "image/png"}).json()["sha256"]
+    body = {"capability": "i2i", "prompt": "a lighthouse"}
+
+    # The shape of earlier releases, a bare hash, is refused with a problem that shows the new shape.
+    for path in ("/estimate", "/jobs"):
+        problem = assert_problem(client.post(f"{API}{path}", json={**body, "inputs": [sha]}), 422, "urn:cinewright:problem:invalid")
+        assert '{"sha256": "<sha256>", "role": "start"}' in str(problem.model_dump())
+
+    # End frames and reference images arrive with phase 2.
+    for role in ("end", "reference"):
+        refused = client.post(f"{API}/jobs", json={**body, "inputs": [{"sha256": sha, "role": role}]})
+        problem = assert_problem(refused, 501, "urn:cinewright:problem:not-implemented")
+        assert problem.detail == f"Inputs with the role {role} arrives in phase 2."
+    assert_problem(client.post(f"{API}/estimate", json={**body, "inputs": [{"sha256": sha, "role": "end"}]}), 501)
+
+    two = [{"sha256": sha, "role": "start"}, {"sha256": sha, "role": "start"}]
+    assert assert_problem(client.post(f"{API}/jobs", json={**body, "inputs": two}), 422).detail == (
+        "A job takes at most one start input; name one asset with the role start."
+    )
+    register_worker(client)
+    job = submit(client, **body, inputs=[{"sha256": sha, "role": "start"}])
+    assert [(item.sha256, item.role) for item in job.request.inputs] == [(sha, "start")]

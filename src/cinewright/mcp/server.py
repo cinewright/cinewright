@@ -63,7 +63,7 @@ INSTRUCTIONS = (
     "submit returns a job id; job_status reports progress and output hashes, and the latest preview frame while "
     "the job runs; fetch_asset returns an asset's provenance and content URL, and small images as image content. "
     "For image-to-video or image-to-image, send the start image with upload_asset first (base64 content, at most "
-    "25 MiB), then submit with the returned sha256 in request.inputs, poll job_status until the job has ended, "
+    "25 MiB), then submit with the returned sha256 in request.inputs as {sha256, role: start}, poll job_status until the job has ended, "
     "and fetch its outputs with fetch_asset."
 )
 
@@ -165,7 +165,7 @@ def _tool_functions(api: httpx.AsyncClient | None, public_url: str) -> list[Call
         ctx: Context,
         data_class: Annotated[DataClass, Field(description="Data class of the input: biometric for faces and voices")] = DataClass.PRIVATE,
     ) -> dict[str, Any]:
-        """Store an input file sent as base64, e.g. an I2V start image; returns the sha256 to name in submit's request.inputs."""
+        """Store an input file sent as base64, e.g. an I2V start image; returns the sha256 for submit's request.inputs."""
         if media_type not in UPLOAD_MEDIA_TYPES:  # the input schema refuses it already; this guards direct calls
             raise ToolError(f"Unsupported media type {media_type}; use one of {', '.join(sorted(UPLOAD_MEDIA_TYPES))}.")
         content = _decode_upload(content_base64)

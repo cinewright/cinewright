@@ -289,7 +289,7 @@ async def mcp_i2v(url: str, image: bytes, token: str) -> dict:
             "capability": "i2v",
             "prompt": "The lighthouse beam sweeps across the sea",
             "model": I2V_MODEL,
-            "inputs": [seen["upload"]["sha256"]],
+            "inputs": [{"sha256": seen["upload"]["sha256"], "role": "start"}],
             "params": {"seed": SEED, "steps": 10},
         }
         submitted = await session.call_tool("submit", {"request": request})

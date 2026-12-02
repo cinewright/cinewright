@@ -84,7 +84,7 @@ def test_an_i2v_job_routes_to_the_installed_int8_and_records_what_it_ran_with(mv
     image = mvp.add_asset(stage(mvp, PNG), "image/png", DataClass.PRIVATE).sha256
     extra = {"denoising_strength": 0.7, "flow_shift": 5}
 
-    job_id = submit(mvp, capability="i2v", model=LTX, inputs=[image], params={"extra": extra})
+    job_id = submit(mvp, capability="i2v", model=LTX, inputs=[{"sha256": image, "role": "start"}], params={"extra": extra})
     assert mvp.get_job(job_id).route.quant == "int8"  # although bf16 comes first in the registry
     job = lease(mvp, worker_id)
     assert (job.quant, job.engine_model) == ("int8", LTX_TYPE)

@@ -91,6 +91,14 @@ class QualityTier(StrEnum):
     BEST = "best"
 
 
+class InputRole(StrEnum):
+    """What a job input is for: `start` frame or image (phase 1); `end` frame and `reference` image arrive in phase 2."""
+
+    START = "start"
+    END = "end"
+    REFERENCE = "reference"
+
+
 class Aspect(StrEnum):
     """Aspect ratio of a job's frame; the router picks the model's listed resolution of that shape nearest the tier's size."""
 
@@ -649,11 +657,16 @@ class RecipeRef(Contract):
     version: int = Field(ge=1)
 
 
+class JobInput(Contract):
+    sha256: Sha256 = Field(description="The input asset (uploaded with POST /assets)")
+    role: InputRole = Field(description="What the input is for; phase 1 accepts `start` only")
+
+
 class JobRequest(Contract):
     capability: Capability
     prompt: str = Field(min_length=1, max_length=4000)
     negative_prompt: str | None = Field(default=None, max_length=4000)
-    inputs: list[Sha256] = Field(default_factory=list, description="Input assets (images, clips, audio)")
+    inputs: list[JobInput] = Field(default_factory=list, description="Input assets with their roles (images, clips, audio)")
     params: JobParams = Field(default_factory=JobParams)
     model: ModelId | None = Field(default=None, description="Pin a registry model; null lets the router choose")
     quant: str | None = None
@@ -671,6 +684,21 @@ class JobRequest(Contract):
         description="Aspect ratio: the model's listed resolution of this shape nearest the tier's pixel count; null keeps the "
         "tier's own resolution; an explicit `params.resolution` wins",
     )
+
+    @field_validator("inputs", mode="before")
+    @classmethod
+    def _input_objects(cls, value: Any) -> Any:
+        if isinstance(value, list) and any(isinstance(item, str) for item in value):
+            raise ValueError(
+                'each input is an object with the asset and its role, e.g. {"sha256": "<sha256>", "role": "start"}; '
+                "a bare sha256 is the shape of earlier releases"
+            )
+        return value
+
+    @property
+    def input_hashes(self) -> list[str]:
+        """The SHA-256 of every input, in order."""
+        return [item.sha256 for item in self.inputs]
 
 
 class Route(Contract):

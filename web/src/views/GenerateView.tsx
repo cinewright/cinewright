@@ -162,7 +162,7 @@ export function GenerateView() {
       model: pinned || null,
       priority,
       data_class: dataClass,
-      inputs: needsImage && image ? [image.asset.sha256] : [],
+      inputs: needsImage && image ? [{ sha256: image.asset.sha256, role: 'start' }] : [],
       params,
       quality: 'balanced', // the tier picker arrives with the Create workspace (#144)
     };

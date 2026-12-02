@@ -99,7 +99,7 @@ def test_smoke_runs_every_installed_smoke_model_and_writes_the_report(live_core,
         # Each job pins its model and the fixed seed; image-to-video jobs start from the uploaded start image.
         request = live_core.http.get(f"{API}/jobs/{job.job_id}").json()["request"]
         assert (request["model"], request["params"]["seed"]) == (job.model_id, smoke.SEED)
-        assert request["inputs"] == ([start_image] if job.capability == "i2v" else [])
+        assert request["inputs"] == ([{"sha256": start_image, "role": "start"}] if job.capability == "i2v" else [])
 
     summary = summary_path.read_text(encoding="utf-8")
     assert summary.startswith(f"### Cinewright smoke test {__version__}: passed")

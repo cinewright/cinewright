@@ -363,7 +363,7 @@ All routes live under `/api/v1`. [`openapi.json`](openapi.json) is the contract,
 An image-to-video job over MCP takes four steps:
 
 1. `upload_asset` with the start image as base64 content and its media type, for example `image/png`. It returns the image's SHA-256.
-2. `submit` with `capability` `i2v` and that SHA-256 in `inputs`.
+2. `submit` with `capability` `i2v` and that SHA-256 in `inputs` as `{"sha256": "<sha256>", "role": "start"}`.
 3. `job_status` until the job has ended. While it runs, the answer also shows the latest preview frame.
 4. `fetch_asset` for each output hash: provenance, content URL and, for an image of at most 1 MiB, the image itself.
 
