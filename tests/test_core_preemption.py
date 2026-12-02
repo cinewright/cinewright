@@ -25,7 +25,8 @@ from cinewright.api.schemas import (
     WorkerEvents,
     WorkerRegistration,
 )
-from cinewright.core.scheduler import MAX_ATTEMPTS, retry_backoff
+from cinewright.core.core import WORKER_STALE_SECONDS
+from cinewright.core.scheduler import LEASE_SECONDS, MAX_ATTEMPTS, retry_backoff
 
 BOTH_QUANTS = ["test_image", "test_image_q8"]
 
@@ -328,6 +329,72 @@ def test_expired_and_abandoned_leases_requeue_without_a_backoff(core):
     again = lease(core, worker)  # the worker asks anew without reporting: the job is abandoned, requeued and leased again
     assert again.job_id == job_id
     assert "retry_at" not in state_events(core, job_id)[-2]
+
+
+def test_an_expired_lease_requeues_without_a_backoff(core, clock):
+    worker = register(core)
+    job_id = submit(core)
+    first = lease(core, worker)
+    clock.advance(core.scheduler.lease_seconds + 1)  # the worker went silent
+    assert core.expire_leases() == 1
+    event = state_events(core, job_id)[-1]
+    assert (event["state"], event["reason"]) == ("queued", "lease_expired") and "retry_at" not in event
+    other = register(core)  # the silent worker's replacement takes the job at once
+    again = lease(core, other)
+    assert again is not None and again.job_id == job_id and again.lease_id != first.lease_id
+
+
+def test_a_job_stopped_by_its_worker_s_shutdown_requeues_without_a_backoff(core):
+    # The worker reports `worker_stopped` when it is stopped mid-job (supervisor stop or restart): waiting does not help.
+    worker = register(core)
+    job_id = submit(core)
+    fail(core, worker, lease(core, worker), "worker_stopped", retryable=True)
+    event = state_events(core, job_id)[-1]
+    assert (event["state"], event["reason"]) == ("queued", "worker_stopped") and "retry_at" not in event
+    assert attempts(core, job_id) == 1  # unlike the core's own shutdown, the attempt counts
+    again = lease(core, register(core))
+    assert again is not None and again.job_id == job_id
+
+
+# ---------------------------------------------------------------------- in-memory state
+
+
+def test_maintenance_forgets_preemption_requests_of_leases_that_ended(core):
+    worker = register(core)
+    batch_id = submit(core, "batch")
+    batch = lease(core, worker)
+    interactive_id = submit(core, "interactive")
+    assert heartbeat(core, worker).preempt == [batch_id]  # the core remembers that it asked for this lease
+    core.cancel_job(interactive_id)  # the interactive job went away, so the worker finishes the batch job
+    finish_job(core, worker, batch.job_id, batch.lease_id)
+    core.expire_leases()  # a maintenance tick
+    assert batch_id not in core._preempt_sent
+
+
+def test_maintenance_keeps_a_preemption_request_of_a_lease_still_running(core):
+    worker = register(core)
+    batch_id = submit(core, "batch")
+    batch = lease(core, worker)
+    submit(core, "interactive")
+    heartbeat(core, worker)
+    core.expire_leases()
+    fail(core, worker, batch, "preempted", retryable=True)
+    assert attempts(core, batch_id) == 0  # still the asked-for preemption: the attempt is given back
+
+
+def test_maintenance_forgets_the_bundling_state_of_workers_that_went_away(two_quants, clock):
+    core, gone = two_quants
+    submit(core, "interactive", quant="Q8_0")
+    run(core, gone)
+    assert gone in core.scheduler._loaded
+    clock.advance(LEASE_SECONDS / 2)
+    live = register(core, models=BOTH_QUANTS)
+    submit(core, "interactive", quant="Q8_0")
+    run(core, live)
+    clock.advance(WORKER_STALE_SECONDS / 2 + 1)  # `gone` was last seen more than WORKER_STALE_SECONDS ago, `live` not
+    core.expire_leases()
+    assert gone not in core.scheduler._loaded and gone not in core.scheduler._bundled
+    assert core.scheduler._loaded[live] == ("test-image", "Q8_0")
 
 
 def test_a_waiting_long_poll_takes_the_job_once_its_backoff_ends(core, clock):

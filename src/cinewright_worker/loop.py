@@ -11,8 +11,13 @@ interactive job can run; the core queues it again, and it restarts from scratch,
 limit included, at its next lease. A cancel request wins over a preemption. So that a request reaches
 the worker while the engine is still inside a step, and not only with the events it posts when a step
 ends, the worker also sends a heartbeat from the job whenever it has not heard from the core for
-`event_interval`: the engine then stops at the end of the step that ran when the request came, unless
-that step ends less than `event_interval` plus `poll_interval` after it. A benchmark job
+`event_interval`: the job then runs on for up to about `event_interval` plus `poll_interval` after
+the request, plus the rest of the step the engine is in by then (with long video steps usually only the
+running step; with steps shorter than that bound, several more). A request that arrives while
+`prepare` blocks (through the heartbeat thread, or a heartbeat the worker sends after a `prepare`
+longer than `event_interval`) fails the job before `submit`, so the engine never loads its model. When
+the engine fails on its own (`oom`) before a requested stop takes effect, that error is reported, not
+the stop. A benchmark job
 (calibration, `kind` `benchmark`) runs the same way, but uploads nothing: it completes with the
 measurements of `benchmark.BenchmarkProbe` and its peak VRAM, is polled at least every
 `benchmark.POLL_INTERVAL_S` so the probe times fast steps, and is stopped and failed with code
@@ -321,10 +326,19 @@ class WorkerLoop:
             output_dir=outputs_dir,
             capability=str(job.get("capability") or ""),
         )
+        prepare_started = time.monotonic()
         try:
             self.adapter.prepare(engine_job.engine_model, engine_job.quant)
         except Exception as exc:  # noqa: BLE001 - adapter errors become job failures
             return self._fail(job, getattr(exc, "code", "model_unavailable"), str(exc))
+        # A cancel or preemption asked for while `prepare` blocked (a model download) stops the job before the engine
+        # accepts it and loads its model. After a long `prepare` the worker asks the core, as it does during a step.
+        if time.monotonic() - prepare_started >= self.event_interval:
+            self._ask_core()
+        stopped = self._cancel_reason(job["job_id"])
+        if stopped is not None:
+            code, message, retryable = stopped
+            return self._fail(job, code, message, retryable=retryable)
         try:
             engine_job_id = self.adapter.submit(engine_job)
         except Exception as exc:  # noqa: BLE001
@@ -337,7 +351,10 @@ class WorkerLoop:
             if probe is not None:
                 return self._finish_benchmark(job, probe)
             return self._finish(job, engine_job_id, status.accepted_extra)
-        if status.state == "cancelled" or reason is not None:
+        engine_error = status.state == "failed" and status.error_code not in (None, "", CANCELLED[0])
+        if not engine_error and (status.state == "cancelled" or reason is not None):
+            # A failure of the engine's own (`oom`) that ended the job before a requested stop took effect is reported as
+            # it is, not as the stop: a preempted benchmark would otherwise lose its `wont_run` and run again for nothing.
             code, message, retryable = reason or CANCELLED
             return self._fail(job, code, message, retryable=retryable)
         self._fail(job, status.error_code or "engine_failed", status.error_message or "The engine failed without a message.")

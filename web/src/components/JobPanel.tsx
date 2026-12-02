@@ -114,7 +114,10 @@ export function applyEvent(job: TrackedJob, event: JobEvent): TrackedJob {
     if (typeof raw !== 'string' || !(raw in JOB_STATES)) return next;
     const state = raw as JobState;
     const outputs = Array.isArray(event.data.outputs) ? event.data.outputs.filter(isSha256) : job.outputs;
-    return { ...next, state, outputs, error: readError(state, event.data), lastStateSeq: event.seq };
+    const changed = { ...next, state, outputs, error: readError(state, event.data), lastStateSeq: event.seq };
+    // Back in the queue (preempted, retried, lease expired): the next run starts from its first step, as the core
+    // cleared the job's progress, so the old progress and frame go too.
+    return state === 'queued' ? { ...changed, progress: null, preview: null, lastProgressSeq: event.seq } : changed;
   }
   return next;
 }

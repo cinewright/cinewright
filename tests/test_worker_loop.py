@@ -503,6 +503,62 @@ def test_a_preempt_id_left_from_an_earlier_lease_does_not_stop_the_job_again(cor
     assert core.failed == [] and len(core.completed) == 1
 
 
+class SlowPrepareAdapter(MockAdapter):
+    """A `prepare` that blocks, as one waiting for a model download does; records the jobs it was given."""
+
+    def __init__(self, prepare_seconds: float, **options) -> None:
+        super().__init__(**options)
+        self.prepare_seconds = prepare_seconds
+        self.submitted: list[str] = []
+
+    def prepare(self, engine_model: str, quant: str) -> None:
+        time.sleep(self.prepare_seconds)
+        super().prepare(engine_model, quant)
+
+    def submit(self, job: EngineJob) -> str:
+        self.submitted.append(job.job_id)
+        return super().submit(job)
+
+
+@pytest.mark.parametrize(("flag", "code"), [("heartbeat_preempt", "preempted"), ("heartbeat_cancel", "cancelled")])
+def test_a_preemption_or_cancel_that_arrives_during_prepare_is_reported_without_submitting(core, tmp_path, flag, code):
+    # The heartbeat thread is far away; after a `prepare` longer than `event_interval` the worker asks the core itself.
+    setattr(core, flag, ["job-1"])
+    core.queue.append(make_job(params={"steps": 3}))
+    adapter = SlowPrepareAdapter(prepare_seconds=0.3, step_seconds=0.01)
+    _, thread, _ = start_loop(core, tmp_path, adapter=adapter, once=True, heartbeat_interval=60)
+    wait_closed(core, thread)
+    assert adapter.submitted == []  # the engine never accepts the job, so it loads no model for it
+    assert [f.error.code for f in core.failed] == [code] and core.completed == []
+
+
+def test_a_short_prepare_submits_without_asking_the_core(core, tmp_path):
+    core.queue.append(make_job(params={"steps": 2}))
+    adapter = SlowPrepareAdapter(prepare_seconds=0, step_seconds=0.002)
+    _, thread, _ = start_loop(core, tmp_path, adapter=adapter, once=True, heartbeat_interval=60, event_interval=5)
+    wait_closed(core, thread)
+    assert adapter.submitted == ["job-1"] and len(core.completed) == 1
+    assert core.heartbeats == []  # no extra heartbeat per job
+
+
+class DeafAdapter(MockAdapter):
+    """An engine that does not act on a cancel: its job runs on to its own end, as one failing mid-step would."""
+
+    def cancel(self, engine_job_id: str) -> None:
+        pass
+
+
+@pytest.mark.parametrize("flag", ["preempt_on_events", "cancel_on_events"])
+def test_an_engine_failure_during_a_requested_stop_is_reported_as_the_engine_s_error(core, tmp_path, flag):
+    setattr(core, flag, True)
+    core.queue.append(make_job(params={"steps": 10, "extra": {"mock_fail": "oom"}}))
+    _, thread, _ = start_loop(core, tmp_path, adapter=DeafAdapter(step_seconds=0.05), once=True)
+    wait_closed(core, thread)
+    error = core.failed[0].error
+    assert (error.code, error.retryable) == ("oom", False)  # not `preempted` or `cancelled`: the real cause is kept
+    assert "memory" in error.message
+
+
 def test_engine_failure_is_reported_with_its_code(core, tmp_path):
     core.queue.append(make_job(params={"steps": 4, "extra": {"mock_fail": "oom"}}))
     _, thread, _ = start_loop(core, tmp_path, once=True)

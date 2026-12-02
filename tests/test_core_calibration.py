@@ -425,6 +425,18 @@ def test_other_failures_and_retries_store_nothing(calibrating):
     assert core.calibration().items == []
 
 
+def test_a_benchmark_stopped_by_its_worker_s_shutdown_requeues_without_a_backoff(calibrating):
+    core, worker_id = calibrating
+    core.start_calibration()
+    stopped = lease(core, worker_id)
+    error = {"code": "worker_stopped", "message": "The worker stopped.", "retryable": True}
+    core.fail_job(worker_id, stopped.job_id, JobFailure(lease_id=stopped.lease_id, error=error))
+    assert core.get_job(stopped.job_id).state == JobState.QUEUED
+    assert core.db.query_one("SELECT not_before FROM jobs WHERE id = ?", (stopped.job_id,))["not_before"] is None
+    assert lease(core, worker_id).job_id == stopped.job_id  # at once, before the sibling benchmark
+    assert core.calibration().items == []
+
+
 def test_an_interactive_job_preempts_a_benchmark_which_stores_nothing_and_measures_again_from_scratch(calibrating):
     # Benchmarks run at batch priority (#6): a user's job stops a running one, which goes back to the queue. That attempt
     # stores neither a result nor `wont_run`, does not end the job `cancelled`, and does not use up an attempt.

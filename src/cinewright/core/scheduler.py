@@ -15,7 +15,8 @@ acknowledgements). The worker stops the engine job and fails it with code `preem
 pause a job, so it restarts from its first step at its next lease.
 
 Retryable failures the worker reports wait `retry_backoff` before the next lease (`jobs.not_before`);
-expired or abandoned leases, shutdowns and preemptions requeue at once.
+expired or abandoned leases, shutdowns (the core's, and a worker's own: `worker_stopped`) and
+preemptions requeue at once.
 
 A worker runs one job at a time and asks for a lease only when it is idle, so a job still leased
 to a worker that asks for a new one was dropped without a report: it is released as abandoned
@@ -44,6 +45,7 @@ RETRY_BACKOFF_S = 10.0  # wait before the first retry of a retryable failure; do
 MAX_RETRY_BACKOFF_S = 120.0
 MAX_BUNDLED_LEASES = 4  # leases in a row that may pass an older batch job for the model the worker ran last
 PREEMPTED = "preempted"  # error code of a batch job the worker stopped for an interactive job
+WORKER_STOPPED = "worker_stopped"  # error code of a job the worker stopped because it was stopped itself
 ACTIVE_STATES = (JobState.LEASED.value, JobState.RUNNING.value)
 
 Emit = Callable[[str, EventKind, dict[str, Any]], None]
@@ -217,6 +219,13 @@ class Scheduler:
 
         return chosen["id"], remember
 
+    def forget_workers(self, keep: set[str]) -> None:
+        """Drop the bundling state of every worker not in `keep`; run it only where `remember` may run (after commit)."""
+        for worker_id in set(self._loaded) - keep:
+            del self._loaded[worker_id]
+        for worker_id in set(self._bundled) - keep:
+            del self._bundled[worker_id]
+
     def preemptions(self, tx: Tx, worker: WorkerRecord) -> list[str]:
         """The worker's active batch jobs to stop for an interactive job: one it serves is queued and may be leased now.
 
@@ -260,8 +269,9 @@ class Scheduler:
         """Take a job away from its worker: cancel it if requested, requeue it, or fail it after too many attempts.
 
         With `backoff` (a retryable failure the worker reported) a requeued job waits `retry_backoff` before its next
-        lease; its state event then carries `retry_at`.
+        lease; its state event then carries `retry_at`. A `worker_stopped` failure never waits.
         """
+        backoff = backoff and error.code != WORKER_STOPPED
         cleared = {"worker_id": None, "lease_id": None, "lease_expires_at": None}
         if row["cancel_requested"]:
             transition(tx, row["id"], JobState.CANCELLED, {"reason": reason}, finished_at=to_iso(tx.now), **cleared)

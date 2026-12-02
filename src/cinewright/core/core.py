@@ -1901,9 +1901,31 @@ class Core:
     def expire_leases(self) -> int:
         with self._tx() as tx:
             expired = self.scheduler.expire(tx)
+            self._forget_ended(tx)
         if expired:
             self._restart_if_pending()
         return expired
+
+    def _forget_ended(self, tx: Tx) -> None:
+        """Prune in-memory scheduling state at a maintenance tick, so a long-running core does not keep it for ever.
+
+        Preemption requests are kept only for leases still active: a job asked to make way may instead succeed, be
+        cancelled, or lose its lease. Bundling state is kept only for workers seen within `WORKER_STALE_SECONDS` that
+        were not retired, and for any worker still holding a job; every registration (restart, crash) is a new worker id.
+        """
+        active = tx.conn.execute("SELECT id, lease_id, worker_id FROM jobs WHERE state IN (?, ?)", ACTIVE_STATES).fetchall()
+        leases = {(row["id"], row["lease_id"]) for row in active}
+        cutoff = to_iso(tx.now - timedelta(seconds=WORKER_STALE_SECONDS))
+        seen = tx.conn.execute("SELECT id FROM workers WHERE last_seen_at >= ?", (cutoff,)).fetchall()
+        keep = {row["id"] for row in seen if row["id"] not in self._retired} | {row["worker_id"] for row in active}
+
+        def forget() -> None:  # after commit, under the lock that serializes `_note_preemptions` and `Scheduler._pick`
+            for job_id, lease_id in list(self._preempt_sent.items()):
+                if (job_id, lease_id) not in leases:
+                    del self._preempt_sent[job_id]
+            self.scheduler.forget_workers(keep)
+
+        tx.after_commit.append(forget)
 
     async def run_maintenance(self, interval: float = MAINTENANCE_INTERVAL_S) -> None:
         """Background task of the app: re-queue jobs whose lease expired, and restart the worker for a model change that waited."""
