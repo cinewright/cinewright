@@ -353,6 +353,7 @@ All routes live under `/api/v1`. [`openapi.json`](openapi.json) is the contract,
 | --- | --- |
 | `list_capabilities` | Lists capabilities, models, quantizations, limits and calibration status |
 | `estimate` | Checks a job request without starting it: feasibility, route, parameters, runtime, peak VRAM, cost; with `tiers`, one estimate per quality tier |
+| `search_library` | Searches the Library by prompt words, media, maker and favourites, newest first |
 | `remix_request` | Returns the request that made an asset, with a new seed, to change or pass to `submit` (Remix) |
 | `submit` | Starts a job, or one per variation with `count` (1 to 4), and returns the job ids, the first one's state and the generation id |
 | `upload_asset` | Stores an input file sent as base64 (at most 25 MiB) and returns its SHA-256 for `inputs` in `submit` |
@@ -419,6 +420,8 @@ For each request, the router checks four things in order. Policy comes first: th
 A request can name a quality tier, `quality` (`draft`, `balanced`, `best`; default `balanced`), and an aspect ratio, `aspect` (`16:9`, `9:16`, `1:1`, `21:9`). The router takes resolution and steps from the model's tier table in the registry; for an aspect ratio other than the tier's own it picks the model's listed resolution of that shape nearest the tier's size, or refuses with a reason when the model lists none. Explicit `params` win over both. A request that names neither runs as before: `balanced` equals the registry defaults. `POST /api/v1/estimate?tiers=true` (MCP: `estimate` with `tiers`) adds one estimate per tier, and every estimate returns the parameters the job would run with. Provenance records the tier, the aspect ratio and the resolved parameters. `count` (1 to 4) queues one job per variation under a shared `generation_id`, with consecutive seeds from the resolved seed; `GET /api/v1/jobs?generation_id=` lists them and `POST /api/v1/generations/{generation_id}/cancel` cancels those that have not ended. Runtimes of clips are scaled by their frame count against the benchmark's, and the estimate's reasons say so.
 
 When a request does not fit, or a job runs out of video memory, the estimate (`alternatives`) and the job's error (`error.alternatives`) list up to three local ways that do fit, each with its own estimate: a lower quality tier, a clip of about half the frames, another installed model. Each is a JSON merge patch to the request; the web UI runs one with a click.
+
+The Library (`GET /api/v1/assets`) searches prompts (`q`: every word, each as a prefix, accents aside) and filters by media (`image`, `video`, `audio`), maker (`made_by`: `human` or an agent's name), data class and favourites (`PATCH /api/v1/assets/{sha256}` with `{"favourite": true}`); each page carries the whole Library's count and size. Videos get a poster frame (`GET /api/v1/assets/{sha256}/poster`), made with the engine's ffmpeg once the engine is ready, so the grid loads no clips.
 
 ### Local only
 

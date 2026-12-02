@@ -139,6 +139,8 @@ def asset_from_row(row: sqlite3.Row) -> Asset:
         job_id=row["job_id"],
         created_at=from_iso(row["created_at"]),
         provenance=Provenance.model_validate_json(row["provenance"]),
+        favourite=bool(row["favourite"]),
+        poster=row["poster_sha256"] is not None,
     )
 
 

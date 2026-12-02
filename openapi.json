@@ -339,6 +339,11 @@
           "data_class": {
             "$ref": "#/components/schemas/DataClass"
           },
+          "favourite": {
+            "default": false,
+            "title": "Favourite",
+            "type": "boolean"
+          },
           "job_id": {
             "anyOf": [
               {
@@ -353,6 +358,12 @@
           "media_type": {
             "title": "Media Type",
             "type": "string"
+          },
+          "poster": {
+            "default": false,
+            "description": "A video with a poster frame: GET /assets/{sha256}/poster serves it as a JPEG",
+            "title": "Poster",
+            "type": "boolean"
           },
           "provenance": {
             "$ref": "#/components/schemas/Provenance"
@@ -399,12 +410,41 @@
               }
             ],
             "title": "Next Cursor"
+          },
+          "totals": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LibraryTotals"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The whole Library's size, for its header"
           }
         },
         "required": [
           "items"
         ],
         "title": "AssetList",
+        "type": "object"
+      },
+      "AssetPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "favourite": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Favourite"
+          }
+        },
+        "title": "AssetPatch",
         "type": "object"
       },
       "BenchmarkMeasurements": {
@@ -2116,6 +2156,28 @@
         "title": "LeaseRequest",
         "type": "object"
       },
+      "LibraryTotals": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "description": "Assets in the Library, whatever the filters",
+            "minimum": 0.0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "size_bytes": {
+            "minimum": 0.0,
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count",
+          "size_bytes"
+        ],
+        "title": "LibraryTotals",
+        "type": "object"
+      },
       "License": {
         "additionalProperties": false,
         "properties": {
@@ -2289,6 +2351,15 @@
         },
         "title": "Limits",
         "type": "object"
+      },
+      "MediaKind": {
+        "enum": [
+          "image",
+          "video",
+          "audio"
+        ],
+        "title": "MediaKind",
+        "type": "string"
       },
       "ModelDetail": {
         "additionalProperties": false,
@@ -4558,6 +4629,7 @@
     },
     "/api/v1/assets": {
       "get": {
+        "description": "The Library, newest first, narrowed by the filters (all must hold), with the whole Library's totals.",
         "operationId": "listAssets",
         "parameters": [
           {
@@ -4586,6 +4658,126 @@
               "minimum": 1,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "description": "Words of the prompt; each matches as a prefix",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Words of the prompt; each matches as a prefix",
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "media",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/MediaKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Media"
+            }
+          },
+          {
+            "description": "`human` (web UI), or an agent's name",
+            "in": "query",
+            "name": "made_by",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 80,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`human` (web UI), or an agent's name",
+              "title": "Made By"
+            }
+          },
+          {
+            "in": "query",
+            "name": "data_class",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/DataClass"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Data Class"
+            }
+          },
+          {
+            "description": "Only favourites",
+            "in": "query",
+            "name": "favourite",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Only favourites",
+              "title": "Favourite",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Phase 2: no asset names a preset yet, so the list is empty",
+            "in": "query",
+            "name": "preset",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 80,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Phase 2: no asset names a preset yet, so the list is empty",
+              "title": "Preset"
+            }
+          },
+          {
+            "description": "Phase 2: no asset names a cast member yet, so the list is empty",
+            "in": "query",
+            "name": "cast",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 80,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Phase 2: no asset names a cast member yet, so the list is empty",
+              "title": "Cast"
             }
           }
         ],
@@ -4925,6 +5117,70 @@
         "tags": [
           "assets"
         ]
+      },
+      "patch": {
+        "description": "Mark or unmark the asset as a favourite.",
+        "operationId": "updateAsset",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Sha256",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssetPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Asset"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Update Asset",
+        "tags": [
+          "assets"
+        ]
       }
     },
     "/api/v1/assets/{sha256}/content": {
@@ -4973,6 +5229,58 @@
           }
         },
         "summary": "Get Asset Content",
+        "tags": [
+          "assets"
+        ]
+      }
+    },
+    "/api/v1/assets/{sha256}/poster": {
+      "get": {
+        "description": "The first frame of a video as a small JPEG, for grids; 404 for an asset without one (not a video, or not made yet).",
+        "operationId": "getAssetPoster",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Sha256",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/jpeg": {}
+            },
+            "description": "The video's poster frame"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Get Asset Poster",
         "tags": [
           "assets"
         ]

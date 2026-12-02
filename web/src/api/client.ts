@@ -254,8 +254,15 @@ export const api = {
   job: (jobId: string, signal?: AbortSignal) => request<Job>('GET', '/api/v1/jobs/{job_id}', { params: { job_id: jobId }, signal }),
   cancelJob: (jobId: string) => request<Job>('POST', '/api/v1/jobs/{job_id}/cancel', { params: { job_id: jobId } }),
 
-  assets: (cursor?: string, signal?: AbortSignal) =>
-    request<Schemas['AssetList']>('GET', '/api/v1/assets', { query: { cursor, limit: PAGE }, signal }),
+  /** A page of the Library, newest first; `filters` narrow it (#141: prompt words, media, favourites). */
+  assets: (cursor?: string, signal?: AbortSignal, filters: LibraryFilters = {}) =>
+    request<Schemas['AssetList']>('GET', '/api/v1/assets', {
+      query: { cursor, limit: PAGE, q: filters.q || undefined, media: filters.media, favourite: filters.favourite ? 'true' : undefined },
+      signal,
+    }),
+  /** Mark or unmark an asset as a favourite. */
+  updateAsset: (sha256: string, patch: Schemas['AssetPatch']) =>
+    request<Asset>('PATCH', '/api/v1/assets/{sha256}', { params: { sha256 }, body: patch }),
   /** One asset; `sha256` must already be checked as 64 lowercase hex characters. */
   asset: (sha256: string, signal?: AbortSignal) => request<Asset>('GET', '/api/v1/assets/{sha256}', { params: { sha256 }, signal }),
   /** The request that made the asset, with a new seed and one variation (Remix); 409 `not_generated` for an upload. */
@@ -285,5 +292,13 @@ export function isSha256(value: unknown): value is string {
 }
 
 export const assetContentUrl = (sha256: string) => apiUrl('/api/v1/assets/{sha256}/content', { sha256 });
+/** The poster frame of a video asset (`Asset.poster`), a small JPEG. */
+export const assetPosterUrl = (sha256: string) => apiUrl('/api/v1/assets/{sha256}/poster', { sha256 });
+
+export interface LibraryFilters {
+  q?: string;
+  media?: Schemas['MediaKind'];
+  favourite?: boolean;
+}
 export const assetProvenanceUrl = (sha256: string) => apiUrl('/api/v1/assets/{sha256}/provenance', { sha256 });
 export const EVENTS_URL = apiUrl('/api/v1/events');

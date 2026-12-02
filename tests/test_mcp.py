@@ -26,6 +26,7 @@ TOOLS = [
     "list_cast",
     "list_recipes",
     "remix_request",
+    "search_library",
     "submit",
     "upload_asset",
 ]
@@ -116,6 +117,10 @@ class FakeAPI:
         if route == ("GET", "/api/v1/jobs") and request.url.params.get("generation_id") == "job-1":
             items = [{**job(), "id": f"job-{n}", "variation": n - 1} for n in (2, 1)]  # newest first, as the core lists them
             return httpx.Response(200, json={"items": items, "next_cursor": None})
+        if route == ("GET", "/api/v1/assets") and "q" in request.url.params:
+            item = asset()
+            item["provenance"]["prompt"] = "A lighthouse at dusk"
+            return httpx.Response(200, json={"items": [item], "next_cursor": None, "totals": {"count": 7, "size_bytes": 99}})
         if route == ("GET", "/api/v1/cast"):
             return httpx.Response(200, json=schemas.CastList(items=[]).model_dump(mode="json"))
         return httpx.Response(404, json={"title": "Not found", "status": 404})
@@ -226,6 +231,24 @@ async def test_remix_request_returns_the_request_that_made_an_asset(api):
     remix = await call(make_app(api), "remix_request", {"sha256": SHA})
     assert remix["prompt"] == REQUEST["prompt"] and remix["params"]["seed"] is None
     assert api.requests[-1].url.path == f"/api/v1/assets/{SHA}/remix-request"
+
+
+@pytest.mark.anyio
+async def test_search_library_passes_the_filters_and_returns_compact_items(api):
+    found = await call(make_app(api), "search_library", {"q": "light", "media": "image", "favourite": True, "limit": 5})
+    sent = api.requests[-1]
+    assert sent.url.path == "/api/v1/assets"
+    assert dict(sent.url.params) == {"limit": "5", "q": "light", "media": "image", "favourite": "true"}
+    assert found["items"] == [
+        {
+            "sha256": SHA,
+            "media_type": "image/png",
+            "created_at": found["items"][0]["created_at"],
+            "favourite": False,
+            "prompt": "A lighthouse at dusk",
+        }
+    ]
+    assert found["totals"] == {"count": 7, "size_bytes": 99}
 
 
 @pytest.mark.anyio
