@@ -71,6 +71,11 @@ function noticeText(notice: Notice, imagesOffered: boolean): string {
 function VideoNotice({ notice, imagesOffered, onDismissed }: { notice: Notice; imagesOffered: boolean; onDismissed: () => void }) {
   const [hidden, setHidden] = useState<Notice['limit']>();
   const [error, setError] = useState<unknown>();
+  // `hidden` only bridges the time until the core confirms the dismissal. Once it does, or the reason changes, the
+  // core's `dismissed` decides alone, so a reason that returns later shows again.
+  useEffect(() => {
+    if (notice.dismissed || (hidden !== undefined && hidden !== notice.limit)) setHidden(undefined);
+  }, [notice.dismissed, notice.limit]);
   if (notice.dismissed || hidden === notice.limit) return null;
   const dismiss = () => {
     setError(undefined);

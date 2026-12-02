@@ -471,6 +471,14 @@ def test_no_video_notice_where_a_video_model_fits_or_nothing_would_help():
     ]
     excluded = run("rtx-8gb-ram-32gb", Registry(models, bundled.components()))
     assert excluded.video_notice is None and {c.limit for c in excluded.capabilities if c.model_id is None} == {"licence"}
+    # Also below the VRAM minimum: more graphics memory would not help either.
+    host = profile("rtx-8gb-ram-32gb")
+    small = host.model_copy(update={"gpus": [host.gpus[0].model_copy(update={"vram_total_mb": 4096})]})
+    low = recommend(
+        small, Registry(models, bundled.components()), host_name="Local", country="DE", free_disk_bytes=PLENTY, free_disk_measured=True
+    )
+    assert low.video_notice is None
+    assert {c.capability.value: c.limit for c in low.capabilities if c.model_id is None}["t2v"] == "licence"
 
 
 def test_a_video_model_that_does_not_fit_the_free_disk_or_the_quota_names_that_shortfall():

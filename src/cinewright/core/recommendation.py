@@ -492,6 +492,12 @@ def _none_reason(
     vram_mb = max((gpu.vram_total_mb for gpu in profile.gpus), default=0)
     if not profile.gpus:
         return "No NVIDIA GPU was found, so no local model is expected to run on this host.", "no_gpu", None
+    # No model or a licence exclusion comes first: more memory would not help there, and they get no notice.
+    offering = [model for model in registry.all() if capability in model.capabilities]
+    if not offering:
+        return f"No model in the registry offers {capability.value}.", "no_model", None
+    if all(geo_excluded(model.license.geo_exclusions, country) for model in offering):
+        return f"The licence of every model that offers {capability.value} excludes {country}.", "licence", None
     if vram_mb < MIN_VRAM_MB:
         # The amount is what VRAM alone lacks: the distance to MIN_VRAM_MB, or more when the RAM cannot hold the weights.
         low = _memory_gap(capability, profile, registry, country, encoder_variant)
@@ -501,11 +507,6 @@ def _none_reason(
             "vram",
             low[1] if low is not None else (MIN_VRAM_MB - vram_mb) * MIB,
         )
-    offering = [model for model in registry.all() if capability in model.capabilities]
-    if not offering:
-        return f"No model in the registry offers {capability.value}.", "no_model", None
-    if all(geo_excluded(model.license.geo_exclusions, country) for model in offering):
-        return f"The licence of every model that offers {capability.value} excludes {country}.", "licence", None
     reason = (
         f"No model that offers {capability.value} is expected to run here: even its smallest quantization needs more than the "
         f"{_mb(vram_mb)} of VRAM, or more than the {_mb(profile.ram_total_mb)} of RAM together with its text encoder, with room "

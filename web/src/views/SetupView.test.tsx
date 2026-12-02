@@ -730,6 +730,29 @@ describe('SetupView video notice', () => {
     expect(screen.queryByRole('region', { name: 'No video model for this computer' })).toBeNull();
   });
 
+  it('shows again when a dismissed reason goes away and later returns, without a reload', async () => {
+    const settings = { dismissed: null as string | null };
+    let limit: 'ram' | 'disk' = 'ram';
+    renderNotice(settings, () => limit);
+    const source = FakeEventSource.instances[0] as FakeEventSource;
+    const notice = await screen.findByRole('region', { name: 'No video model for this computer' });
+    await act(async () => {
+      fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }));
+    });
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'No video model for this computer' })).toBeNull());
+
+    // Another reason: the core forgets the dismissal of the old one.
+    limit = 'disk';
+    settings.dismissed = null;
+    act(() => source.emit('model', modelEvent({ model_id: 'z-image-turbo', quant: 'bf16', install_state: 'installed' })));
+    await screen.findByRole('region', { name: 'Video cannot be installed yet' });
+
+    // The first reason returns and shows again.
+    limit = 'ram';
+    act(() => source.emit('model', modelEvent({ model_id: 'z-image-turbo', quant: 'bf16', install_state: 'installed' })));
+    expect(await screen.findByRole('region', { name: 'No video model for this computer' })).toBeTruthy();
+  });
+
   it('comes back when the reason changes', async () => {
     renderNotice({ dismissed: 'ram' }, () => 'disk');
 
