@@ -19,7 +19,10 @@ Every download comes from `EnginePin` (`registry/engines.yaml`) and is checked b
    mode from it, and the core starts the local worker with the interpreter and root it names (`worker_launch`). A
    later start that finds a record of the same pin and its files is ready without any download. Only when an
    optional wheel could not be downloaded does that start first try step 4 again (`retry_optional`), once per wheel,
-   before any worker runs; the record stays until that pass rewrites it.
+   before any worker runs; the record stays until that pass rewrites it. The record also names the NVIDIA driver
+   the probe ran against (`driver`, null when no usable driver was known): when every wheel is installed but the
+   probe failed, a start on another usable driver probes again, since a driver older than the pin's `min_driver`
+   makes the probe fail (#10). One pass per driver: the pass records the new one, whether the probe works or not.
 
 Downloads resume from their `.part` file; the unpacked tree, ffmpeg and the environment are redone from the
 verified downloads, so an interrupted run resumes or restarts cleanly. uv and the probe run through
@@ -563,6 +566,7 @@ class EngineProvisioner:
         platform: str = sys.platform,
         environ: Mapping[str, str] | None = None,
         clock: Clock = utcnow,
+        driver: Callable[[], str | None] | None = None,
     ) -> None:
         self.pin = pin
         self.paths = paths
@@ -572,6 +576,9 @@ class EngineProvisioner:
         self.layout = EngineLayout(paths.engines_dir.resolve(), pin.commit, windows=platform == "win32")
         self.lock = lock if lock is not None else REGISTRY_DIR / pin.lock
         self.on_change: Callable[[ProvisioningStatus], None] | None = None
+        # The local NVIDIA driver version when the engine can run on it, else None (the core sets it): the probe's
+        # verdict holds for the driver it ran against.
+        self.driver: Callable[[], str | None] = driver or (lambda: None)
         self._downloader = downloader or Downloader()
         self._runner = runner or ProcessRunner(paths.logs_dir / LOG_NAME)
         self._environ = os.environ if environ is None else environ
@@ -601,7 +608,8 @@ class EngineProvisioner:
         return True
 
     def retry_optional(self) -> bool:
-        """On a ready engine, try again the optional wheels an earlier run could not download. True if started.
+        """On a ready engine, try again the optional wheels an earlier run could not download, or probe SageAttention
+        again when it failed against another driver than the current usable one. True if started.
 
         Only at start, before any worker runs on the environment: the pass installs into it, and while it runs the
         state is `provisioning`. The main install and the record stay as they are until the pass rewrites the record.
@@ -691,13 +699,27 @@ class EngineProvisioner:
         return record if isinstance(record, dict) else None
 
     def _optional_retry_due(self) -> bool:
-        """Whether every optional wheel the record does not list as installed failed only to download."""
+        """Whether every optional wheel the record does not list as installed failed only to download, or every wheel
+        is installed but the probe failed against another driver than the current usable one."""
         record = self._read_record()
         wheels = record.get("optional_wheels") if record else None
-        if not isinstance(wheels, dict):
+        if not isinstance(wheels, dict) or not wheels:
             return False
         missing = [result for result in wheels.values() if result != "installed"]
-        return bool(missing) and all(result == "download_failed" for result in missing)
+        if missing:
+            return all(result == "download_failed" for result in missing)
+        if record.get("attention") != DEFAULT_ATTENTION:
+            return False
+        driver = self._current_driver()
+        # A record from before the driver was recorded has none, so its failed probe runs once more.
+        return driver is not None and driver != record.get("driver")
+
+    def _current_driver(self) -> str | None:
+        try:
+            return self.driver()
+        except Exception:  # noqa: BLE001 - without a driver reading the probe is simply not repeated
+            log.exception("Reading the local NVIDIA driver failed")
+            return None
 
     # ------------------------------------------------------------------ state
 
@@ -954,6 +976,7 @@ class EngineProvisioner:
             "python": str(layout.python),
             "attention": attention,
             "optional_wheels": wheels,
+            "driver": self._current_driver(),
             "completed_at": to_iso(self._clock()),
         }
         part = layout.record.with_name(layout.record.name + ".part")

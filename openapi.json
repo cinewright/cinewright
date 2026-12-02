@@ -729,7 +729,7 @@
                 "type": "null"
               }
             ],
-            "description": "Driver new enough for the GPU (Blackwell needs CUDA 12.8+); null if no NVIDIA GPU",
+            "description": "Driver new enough for the GPU: at least `required_driver` for every NVIDIA GPU (nothing GPU-bound runs below it), and for Blackwell at least 570 (CUDA 12.8+); null if no NVIDIA GPU or on macOS",
             "title": "Cuda Driver Ok"
           },
           "detected_at": {
@@ -768,6 +768,18 @@
           "ram_total_mb": {
             "title": "Ram Total Mb",
             "type": "integer"
+          },
+          "required_driver": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Oldest NVIDIA driver the pinned engine build runs on (`min_driver` of its engine pin), e.g. `580`; null on macOS and in profiles detected before Cinewright reported it",
+            "title": "Required Driver"
           }
         },
         "required": [

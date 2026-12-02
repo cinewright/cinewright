@@ -1,5 +1,5 @@
 // Setup and calibration: engine provisioning (state from /system, live progress from `engine` events),
-// hardware profile with "Detect again", model status lights from /capabilities.
+// hardware profile with "Detect again" and driver guidance, model status lights from /capabilities.
 
 import { RefreshCw } from 'lucide-react';
 import { Fragment, useEffect, useRef, useState } from 'react';
@@ -10,7 +10,7 @@ import { CopyValue } from '../components/CopyValue';
 import { CapabilityChip } from '../components/DataClassTag';
 import { ErrorBanner, RetryButton } from '../components/Feedback';
 import { bestResult } from '../components/ModelCard';
-import { Light, PendingLight, StatusLight } from '../components/StatusLight';
+import { FailShape, Light, PendingLight, StatusLight } from '../components/StatusLight';
 import { DASH, formatMb, formatSecondsPerStep, formatTimestamp, truncateMiddle } from '../lib/format';
 import { useApi } from '../lib/useApi';
 
@@ -141,6 +141,47 @@ export function EnginePanel() {
   );
 }
 
+/** macOS reports itself as Darwin; it has no CUDA, so Cinewright cannot generate there. */
+function isMacos(hardware: HardwareProfile): boolean {
+  return hardware.os.startsWith('Darwin');
+}
+
+/** Guidance when the driver is too old (`cuda_driver_ok` false): detected and required version, what to update, and
+ * what works until then. */
+function DriverGuidance({ hardware }: { hardware: HardwareProfile }) {
+  const detected = [...new Set(hardware.gpus.map((gpu) => gpu.driver_version).filter(Boolean))].join(', ') || 'unknown';
+  const required = hardware.required_driver;
+  return (
+    <div className="cw-banner" data-tone="fail" role="region" aria-labelledby="driver-guidance-title">
+      <FailShape />
+      <div className="cw-banner__text stack">
+        <p id="driver-guidance-title" className="cw-banner__title">
+          Update the NVIDIA driver
+        </p>
+        <dl className="kv">
+          <dt>Detected driver</dt>
+          <dd className="cw-mono">{detected}</dd>
+          <dt>Required driver</dt>
+          <dd className="cw-mono">{required ? `${required} or newer` : 'newer than the detected one'}</dd>
+        </dl>
+        <p className="cw-banner__body">
+          What to update: install the current NVIDIA driver for your GPU (Game Ready or Studio, from NVIDIA&apos;s driver
+          download page or the NVIDIA App), restart the PC if the installer asks for it, then click &quot;Detect again&quot;.
+          Cinewright does not install the driver itself.
+        </p>
+        <p className="cw-banner__body">
+          Until the driver is updated, nothing GPU-bound works: calibration and generation need it.
+        </p>
+        <p className="cw-banner__body">
+          What works meanwhile: the engine setup, installing models in Models, the Library and Settings. The engine
+          setup can only test SageAttention, its faster attention, once the driver is updated; it tests it again at
+          the first start of Cinewright after the update.
+        </p>
+      </div>
+    </div>
+  );
+}
+
 export function HardwareList({ hardware }: { hardware: HardwareProfile }) {
   return (
     <dl className="kv">
@@ -157,7 +198,7 @@ export function HardwareList({ hardware }: { hardware: HardwareProfile }) {
       {hardware.gpus.length === 0 ? (
         <>
           <dt>GPU</dt>
-          <dd>No GPU found</dd>
+          <dd>{isMacos(hardware) ? 'None usable: macOS is not supported (no CUDA)' : 'No GPU found'}</dd>
         </>
       ) : (
         hardware.gpus.map((gpu) => (
@@ -237,6 +278,8 @@ export function SetupView() {
             <HardwareList hardware={profile} />
             {profile.cuda_driver_ok === true ? <Light state="ok" word="Driver supports the GPU" /> : null}
             {profile.cuda_driver_ok === false ? <Light state="fail" word="Driver too old for the GPU" /> : null}
+            {profile.cuda_driver_ok === false ? <DriverGuidance hardware={profile} /> : null}
+            {isMacos(profile) ? <Light state="fail" word="macOS is not supported" /> : null}
             {(profile.notes ?? []).length > 0 ? (
               <ul className="notes">
                 {(profile.notes ?? []).map((note) => (

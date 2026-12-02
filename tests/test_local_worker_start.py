@@ -147,8 +147,12 @@ def wait_for(predicate: Callable[[], object], what: str, context: Callable[[], s
 
 
 def provision(setup: Setup) -> dict:
-    """A completed provisioning in the data directory, as an earlier start left it; returns its record."""
+    """A completed provisioning in the data directory, as an earlier start left it; returns its record.
+
+    It probed on the driver `fake_detect` reports, so a later start on the same driver does not probe again.
+    """
     provisioner = setup.provisioner()
+    provisioner.driver = lambda: fake_detect(setup.paths.root).gpus[0].driver_version
     provisioner.start()
     assert finish(provisioner).state == "ready"
     record = read_provisioning_record(str(setup.paths.root))

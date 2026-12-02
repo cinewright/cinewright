@@ -198,7 +198,15 @@ class HardwareProfile(Contract):
     ram_total_mb: int
     disk_free_mb: int = Field(description="Free space on the drive that holds the data directory")
     gpus: list[GpuInfo]
-    cuda_driver_ok: bool | None = Field(description="Driver new enough for the GPU (Blackwell needs CUDA 12.8+); null if no NVIDIA GPU")
+    cuda_driver_ok: bool | None = Field(
+        description="Driver new enough for the GPU: at least `required_driver` for every NVIDIA GPU (nothing GPU-bound "
+        "runs below it), and for Blackwell at least 570 (CUDA 12.8+); null if no NVIDIA GPU or on macOS"
+    )
+    required_driver: str | None = Field(
+        default=None,
+        description="Oldest NVIDIA driver the pinned engine build runs on (`min_driver` of its engine pin), e.g. `580`; "
+        "null on macOS and in profiles detected before Cinewright reported it",
+    )
     notes: list[str] = Field(default_factory=list, description="Findings worth showing, one sentence each")
     detected_at: datetime
 
