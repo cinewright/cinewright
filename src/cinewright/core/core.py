@@ -1519,7 +1519,7 @@ class Core:
         self._in_background(f"switch the text encoder to {variant}", lambda: self._run_switch(switch))
 
     def add_host(self) -> None:
-        raise NotImplementedFeature("Adding hosts", "phase 3")
+        raise NotImplementedFeature("Adding hosts", "phase 4")
 
     def list_approvals(self) -> ApprovalList:
         rows = self.db.query(
@@ -1543,7 +1543,7 @@ class Core:
         )
 
     def decide_approval(self, approval_id: str, approve: bool) -> None:
-        raise NotImplementedFeature("Approval decisions", "phase 3")
+        raise NotImplementedFeature("Approval decisions", "phase 4")
 
     def list_recipes(self) -> RecipeList:
         return RecipeList(items=[])
