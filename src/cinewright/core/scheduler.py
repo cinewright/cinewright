@@ -90,7 +90,9 @@ class Tx:
     """A write transaction: the connection, its timestamp and the events to publish after commit.
 
     `emit` stores an event in `job_events`; `broadcast` publishes one to live subscribers only. `unsuccessful` lists the
-    jobs that failed or were cancelled in it, whose uploads the core drops before commit.
+    jobs that failed or were cancelled in it, whose uploads the core drops before commit. `after_commit` holds changes
+    of in-memory state that must only happen once the transaction committed; the core runs them right after the
+    commit, still serialized with every other write transaction, and drops them on a rollback.
     """
 
     conn: sqlite3.Connection
@@ -99,6 +101,7 @@ class Tx:
     broadcast: Emit
     wake_workers: bool = False
     unsuccessful: list[str] = field(default_factory=list)
+    after_commit: list[Callable[[], None]] = field(default_factory=list)
 
 
 def transition(tx: Tx, job_id: str, state: JobState, data: dict[str, Any] | None = None, **columns: Any) -> None:
@@ -141,7 +144,8 @@ class Scheduler:
         self.max_bundled = max_bundled
         self.wakeup = Notifier()
         # Per worker: the (model id, quantization) of its latest lease, and how many leases in a row passed an older batch
-        # job for it. Kept in memory and changed only inside a write transaction, which the database's lock serializes.
+        # job for it. Kept in memory and changed only after a lease committed (`Tx.after_commit`), which the core runs
+        # while it still holds the lock that serializes its write transactions.
         self._loaded: dict[str, tuple[str, str]] = {}
         self._bundled: dict[str, int] = {}
 
@@ -161,7 +165,8 @@ class Scheduler:
         candidates = [(row, route) for row, route in self._ready(tx) if self.serves(worker, route)]
         if not candidates:
             return None
-        job_id = self._pick(worker.id, candidates)
+        job_id, remember = self._pick(worker.id, candidates)
+        tx.after_commit.append(remember)  # a rolled-back lease leaves the bundling state as it was
         transition(
             tx,
             job_id,
@@ -186,25 +191,31 @@ class Scheduler:
         ).fetchall()
         return [(row, Route.model_validate_json(row["route"])) for row in rows]
 
-    def _pick(self, worker_id: str, candidates: list[tuple[sqlite3.Row, Route]]) -> str:
+    def _pick(self, worker_id: str, candidates: list[tuple[sqlite3.Row, Route]]) -> tuple[str, Callable[[], None]]:
         """The job to lease from the worker's candidates (in lease order); bundles batch jobs by the model it ran last.
 
         An interactive candidate always comes first and is taken as it is. Among batch jobs, the oldest one of the worker's
         latest model and quantization goes before older jobs of other models, at most `max_bundled` times in a row.
+        Returns the job id and the change of the bundling state, to apply once the lease committed.
         """
         first, route = candidates[0]
         chosen = first
+        bundled = self._bundled.get(worker_id, 0)
         if first["priority"] == Priority.BATCH.value:
             loaded = self._loaded.get(worker_id)
             same = next((c for c in candidates if (c[1].model_id, c[1].quant) == loaded), None)
-            bundled = self._bundled.get(worker_id, 0)
             if same is not None and same[0] is not first and bundled < self.max_bundled:
                 chosen, route = same
-                self._bundled[worker_id] = bundled + 1
+                bundled += 1
             else:
-                self._bundled[worker_id] = 0
-        self._loaded[worker_id] = (route.model_id, route.quant)
-        return chosen["id"]
+                bundled = 0
+        model = (route.model_id, route.quant)
+
+        def remember() -> None:
+            self._loaded[worker_id] = model
+            self._bundled[worker_id] = bundled
+
+        return chosen["id"], remember
 
     def preemptions(self, tx: Tx, worker: WorkerRecord) -> list[str]:
         """The worker's active batch jobs to stop for an interactive job: one it serves is queued and may be leased now.

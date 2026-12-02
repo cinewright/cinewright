@@ -25,6 +25,7 @@ from cinewright.api import schemas
 from cinewright.api.deps import UPLOAD_MEDIA_TYPES
 from cinewright_worker.adapter import EngineJob, EngineStatus
 from cinewright_worker.client import WorkerClient
+from cinewright_worker.engines import EngineError
 from cinewright_worker.engines.mock import MockAdapter, encode_png, render_png
 from cinewright_worker.loop import WorkerLoop, output_name
 
@@ -402,6 +403,64 @@ def test_a_preempted_job_runs_again_from_its_first_step_at_its_next_lease(core, 
     second_run = core.events[core.events_at_failure[0] :]
     steps = [e.data["step"] for e in second_run if e.kind == "progress" and e.data["step"]]
     assert steps[0] == 1 and steps == sorted(steps) and steps[-1] == 3  # from its first step again, up to its last
+
+
+class LateStoppingAdapter(MockAdapter):
+    """Runs one job at a time and refuses a second with `engine_busy`, as Wan2GP does, and stops a cancelled job only
+    `stop_delay` seconds after the cancel: a step longer than the worker's `cancel_timeout`."""
+
+    def __init__(self, stop_delay: float, **options) -> None:
+        super().__init__(**options)
+        self.stop_delay = stop_delay
+        self.refused: list[str] = []
+
+    def submit(self, job: EngineJob) -> str:
+        if self.health().state == "busy":
+            self.refused.append(job.job_id)
+            raise EngineError("engine_busy", "The mock engine runs one job at a time and is busy.")
+        return super().submit(job)
+
+    def cancel(self, engine_job_id: str) -> None:
+        threading.Timer(self.stop_delay, super().cancel, args=(engine_job_id,)).start()
+
+
+def test_after_a_preemption_the_engine_did_not_confirm_in_time_the_next_job_waits_for_the_engine(core, tmp_path):
+    core.heartbeat_preempt = ["job-1"]
+    core.queue.append(make_job("job-1", params={"steps": 200}))  # the batch job
+    core.queue.append(make_job("job-2", params={"steps": 3}))  # the interactive job that preempted it
+    adapter = LateStoppingAdapter(stop_delay=0.6, step_seconds=0.02)
+    loop, thread, _ = start_loop(core, tmp_path, adapter=adapter, cancel_timeout=0.1)
+    deadline = time.monotonic() + 10
+    while not core.completed:
+        assert time.monotonic() < deadline, "the interactive job did not complete"
+        time.sleep(0.01)
+    loop.stop.set()
+    thread.join(5)
+    assert [(f.error.code, f.error.retryable) for f in core.failed] == [("preempted", True)]  # reported after cancel_timeout
+    assert [c.lease_id for c in core.completed] == ["lease-job-2"]
+    assert adapter.refused == []  # leased only once the engine had stopped, so no engine_busy failure and no backoff
+
+
+def test_a_preempt_id_left_from_an_earlier_lease_does_not_stop_the_job_again(core, tmp_path):
+    core.queue.append(make_job(params={"steps": 3}))
+    loop = WorkerLoop(
+        MockAdapter(step_seconds=0.01),
+        WorkerClient(core.url, timeout=5),
+        ENROLLMENT_TOKEN,
+        once=True,
+        lease_wait=0.2,
+        poll_interval=0.01,
+        event_interval=0.02,
+        preview_interval=0,
+        heartbeat_interval=60,  # no heartbeat replaces the stale set during the job
+        register_timeout=2,
+        work_dir=str(tmp_path),
+    )
+    loop._preempt_ids = {"job-1"}  # a late heartbeat answer from when an earlier lease of job-1 was being preempted
+    thread = threading.Thread(target=loop.run, daemon=True)
+    thread.start()
+    wait_closed(core, thread)
+    assert core.failed == [] and len(core.completed) == 1
 
 
 def test_engine_failure_is_reported_with_its_code(core, tmp_path):

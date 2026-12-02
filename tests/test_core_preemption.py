@@ -300,3 +300,24 @@ def test_a_waiting_long_poll_takes_the_job_once_its_backoff_ends(core, clock):
     granted = lease(core, worker, wait=25)
     assert granted is not None and granted.job_id == job_id
     assert time.monotonic() - started < 5  # woke once the backoff ended, not after the long-poll's 25 s
+
+
+def test_a_lease_that_rolls_back_leaves_the_bundling_state_as_it_was(two_quants, monkeypatch):
+    core, worker = two_quants
+    core.scheduler.max_bundled = 1
+    submit(core, "interactive", quant="Q8_0")
+    run(core, worker)  # the engine now has Q8_0 loaded
+    old_bf16 = submit(core, "batch", quant="bf16")
+    q8 = submit(core, "batch", quant="Q8_0")
+    worker_job = core._worker_job
+
+    def broken(conn, row):  # e.g. the route's model left the registry: the lease's transaction rolls back
+        raise RuntimeError("model gone")
+
+    monkeypatch.setattr(core, "_worker_job", broken)
+    with pytest.raises(RuntimeError):
+        lease(core, worker)
+    monkeypatch.setattr(core, "_worker_job", worker_job)
+    assert core.get_job(q8).state == JobState.QUEUED
+    # The rolled-back lease used no bundling turn: Q8_0 still passes the older bf16 job once.
+    assert [run(core, worker), run(core, worker)] == [q8, old_bf16]

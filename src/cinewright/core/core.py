@@ -428,6 +428,8 @@ class Core:
                 yield tx
                 for job_id in tx.unsuccessful:
                     self._drop_unrecorded_outputs(conn, job_id)
+            for change in tx.after_commit:  # committed; the event log's lock still serializes them with other transactions
+                change()
             self.event_log.publish(published)
         if tx.wake_workers:
             self.scheduler.wakeup.notify()

@@ -15,8 +15,10 @@ measurements of `benchmark.BenchmarkProbe` and its peak VRAM, is polled at least
 `time_limit` once it ran longer than its `time_limit_s`, counted from `submit` (the blocking `prepare` and `submit`
 calls are not timed, as a deadline could not stop them). Completing or failing a job is retried with backoff
 on connection errors and 5xx answers until the core accepts it, answers 404/409 (it already closed the job), or `close_timeout` (about the
-lease time) has passed; only then does the worker ask for the next lease. Tokens never appear in log
-lines.
+lease time) has passed; only then does the worker ask for the next lease. Before each lease it also waits while
+the engine reports itself busy: an engine that did not stop a cancelled or preempted job within `cancel_timeout`
+(a long step), or one a lost lease left running, would refuse the next job with `engine_busy` and cost it an
+attempt and a retry backoff. Tokens never appear in log lines.
 """
 
 from __future__ import annotations
@@ -123,6 +125,8 @@ class WorkerLoop:
         heartbeat.start()
         try:
             while not self.stop.is_set():
+                if not self._wait_engine_idle():
+                    break
                 try:
                     job = self.client.lease(self.lease_wait)
                 except ProtocolError as exc:
@@ -194,6 +198,30 @@ class WorkerLoop:
                 # queued again meanwhile then cannot linger until the worker leases that job once more.
                 self._preempt_ids = set(ack["preempt"])
 
+    def _wait_engine_idle(self) -> bool:
+        """Wait while the engine still runs a job this worker no longer follows; False once the worker stops.
+
+        The worker runs one job at a time, so a busy engine here is still finishing a job it was asked to stop but did
+        not stop within `cancel_timeout` (a step longer than that), or one a lost lease left behind. Leasing now would only
+        fail the next job with `engine_busy`; waiting lets an interactive job that preempted a batch job run as soon as the
+        engine is free. A health check that fails counts as idle: the next `submit` then reports what is wrong.
+        """
+        logged = False
+        while not self.stop.is_set():
+            try:
+                busy = self.adapter.health().state == "busy"
+            except Exception:  # noqa: BLE001 - a broken engine shows at submit
+                return True
+            if not busy:
+                if logged:
+                    log.info("The engine is free again.")
+                return True
+            if not logged:
+                log.warning("The engine is still busy with a stopped job; waiting before the next lease.")
+                logged = True
+            self.stop.wait(self.poll_interval)
+        return False
+
     def _health(self) -> dict[str, Any]:
         try:
             health = self.adapter.health()
@@ -210,6 +238,10 @@ class WorkerLoop:
         job_id = job["job_id"]
         log.info("Leased job %s (%s).", job_id, job["engine_model"])
         self._busy = True
+        with self._lock:
+            # A preempt id from a heartbeat answered for an earlier lease of this job must not stop this one; the core
+            # names it again in its next acknowledgement if it still wants it preempted.
+            self._preempt_ids.discard(job_id)
         self._peak_vram_valid = reset_peak_vram()
         self._peak_vram = None
         work = tempfile.mkdtemp(prefix="cinewright-job-", dir=self.work_dir)
