@@ -17,6 +17,7 @@ from cinewright.api.schemas import (
     InstallRefusal,
     ModelDetail,
     ModelList,
+    RecommendationList,
 )
 
 router = APIRouter(responses={404: PROBLEM_RESPONSE, 422: PROBLEM_RESPONSE, 501: PROBLEM_RESPONSE})
@@ -90,6 +91,17 @@ def remove_model(
     """
     core.remove_model(model_id, quant)
     return Response(status_code=204)
+
+
+@router.get("/recommendations", response_model=RecommendationList, tags=["registry"], operation_id="listRecommendations")
+def list_recommendations(core: Core) -> RecommendationList:
+    """The models and text encoder variant recommended per host before any calibration, with the reasons.
+
+    Derived from each host's hardware profile, the free disk of the drive that holds its model store and the registry's
+    file sizes; never a model whose licence excludes `settings.country`. Not measured: calibration results replace it.
+    One item per host that is not revoked and has a stored hardware profile.
+    """
+    return core.recommendations()
 
 
 @router.get("/calibration", response_model=CalibrationReport, tags=["calibration"], operation_id="getCalibration")

@@ -674,6 +674,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/recommendations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Recommendations
+         * @description The models and text encoder variant recommended per host before any calibration, with the reasons.
+         *
+         *     Derived from each host's hardware profile, the free disk of the drive that holds its model store and the registry's
+         *     file sizes; never a model whose licence excludes `settings.country`. Not measured: calibration results replace it.
+         *     One item per host that is not revoked and has a stored hardware profile.
+         */
+        get: operations["listRecommendations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings": {
         parameters: {
             query?: never;
@@ -1184,6 +1208,41 @@ export interface components {
             /** Items */
             items: components["schemas"]["CapabilityEntry"][];
         };
+        /**
+         * CapabilityRecommendation
+         * @description The model and quantization recommended for one capability on one host, or none, with the reason.
+         */
+        CapabilityRecommendation: {
+            capability: components["schemas"]["Capability"];
+            /**
+             * Limit
+             * @description With no model: what keeps one away. `no_gpu`: no NVIDIA GPU; `vram`: too little VRAM; `ram`: too little RAM for the offloaded weights with the text encoder and the reserve; `licence`: every model that offers it excludes `settings.country`; `no_model`: no model in the registry offers it. null when a model is recommended
+             */
+            limit?: ("no_gpu" | "vram" | "ram" | "licence" | "no_model") | null;
+            /**
+             * Missing Bytes
+             * @description With `limit` `vram` or `ram`: how much more of it the closest model (its smallest quantization) needs, the rule's reserve included; null otherwise
+             */
+            missing_bytes?: number | null;
+            /**
+             * Model Id
+             * @description null = no model for this capability is expected to run on the host
+             */
+            model_id?: string | null;
+            /**
+             * Offload
+             * @description Expected to run only with offloading: the weights exceed the VRAM, so WanGP streams them from RAM
+             * @default false
+             */
+            offload: boolean;
+            /** Quant */
+            quant?: string | null;
+            /**
+             * Reason
+             * @description Why this choice, or why none, in one or two sentences
+             */
+            reason: string;
+        };
         /** CastList */
         CastList: {
             /** Items */
@@ -1419,7 +1478,7 @@ export interface components {
             text_encoder_switch?: components["schemas"]["TextEncoderSwitch"] | null;
             /**
              * Text Encoder Variant
-             * @description Text encoder variant of the host's models (WanGP `text_encoder_quantization`); null = not chosen yet, `int8` applies
+             * @description Text encoder variant of the host's models (WanGP `text_encoder_quantization`); null = not chosen yet: the variant of the installs in progress applies (the first one stores it when it registers), else the variant `GET /recommendations` recommends for the host; that answer's `applied_text_encoder_variant` names the one that applies
              */
             text_encoder_variant?: ("bf16" | "int8") | null;
             /** @description State and VRAM use of the host's worker, as last reported by a worker registered since the core started. On the local host the core's process supervision overrides it while the worker starts or is down. null = no worker */
@@ -1442,6 +1501,75 @@ export interface components {
              * @description Switch the host's text encoder variant: the core checks free disk space, installs the variant's files, restarts the worker and removes the previous variant's files. Refused while a job runs on the host
              */
             text_encoder_variant?: ("bf16" | "int8") | null;
+        };
+        /**
+         * HostRecommendation
+         * @description What suits one host before any calibration, derived from its hardware profile, free disk and the registry's file sizes.
+         *
+         *     Not measured: calibration results replace it once they exist.
+         */
+        HostRecommendation: {
+            /**
+             * Applied Text Encoder Variant
+             * @description The variant the host's installs use, which `download_bytes` and `installs[].size_bytes` are sized with: the host's `text_encoder_variant` when chosen, else the variant of the local store's installs in progress, else the recommended `text_encoder_variant`
+             * @enum {string}
+             */
+            applied_text_encoder_variant: "bf16" | "int8";
+            /**
+             * Capabilities
+             * @description One entry each for t2i, t2v and i2v
+             */
+            capabilities: components["schemas"]["CapabilityRecommendation"][];
+            /**
+             * Download Bytes
+             * @description What installing the recommended models still downloads in `applied_text_encoder_variant`, each shared file once; files already in the model store or downloaded count as done
+             */
+            download_bytes: number;
+            /**
+             * Free Disk Bytes
+             * @description Free space of the drive of the model store: read for this answer on the local host, the stored profile's `disk_free_mb` on other hosts
+             */
+            free_disk_bytes: number;
+            /**
+             * Free Disk Measured
+             * @description true when `free_disk_bytes` was read for this answer
+             */
+            free_disk_measured: boolean;
+            /** Host Id */
+            host_id: string;
+            /** Host Name */
+            host_name: string;
+            /**
+             * Installs
+             * @description The quantizations of the recommended models, in registry order
+             */
+            installs: components["schemas"]["RecommendedInstall"][];
+            /**
+             * Quota Bytes
+             * @description The model store quota (`settings.model_store_quota_gb`) the recommendation keeps to; null = no quota, or a host whose model store this core does not manage
+             */
+            quota_bytes?: number | null;
+            /**
+             * Quota Shortfall Bytes
+             * @description What the recommended models, every file they need counted once at full size, exceed `quota_bytes` by; 0 when they fit or nothing is left to download. Nothing should be installed while it is above 0: one install's quota step would remove another
+             * @default 0
+             */
+            quota_shortfall_bytes: number;
+            /**
+             * Shortfall Bytes
+             * @description Free space missing for the download with the headroom the rule keeps free; 0 when it fits. Nothing should be installed while it is above 0
+             */
+            shortfall_bytes: number;
+            /** Text Encoder Reason */
+            text_encoder_reason: string;
+            /**
+             * Text Encoder Variant
+             * @description Recommended text encoder variant (`text_encoder_reason` says why); the host's default while it has none chosen and no install is in progress. It may differ from `applied_text_encoder_variant`
+             * @enum {string}
+             */
+            text_encoder_variant: "bf16" | "int8";
+            /** @description Set when no video model (t2v, i2v) can be offered on the host for lack of VRAM, RAM, free disk or quota; null when one can, or when nothing could help (no GPU, licences) */
+            video_notice?: components["schemas"]["VideoNotice"] | null;
         };
         /**
          * InputRole
@@ -2249,6 +2377,46 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** RecommendationList */
+        RecommendationList: {
+            /**
+             * Items
+             * @description One per host that is not revoked and has a stored hardware profile
+             */
+            items: components["schemas"]["HostRecommendation"][];
+        };
+        /**
+         * RecommendedInstall
+         * @description One quantization the recommendation installs.
+         */
+        RecommendedInstall: {
+            /**
+             * Capabilities
+             * @description The recommended capabilities it serves
+             */
+            capabilities: components["schemas"]["Capability"][];
+            /**
+             * @description Its state in the host's model store, as `GET /models` shows it: `downloading` while an install runs or waits for another download; `absent` on hosts without a model store of this core
+             * @default absent
+             */
+            install_state: components["schemas"]["InstallState"];
+            /**
+             * Installed
+             * @description Installed and complete in the host's model store (only the local host has one)
+             */
+            installed: boolean;
+            /** Model Id */
+            model_id: string;
+            /** Model Name */
+            model_name: string;
+            /** Quant */
+            quant: string;
+            /**
+             * Size Bytes
+             * @description Its files with its shared files in the recommendation's `applied_text_encoder_variant`, each counted once
+             */
+            size_bytes: number;
+        };
         /** Route */
         Route: {
             /** Engine */
@@ -2281,6 +2449,11 @@ export interface components {
              * @default DE
              */
             country: string;
+            /**
+             * Dismissed Video Notice
+             * @description The `limit` of the local host's `video_notice` the user dismissed in Setup; the notice shows again when its limit differs. The core clears it once the notice goes away or names another limit. null = none dismissed
+             */
+            dismissed_video_notice?: ("vram" | "ram" | "disk" | "quota") | null;
             /** Kwh Price Eur */
             kwh_price_eur?: number | null;
             /** Model Store Quota Gb */
@@ -2301,6 +2474,8 @@ export interface components {
             budget_eur_per_month?: number | null;
             /** Country */
             country?: string | null;
+            /** Dismissed Video Notice */
+            dismissed_video_notice?: ("vram" | "ram" | "disk" | "quota") | null;
             /** Kwh Price Eur */
             kwh_price_eur?: number | null;
             /** Model Store Quota Gb */
@@ -2499,6 +2674,29 @@ export interface components {
              * @default false
              */
             setup_running: boolean;
+        };
+        /**
+         * VideoNotice
+         * @description Why no video model can be offered on the host (#44): the rule found none that runs, or what it picked does not fit.
+         */
+        VideoNotice: {
+            /**
+             * Dismissed
+             * @description The user dismissed the notice for this `limit` (`settings.dismissed_video_notice`); it shows again once `limit` changes or the notice goes away and returns
+             * @default false
+             */
+            dismissed: boolean;
+            /**
+             * Limit
+             * @description `vram` / `ram`: no video model runs with this much VRAM or RAM; `disk` / `quota`: the recommended video model does not fit the free disk of the model store, or its quota
+             * @enum {string}
+             */
+            limit: "vram" | "ram" | "disk" | "quota";
+            /**
+             * Missing Bytes
+             * @description How much more of `limit` it needs, the rule's reserve included
+             */
+            missing_bytes: number;
         };
         /** WorkerEvent */
         WorkerEvent: {
@@ -4768,6 +4966,56 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RecipeList"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    listRecommendations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecommendationList"];
                 };
             };
             /** @description Not Found */

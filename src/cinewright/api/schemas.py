@@ -1078,7 +1078,9 @@ class Host(Contract):
     )
     text_encoder_variant: TextEncoderVariant | None = Field(
         default=None,
-        description="Text encoder variant of the host's models (WanGP `text_encoder_quantization`); null = not chosen yet, `int8` applies",
+        description="Text encoder variant of the host's models (WanGP `text_encoder_quantization`); null = not chosen yet: the "
+        "variant of the installs in progress applies (the first one stores it when it registers), else the variant "
+        "`GET /recommendations` recommends for the host; that answer's `applied_text_encoder_variant` names the one that applies",
     )
     text_encoder_switch: TextEncoderSwitch | None = Field(
         default=None,
@@ -1089,6 +1091,124 @@ class Host(Contract):
 
 class HostList(Contract):
     items: list[Host]
+
+
+# --------------------------------------------------------------------------- model recommendations (#44)
+
+
+RecommendationLimit = Literal["no_gpu", "vram", "ram", "licence", "no_model"]
+VideoLimit = Literal["vram", "ram", "disk", "quota"]
+
+
+class CapabilityRecommendation(Contract):
+    """The model and quantization recommended for one capability on one host, or none, with the reason."""
+
+    capability: Capability
+    model_id: ModelId | None = Field(default=None, description="null = no model for this capability is expected to run on the host")
+    quant: str | None = None
+    offload: bool = Field(
+        default=False, description="Expected to run only with offloading: the weights exceed the VRAM, so WanGP streams them from RAM"
+    )
+    reason: str = Field(description="Why this choice, or why none, in one or two sentences")
+    limit: RecommendationLimit | None = Field(
+        default=None,
+        description="With no model: what keeps one away. `no_gpu`: no NVIDIA GPU; `vram`: too little VRAM; `ram`: too little RAM "
+        "for the offloaded weights with the text encoder and the reserve; `licence`: every model that offers it excludes "
+        "`settings.country`; `no_model`: no model in the registry offers it. null when a model is recommended",
+    )
+    missing_bytes: int | None = Field(
+        default=None,
+        description="With `limit` `vram` or `ram`: how much more of it the closest model (its smallest quantization) needs, the "
+        "rule's reserve included; null otherwise",
+    )
+
+
+class VideoNotice(Contract):
+    """Why no video model can be offered on the host (#44): the rule found none that runs, or what it picked does not fit."""
+
+    limit: VideoLimit = Field(
+        description="`vram` / `ram`: no video model runs with this much VRAM or RAM; `disk` / `quota`: the recommended video "
+        "model does not fit the free disk of the model store, or its quota"
+    )
+    missing_bytes: int = Field(description="How much more of `limit` it needs, the rule's reserve included")
+    dismissed: bool = Field(
+        default=False,
+        description="The user dismissed the notice for this `limit` (`settings.dismissed_video_notice`); it shows again once "
+        "`limit` changes or the notice goes away and returns",
+    )
+
+
+class RecommendedInstall(Contract):
+    """One quantization the recommendation installs."""
+
+    model_id: ModelId
+    model_name: str
+    quant: str
+    capabilities: list[Capability] = Field(description="The recommended capabilities it serves")
+    size_bytes: int = Field(
+        description="Its files with its shared files in the recommendation's `applied_text_encoder_variant`, each counted once"
+    )
+    installed: bool = Field(description="Installed and complete in the host's model store (only the local host has one)")
+    install_state: InstallState = Field(
+        default=InstallState.ABSENT,
+        description="Its state in the host's model store, as `GET /models` shows it: `downloading` while an install runs or waits for "
+        "another download; `absent` on hosts without a model store of this core",
+    )
+
+
+class HostRecommendation(Contract):
+    """What suits one host before any calibration, derived from its hardware profile, free disk and the registry's file sizes.
+
+    Not measured: calibration results replace it once they exist.
+    """
+
+    host_id: str
+    host_name: str
+    capabilities: list[CapabilityRecommendation] = Field(description="One entry each for t2i, t2v and i2v")
+    installs: list[RecommendedInstall] = Field(description="The quantizations of the recommended models, in registry order")
+    text_encoder_variant: TextEncoderVariant = Field(
+        description="Recommended text encoder variant (`text_encoder_reason` says why); the host's default while it has none "
+        "chosen and no install is in progress. It may differ from `applied_text_encoder_variant`"
+    )
+    text_encoder_reason: str
+    applied_text_encoder_variant: TextEncoderVariant = Field(
+        description="The variant the host's installs use, which `download_bytes` and `installs[].size_bytes` are sized with: the "
+        "host's `text_encoder_variant` when chosen, else the variant of the local store's installs in progress, else the "
+        "recommended `text_encoder_variant`"
+    )
+    download_bytes: int = Field(
+        description="What installing the recommended models still downloads in `applied_text_encoder_variant`, each shared file "
+        "once; files already in the model store or downloaded count as done"
+    )
+    free_disk_bytes: int = Field(
+        description="Free space of the drive of the model store: read for this answer on the local host, the stored profile's "
+        "`disk_free_mb` on other hosts"
+    )
+    free_disk_measured: bool = Field(description="true when `free_disk_bytes` was read for this answer")
+    shortfall_bytes: int = Field(
+        description="Free space missing for the download with the headroom the rule keeps free; 0 when it fits. Nothing should be "
+        "installed while it is above 0"
+    )
+    quota_bytes: int | None = Field(
+        default=None,
+        description="The model store quota (`settings.model_store_quota_gb`) the recommendation keeps to; null = no quota, or a host "
+        "whose model store this core does not manage",
+    )
+    quota_shortfall_bytes: int = Field(
+        default=0,
+        description="What the recommended models, every file they need counted once at full size, exceed `quota_bytes` by; 0 when "
+        "they fit or nothing is left to download. Nothing should be installed while it is above 0: one install's quota step "
+        "would remove another",
+    )
+    video_notice: VideoNotice | None = Field(
+        default=None,
+        description="Set when no video model (t2v, i2v) can be offered on the host for lack of VRAM, RAM, free disk or quota; "
+        "null when one can, or when nothing could help (no GPU, licences)",
+    )
+
+
+class RecommendationList(Contract):
+    items: list[HostRecommendation] = Field(description="One per host that is not revoked and has a stored hardware profile")
 
 
 class HostPatch(Contract):
@@ -1161,6 +1281,11 @@ class Settings(Contract):
     budget_eur_per_month: float | None = Field(default=None, ge=0)
     model_store_quota_gb: int | None = Field(default=None, ge=1)
     kwh_price_eur: float | None = Field(default=None, ge=0)
+    dismissed_video_notice: VideoLimit | None = Field(
+        default=None,
+        description="The `limit` of the local host's `video_notice` the user dismissed in Setup; the notice shows again when its "
+        "limit differs. The core clears it once the notice goes away or names another limit. null = none dismissed",
+    )
 
 
 class SettingsPatch(Contract):
@@ -1169,6 +1294,7 @@ class SettingsPatch(Contract):
     budget_eur_per_month: float | None = Field(default=None, ge=0)
     model_store_quota_gb: int | None = Field(default=None, ge=1)
     kwh_price_eur: float | None = Field(default=None, ge=0)
+    dismissed_video_notice: VideoLimit | None = None
 
 
 # --------------------------------------------------------------------------- agent tokens (MCP)

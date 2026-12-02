@@ -1,8 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import type { Host, ModelInstall, ModelStoreUsage, ModelSummary, QuotaEviction, Schemas } from '../api/client';
+import type { Host, HostRecommendation, ModelInstall, ModelStoreUsage, ModelSummary, QuotaEviction, Schemas } from '../api/client';
 import { EventsProvider } from '../api/events';
+import { DASH } from '../lib/format';
 import { type ApiCall, ProblemAnswer, callSummary, stubApi } from '../test/api';
 import { stubEventSource } from '../test/events';
 import { ModelsView } from './ModelsView';
@@ -572,5 +573,116 @@ describe('ModelsView', () => {
     await within(card('Z-Image Turbo 6B int8')).findByRole('progressbar');
     fireEvent.click(within(panel).getByRole('radio', { name: /bf16/ }));
     expect(within(panel).getByRole('button', { name: 'Wait for the install to finish' })).toHaveProperty('disabled', true);
+  });
+});
+
+function recommendation(hostId: string, hostName: string, variant: 'int8' | 'bf16', applied = variant): HostRecommendation {
+  return {
+    host_id: hostId,
+    host_name: hostName,
+    capabilities: [
+      { capability: 't2i', model_id: 'z-image-turbo', quant: 'int8', offload: false, reason: 'Z-Image Turbo 6B int8, in VRAM.' },
+      { capability: 't2v', model_id: 'wan-2.2-t2v-14b', quant: 'int8', offload: true, reason: 'Wan 2.2 int8, with offloading.' },
+      { capability: 'i2v', model_id: null, quant: null, offload: false, reason: 'No model that offers i2v is expected to run here.' },
+    ],
+    installs: [
+      { model_id: 'wan-2.2-t2v-14b', model_name: T2V.name, quant: 'int8', capabilities: ['t2v'], size_bytes: 28 * GiB, installed: true, install_state: 'installed' },
+      { model_id: 'z-image-turbo', model_name: 'Z-Image Turbo 6B', quant: 'int8', capabilities: ['t2i'], size_bytes: 10 * GiB, installed: false, install_state: 'absent' },
+    ],
+    text_encoder_variant: variant,
+    text_encoder_reason: `The text encoders fit, so ${variant}.`,
+    applied_text_encoder_variant: applied,
+    download_bytes: 10 * GiB,
+    free_disk_bytes: 812.5 * GiB,
+    free_disk_measured: hostId === 'local',
+    shortfall_bytes: 0,
+    quota_bytes: null,
+    quota_shortfall_bytes: 0,
+  };
+}
+
+describe('ModelsView recommendations', () => {
+  it('marks recommended cards until calibration measures them, and the recommended text encoder variant per host', async () => {
+    const measuredT2V: ModelSummary = {
+      ...T2V,
+      quantizations: T2V.quantizations.map((quant) =>
+        quant.quant === 'int8'
+          ? {
+              ...quant,
+              calibration: [
+                {
+                  host_id: 'local',
+                  model_id: T2V.id,
+                  quant: 'int8',
+                  resolution: '832x480',
+                  status: 'slow',
+                  engine: 'wan2gp',
+                  measured_at: '2026-12-01T10:00:00Z',
+                },
+              ],
+            }
+          : quant,
+      ),
+    };
+    renderView({ models: [I2V, measuredT2V, zImage('absent')], store: STORE, variant: null }, {
+      'GET /api/v1/recommendations': () => ({ items: [recommendation('local', 'This computer', 'bf16'), recommendation('workstation', 'Workstation', 'int8')] }),
+    });
+
+    const recommendedCard = await screen.findByRole('article', { name: 'Z-Image Turbo 6B int8' });
+    await within(recommendedCard).findByText('Recommended (not measured)');
+    // Never measured: its measured values stay a dash next to the recommendation.
+    const measuredValue = (term: string) => within(recommendedCard).getByText(term, { selector: 'dt' }).nextElementSibling?.textContent;
+    expect(measuredValue('VRAM')).toBe(DASH);
+    expect(measuredValue('s/step')).toBe(DASH);
+    // Measured: the calibration result replaces the recommendation; not recommended: no mark.
+    expect(within(card(`${T2V.name} int8`)).getByText('Runs slowly')).toBeTruthy();
+    expect(within(card(`${T2V.name} int8`)).queryByText('Recommended (not measured)')).toBeNull();
+    expect(within(card(`${I2V.name} int8`)).getByText('Not calibrated')).toBeTruthy();
+
+    // No variant chosen yet: the recommended one applies.
+    const encoder = screen.getByRole('region', { name: 'Text encoder' });
+    expect((within(encoder).getByRole('radio', { name: /bf16/ }) as HTMLInputElement).checked).toBe(true);
+    expect(within(encoder).getByText('recommended')).toBeTruthy();
+    expect(encoder.textContent).toContain('Not chosen yet, so bf16, the variant recommended for this computer, applies.');
+    expect(encoder.textContent).toContain('Recommended: The text encoders fit, so bf16.');
+
+    const other = screen.getByRole('region', { name: 'Recommended on other hosts' });
+    const workstation = within(other).getByLabelText('Recommended on Workstation');
+    expect(workstation.textContent).toContain(`${T2V.name} int8`);
+    expect(workstation.textContent).toContain('Z-Image Turbo 6B int8');
+    expect(within(workstation).getByText('int8')).toBeTruthy();
+  });
+
+  it('switches to the variant that is not recommended while none is chosen', async () => {
+    const server: Server = { models: [I2V, zImage('absent')], store: STORE, variant: null };
+    const { calls } = renderView(server, {
+      'GET /api/v1/recommendations': () => ({ items: [recommendation('local', 'This computer', 'bf16')] }),
+      'PATCH /api/v1/hosts/local': () => {
+        server.switch = { variant: 'int8', error: null };
+        return null;
+      },
+    });
+
+    const panel = await screen.findByRole('region', { name: 'Text encoder' });
+    await waitFor(() => expect(within(panel).getByRole('radio', { name: /bf16/ })).toHaveProperty('checked', true));
+    fireEvent.click(within(panel).getByRole('radio', { name: /int8/ }));
+    fireEvent.click(within(panel).getByRole('button', { name: 'Switch to int8' }));
+
+    await within(panel).findByRole('button', { name: 'Switching to int8' });
+    expect(calls.filter((call) => call.method === 'PATCH').map(callSummary)).toStrictEqual([
+      { method: 'PATCH', path: '/api/v1/hosts/local', query: {}, body: { text_encoder_variant: 'int8' } },
+    ]);
+  });
+
+  it('shows the variant an install in progress uses as in use, not the recommended one', async () => {
+    renderView({ models: [I2V, zImage('absent')], store: STORE, variant: null }, {
+      'GET /api/v1/recommendations': () => ({ items: [recommendation('local', 'This computer', 'int8', 'bf16')] }),
+    });
+
+    const panel = await screen.findByRole('region', { name: 'Text encoder' });
+    await waitFor(() => expect(within(panel).getByRole('radio', { name: /bf16/ })).toHaveProperty('checked', true));
+    expect(within(panel).getByRole('radio', { name: /bf16/ }).closest('label')?.textContent).toContain('in use');
+    expect(within(panel).getByRole('radio', { name: /int8/ }).closest('label')?.textContent).toBe('int8recommended');
+    expect(panel.textContent).toContain('Not chosen yet, so bf16 applies: the install in progress uses it');
   });
 });

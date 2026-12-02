@@ -56,9 +56,21 @@ const CALIBRATION: Record<CalibrationStatus, { state: LightState; word: string }
   wont_run: { state: 'fail', word: "Won't run" },
 };
 
-/** Calibration result; without a measurement only "Not calibrated" in ink-muted. */
-export function StatusLight({ status, detail }: { status: CalibrationStatus | null | undefined; detail?: string | null }) {
-  if (!status) return <span className="cw-status cw-muted">Not calibrated</span>;
+/** Words for a quantization the hardware recommendation (#44) picked that was never calibrated. */
+export const RECOMMENDED = 'Recommended (not measured)';
+
+/** Calibration result; without a measurement only "Not calibrated" in ink-muted, or `RECOMMENDED` when `recommended`: a
+ * measurement replaces the recommendation. */
+export function StatusLight({
+  status,
+  detail,
+  recommended = false,
+}: {
+  status: CalibrationStatus | null | undefined;
+  detail?: string | null;
+  recommended?: boolean;
+}) {
+  if (!status) return <span className="cw-status cw-muted">{recommended ? RECOMMENDED : 'Not calibrated'}</span>;
   const { state, word } = CALIBRATION[status];
   return <Light state={state} word={word} detail={detail} />;
 }

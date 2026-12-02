@@ -454,12 +454,15 @@ class ModelStore:
         engine_root: Callable[[], Path | None] = lambda: None,
         architectures: Mapping[str, str] | None = None,
         clock: Clock = utcnow,
+        default_variant: Callable[[], str] = lambda: DEFAULT_TEXT_ENCODER_VARIANT,
     ) -> None:
         """`quota_bytes` reads the quota (`settings.model_store_quota_gb` times `GB`), None for none. `free_bytes` measures the drive.
 
         `transport` replaces the network (tests); `engine_root` names the provisioned Wan2GP root, None while there is
         none. `architectures` maps a model type Wan2GP does not define to the architecture of its finetune definition;
         the core passes none yet, as every registry type is a Wan2GP built-in.
+        `default_variant` gives the text encoder variant while the host has none stored; the core passes the variant its
+        recommendation (#44) gives for the host, the default is WanGP's own (`int8`).
         One store per core start: it marks an install the previous start left `downloading` as failed, and counts the
         files that start left unreferenced as files a collection could not delete.
         """
@@ -474,6 +477,7 @@ class ModelStore:
         self._engine_root = engine_root
         self._architectures = dict(architectures or {})
         self._clock = clock
+        self._default_variant = default_variant
         self._lock = threading.RLock()  # plans, registrations and removals
         # One install downloads and registers at a time: two may want the same file, and the first moves it into place.
         self._download_lock = threading.Lock()
@@ -498,15 +502,34 @@ class ModelStore:
     # ------------------------------------------------------------------ queries
 
     def text_encoder_variant(self) -> str:
-        """The host's text encoder variant; `int8` (Wan2GP's default) until one is chosen or installed."""
-        row = self.db.query_one("SELECT text_encoder_variant FROM hosts WHERE id = ?", (self.host_id,))
-        value = row["text_encoder_variant"] if row is not None else None
-        return value if value in TEXT_ENCODER_VARIANTS else DEFAULT_TEXT_ENCODER_VARIANT
+        """The host's text encoder variant; until one is chosen or installed, `default_variant`.
+
+        While none is stored and installs are in progress, the variant they install: the first install stores its variant
+        only when it registers, and the default may change meanwhile (free disk drops as they download), so every install
+        started before that stays on one variant.
+        """
+        pinned = self.pinned_variant()
+        if pinned is not None:
+            return pinned
+        default = self._default_variant()
+        return default if default in TEXT_ENCODER_VARIANTS else DEFAULT_TEXT_ENCODER_VARIANT
 
     def stored_variant(self) -> str | None:
         """The host's text encoder variant as stored: None until one is chosen or installed."""
         row = self.db.query_one("SELECT text_encoder_variant FROM hosts WHERE id = ?", (self.host_id,))
         return row["text_encoder_variant"] if row is not None else None
+
+    def pinned_variant(self) -> str | None:
+        """The variant installs download with whatever the default: the stored one, else that of installs in progress.
+
+        None while neither exists; `text_encoder_variant` then falls back to `default_variant`.
+        """
+        value = self.stored_variant()
+        if value in TEXT_ENCODER_VARIANTS:
+            return value
+        with self._lock:
+            active = next(iter(self._active.values()), None)
+        return active.variant if active is not None else None
 
     def has_installs(self) -> bool:
         return self.db.query_one("SELECT 1 FROM installed_models WHERE state = 'installed' LIMIT 1") is not None
@@ -527,6 +550,11 @@ class ModelStore:
     def plan(self, model_id: str, quant: str, variant: str | None = None) -> list[PlannedFile]:
         """`plan_files` with the host's text encoder variant unless `variant` is given."""
         return plan_files(self.registry, model_id, quant, variant or self.text_encoder_variant())
+
+    def missing_bytes(self, files: Iterable[PlannedFile]) -> int:
+        """What installing `files` still downloads: files the store holds count as done, staged downloads as far as they got."""
+        stored = self._stored()
+        return sum(max(file.size_bytes - self._staged_bytes(file), 0) for file in files if not self._present(file, stored))
 
     def usage(self) -> StoreUsage:
         rows = self.db.query("SELECT model_id, quant, size_bytes FROM installed_models WHERE state = 'installed' ORDER BY model_id, quant")
@@ -927,12 +955,17 @@ class ModelStore:
                 if key in needed and row["state"] == "installed":  # a failed install's leftovers serve no job
                     raise ModelStoreError("in_use", f"A queued or running job needs {name} {key[1]}, so it was not removed.")
             leftovers = []
+            # While the host has no variant stored, a failed install may have staged either: the default it started
+            # with follows the recommendation, which can have changed since.
+            stored = self.stored_variant()
+            variants = [stored] if stored in TEXT_ENCODER_VARIANTS else list(TEXT_ENCODER_VARIANTS)
             for key in keys:
                 self._unregister(key)
-                try:
-                    leftovers += self.plan(*key)
-                except ModelStoreError:
-                    pass  # no longer in the registry: nothing of it is staged under a known name
+                for variant in variants:
+                    try:
+                        leftovers += self.plan(*key, variant)
+                    except ModelStoreError:
+                        pass  # no longer in the registry: nothing of it is staged under a known name
             self._collect_garbage()
             self._discard_downloads(leftovers)
             if model is not None:
@@ -1098,11 +1131,14 @@ class ModelStore:
         """Path keys that must stay although no installed quantization references them.
 
         The files of active installs and a switch, `extra`, and the files of the quantization of every waiting or running
-        job, with the host's text encoder variant and, until the worker restarted after a switch, the previous one.
+        job, with the host's text encoder variant (both while none is stored, as the default can change) and, until the
+        worker restarted after a switch, the previous one.
         """
         keep = {key for key, count in self._reserved.items() if count > 0}
         keep.update(file.key for file in extra)
-        variants = {self.text_encoder_variant(), *([self._previous_variant] if self._previous_variant else [])}
+        stored = self.stored_variant()
+        current = {stored} if stored in TEXT_ENCODER_VARIANTS else set(TEXT_ENCODER_VARIANTS)
+        variants = {*current, *([self._previous_variant] if self._previous_variant else [])}
         for model_id, quant in self.needed_by_jobs():
             for variant in variants:
                 try:
