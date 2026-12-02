@@ -207,6 +207,11 @@ class UpdateStatus(Contract):
         description="The newer version whose verified installer waits in the data folder; `POST /system/update/install` "
         "starts it. null = no update ready",
     )
+    setup_running: bool = Field(
+        default=False,
+        description="Whether the setup wizard `POST /system/update/install` started still runs (while its process has not "
+        "ended, or for 10 minutes when it cannot be watched); another install request answers 409 `setup_running` meanwhile",
+    )
 
 
 class UpdateInstallRequest(Contract):

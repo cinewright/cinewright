@@ -129,7 +129,7 @@ def make_updater(core: Core, github: FakeGitHub, verifier: Any = None, **kwargs:
         core.paths,
         feed=github.feed(),
         verifier=verifier or Verdict(),
-        launch=launched.append,
+        launch=kwargs.pop("launch", launched.append),
         current_version=kwargs.pop("current_version", "0.3.0"),
         **kwargs,
     )
@@ -240,6 +240,94 @@ def test_a_check_during_publishing_fails_retries_soon_and_keeps_a_verified_updat
     assert updater.ready_version == "0.4.0"
 
 
+class Clock:
+    """A settable clock for the updater."""
+
+    def __init__(self) -> None:
+        self.now = datetime(2026, 12, 2, 10, 0, tzinfo=UTC)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+def test_a_release_incomplete_for_over_a_day_is_checked_daily_not_hourly(core: Core):
+    clock = Clock()
+    feed = FakeGitHub(installer_with(digest=None))  # v0.4.0 never gets its SHA-256
+    updater, _ = make_updater(core, feed, clock=clock, interval_s=86400.0, retry_s=3600.0)
+    assert updater.check() is UpdateCheckResult.FAILED
+    assert updater.next_delay(UpdateCheckResult.FAILED) == 3600.0
+    clock.now += timedelta(hours=23)
+    assert updater.check() is UpdateCheckResult.FAILED
+    assert updater.next_delay(UpdateCheckResult.FAILED) == 3600.0  # the release workflow may still be running
+
+    # A restart in between: how long the release has been incomplete is kept in state.json.
+    restarted, _ = make_updater(core, feed, clock=clock, interval_s=86400.0, retry_s=3600.0)
+    clock.now += timedelta(hours=1, seconds=1)
+    assert restarted.check() is UpdateCheckResult.FAILED
+    assert restarted.next_delay(UpdateCheckResult.FAILED) == 86400.0
+    status = restarted.status()
+    assert status.last_check_result is UpdateCheckResult.FAILED  # still not a refusal
+    assert "incomplete for more than a day" in status.detail and "checks again daily" in status.detail
+
+    # A plain connection failure is not about the release: it neither backs off nor forgets the release.
+    feed.release = None  # GitHub answers 200 with something that is not an object
+    assert restarted.check() is UpdateCheckResult.FAILED
+    assert restarted.next_delay(UpdateCheckResult.FAILED) == 3600.0
+    feed.release = installer_with(digest=None)
+    assert restarted.check() is UpdateCheckResult.FAILED
+    assert restarted.next_delay(UpdateCheckResult.FAILED) == 86400.0
+
+    # Another release that is still being published starts its own hour-by-hour day.
+    feed.release = {**installer_with(digest=None), "tag_name": "v0.4.1"}
+    feed.release["assets"][0] = {**feed.release["assets"][0], "name": "CinewrightSetup-0.4.1.exe"}
+    feed.release["assets"][0]["browser_download_url"] = DOWNLOAD.format(tag="v0.4.1", version="0.4.1")
+    assert restarted.check() is UpdateCheckResult.FAILED
+    assert "v0.4.1" in restarted.status().detail
+    assert restarted.next_delay(UpdateCheckResult.FAILED) == 3600.0
+
+    # Once published, the next check completes and the count is gone.
+    feed.release = release_json("0.4.0")
+    assert restarted.check() is UpdateCheckResult.READY
+    assert restarted.next_delay(UpdateCheckResult.READY) == 86400.0
+    feed.release = installer_with(digest=None)
+    clock.now += timedelta(days=3)
+    assert restarted.check() is UpdateCheckResult.FAILED
+    assert restarted.next_delay(UpdateCheckResult.FAILED) == 3600.0
+
+
+def failing_state_replace(monkeypatch: pytest.MonkeyPatch, failures: int | None) -> list[Path]:
+    """`os.replace` onto state.json fails like Windows while a reader has the file open (WinError 5), `failures` times."""
+    real_replace = updates.os.replace
+    attempts: list[Path] = []
+
+    def replace(source: Any, target: Any) -> None:
+        if Path(target).name == updates.STATE_FILE:
+            attempts.append(Path(target))
+            if failures is None or len(attempts) <= failures:
+                raise PermissionError(13, "Access is denied")
+        real_replace(source, target)
+
+    monkeypatch.setattr(updates.os, "replace", replace)
+    monkeypatch.setattr(updates.time, "sleep", lambda seconds: None)
+    return attempts
+
+
+def test_a_state_write_that_meets_a_reader_on_windows_is_retried(core: Core, monkeypatch: pytest.MonkeyPatch):
+    attempts = failing_state_replace(monkeypatch, failures=2)
+    updater, _ = make_updater(core, FakeGitHub(release_json("0.4.0")))
+    assert updater.check() is UpdateCheckResult.READY
+    assert len(attempts) == 3
+    assert updater.status().last_check_result is UpdateCheckResult.READY
+
+
+def test_a_ready_update_stays_ready_when_state_json_cannot_be_written(core: Core, monkeypatch: pytest.MonkeyPatch):
+    failing_state_replace(monkeypatch, failures=None)
+    updater, _ = make_updater(core, FakeGitHub(release_json("0.4.0")))
+    assert updater.check() is UpdateCheckResult.READY  # not FAILED next to a ready update
+    assert updater.ready_version == "0.4.0"
+    assert updater.next_delay(UpdateCheckResult.READY) == updater.interval_s
+
+
 @pytest.mark.parametrize("version", ["0.3.0", "0.2.0", "0.3.0rc1"])
 def test_no_update_to_an_older_or_equal_version(core: Core, version):
     github = FakeGitHub(release_json(version))
@@ -275,8 +363,15 @@ def test_a_newer_verified_release_is_downloaded_into_the_data_folder_and_ready(c
     assert launched == []  # a check never starts the installer
 
 
-def test_a_sha256_mismatch_with_the_asset_digest_refuses_the_update(core: Core):
-    github = FakeGitHub(release_json("0.4.0"), body=b"MZ something else")
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(b"MZ something else", id="other-size"),
+        pytest.param(bytes(len(INSTALLER)), id="same-size"),  # passes the size check, so only the digest refuses it
+    ],
+)
+def test_a_sha256_mismatch_with_the_asset_digest_refuses_the_update(core: Core, body):
+    github = FakeGitHub(release_json("0.4.0"), body=body)
     verifier = Verdict()
     updater, launched = make_updater(core, github, verifier)
 
@@ -447,6 +542,7 @@ GOOD_CLAIMS = {
     updates.OID_SOURCE_REPOSITORY_URI: "https://github.com/cinewright/cinewright",
     updates.OID_SOURCE_REPOSITORY_REF: "refs/heads/main",
     updates.OID_BUILD_SIGNER_URI: "https://github.com/cinewright/cinewright/.github/workflows/release.yml@refs/heads/main",
+    updates.OID_SOURCE_REPOSITORY_ID: "1467594690",
 }
 
 
@@ -519,6 +615,9 @@ def sigstore_verifier(bundles: dict[str, tuple[x509.Certificate, bytes]]) -> Sig
         ({"OID_SOURCE_REPOSITORY_REF": "refs/heads/feature"}, "source ref"),
         ({"OID_ISSUER_V2": "https://accounts.google.com"}, "OIDC issuer"),
         ({"OID_SOURCE_REPOSITORY_URI": None}, "no extension"),
+        # The right names, but another repository: e.g. a new `cinewright/cinewright` after a rename (repojacking).
+        ({"OID_SOURCE_REPOSITORY_ID": "999999999"}, "repository ID is 999999999, not 1467594690"),
+        ({"OID_SOURCE_REPOSITORY_ID": None}, "no extension 1.3.6.1.4.1.57264.1.15"),
     ],
 )
 def test_a_bundle_from_another_repository_or_signer_workflow_is_refused(overrides, reason):
@@ -578,7 +677,13 @@ def test_an_invalid_signature_refuses():
         verifier.verify(INSTALLER_SHA, ASSET_NAME, [{"id": "x"}])
 
 
-# --------------------------------------------------------------------------- rollbacks and the API
+def test_a_production_updater_verifies_with_sigstore(core: Core):
+    # No verifier injected, as app.py builds it: sigstore's own Verifier.production() and Bundle.from_json are used.
+    verifier = Updater(core.paths).verifier
+    assert type(verifier) is SigstoreVerifier
+    assert verifier._verifier is None and verifier._load_bundle is None
+
+
 def test_sigstore_is_the_default_and_refuses_a_bundle_it_cannot_read():
     from sigstore.verify import Verifier
 
@@ -632,6 +737,14 @@ def recorded_bundles(version: str, sha256: str) -> list[Any]:
 
 def test_the_real_0_3_0_attestation_passes_offline(offline_sigstore: SigstoreVerifier):
     offline_sigstore.verify(SHA_030, "CinewrightSetup-0.3.0.exe", recorded_bundles("0.3.0", SHA_030))
+
+
+def test_the_pinned_repository_id_is_the_one_in_the_recorded_certificates():
+    for version in ("0.3.0", "0.1.0"):
+        for item in recorded(version)["attestations"]:
+            material = item["bundle"]["verificationMaterial"]
+            cert = x509.load_der_x509_certificate(base64.b64decode(material["certificate"]["rawBytes"]))
+            assert updates._extension_text(cert, updates.OID_SOURCE_REPOSITORY_ID) == updates.SOURCE_REPOSITORY_ID == "1467594690"
 
 
 def test_the_real_attestation_is_refused_for_another_digest(offline_sigstore: SigstoreVerifier):
@@ -738,6 +851,66 @@ def test_install_update_refuses_a_changed_or_missing_installer(core: Core, chang
     assert reason in status.detail and "was not started" in status.detail
 
 
+def test_install_update_refuses_a_changed_installer_even_when_state_json_is_locked(core: Core, monkeypatch: pytest.MonkeyPatch):
+    updater, launched, installer = ready_updater(core)
+    installer.write_bytes(b"MZ replaced after the check")
+    failing_state_replace(monkeypatch, failures=None)  # Settings is reading state.json at that moment, every time
+    with pytest.raises(Conflict) as refused:
+        updater.install()
+    assert refused.value.extensions["code"] == "installer_changed"  # a 409, not a 500
+    assert launched == [] and updater.ready is None
+
+
+class Wizard:
+    """A started setup wizard as `start_installer` returns it: a process that runs until it is told it ended."""
+
+    def __init__(self) -> None:
+        self.returncode: int | None = None
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+
+def test_install_update_starts_one_setup_wizard_while_it_runs(core: Core, client):
+    wizards: list[Wizard] = []
+
+    def launch(path: Path) -> Wizard:
+        wizards.append(Wizard())
+        return wizards[-1]
+
+    updater, _, _ = ready_updater(core, launch=launch)
+    assert updater.status().setup_running is False
+    assert updater.install() == "0.4.0"
+    assert updater.status().setup_running is True  # so Settings keeps the button disabled after a reload
+    core.updater = updater
+    try:
+        assert client.get(f"{API}/system").json()["update"]["setup_running"] is True
+        problem = assert_problem(client.post(INSTALL, json={}, headers=SAME_ORIGIN), 409)
+    finally:
+        core.updater = None
+    assert "already running" in problem.detail
+    assert len(wizards) == 1
+    wizards[0].returncode = 1  # the user cancelled the wizard
+    assert updater.status().setup_running is False
+    assert updater.install() == "0.4.0"
+    assert len(wizards) == 2
+
+
+def test_a_setup_wizard_that_cannot_be_tracked_counts_as_running_for_ten_minutes(core: Core):
+    clock = Clock()
+    updater, launched, installer = ready_updater(core, clock=clock)  # the fake launch returns nothing to poll
+    updater.install()
+    clock.now += timedelta(minutes=9, seconds=59)
+    with pytest.raises(Conflict) as refused:
+        updater.install()
+    assert refused.value.extensions["code"] == "setup_running"
+    assert updater.status().setup_running is True
+    clock.now += timedelta(seconds=2)
+    assert updater.status().setup_running is False
+    updater.install()
+    assert launched == [installer, installer]
+
+
 def test_install_update_reports_an_installer_that_cannot_start(core: Core):
     def broken(path: Path) -> None:
         raise OSError("not a valid application")
@@ -746,6 +919,7 @@ def test_install_update_reports_an_installer_that_cannot_start(core: Core):
     updater._launch = broken
     with pytest.raises(Conflict, match="could not be started"):
         updater.install()
+    assert updater.status().setup_running is False  # a wizard that never started is not remembered
 
 
 def test_install_update_uses_start_installer_when_nothing_is_injected(core: Core, monkeypatch: pytest.MonkeyPatch):
@@ -762,10 +936,11 @@ REAL_START_INSTALLER = updates.start_installer  # conftest replaces the module's
 
 def test_start_installer_runs_the_setup_wizard_interactively(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     spawned: list[tuple[list[str], dict[str, Any]]] = []
-    monkeypatch.setattr(updates.subprocess, "Popen", lambda command, **kwargs: spawned.append((command, kwargs)))
+    process = Wizard()
+    monkeypatch.setattr(updates.subprocess, "Popen", lambda command, **kwargs: spawned.append((command, kwargs)) or process)
     monkeypatch.setenv("PYTHONPATH", "elsewhere")
     installer = tmp_path / "updates" / "CinewrightSetup-0.4.0.exe"
-    REAL_START_INSTALLER(installer)
+    assert REAL_START_INSTALLER(installer) is process  # so the updater can tell while the wizard runs
     ((command, options),) = spawned
     assert command == [str(installer)]  # no /S: the normal setup wizard
     assert options["cwd"] == str(installer.parent)
@@ -787,6 +962,7 @@ def test_the_api_reports_the_time_and_result_of_the_last_check(core: Core, clien
         "detail": None,
         "latest_version": None,
         "ready_version": None,
+        "setup_running": False,
     }
     checked_at = datetime(2026, 12, 2, 10, 0, tzinfo=UTC)
     updater, _ = make_updater(core, FakeGitHub(release_json("0.4.0")), clock=lambda: checked_at)
@@ -887,7 +1063,7 @@ def test_the_committed_openapi_json_carries_the_update_fields():
     document = json.loads((Path(__file__).resolve().parent.parent / "openapi.json").read_text(encoding="utf-8"))
     schemas = document["components"]["schemas"]
     assert "update" in schemas["SystemInfo"]["required"]
-    assert {"enabled", "last_check_at", "last_check_result", "detail", "latest_version", "ready_version"} <= set(
+    assert {"enabled", "last_check_at", "last_check_result", "detail", "latest_version", "ready_version", "setup_running"} <= set(
         schemas["UpdateStatus"]["properties"]
     )
     assert set(schemas["UpdateCheckResult"]["enum"]) == {r.value for r in UpdateCheckResult}
@@ -921,6 +1097,7 @@ def test_the_app_runs_the_update_check_in_an_installation(core: Core, monkeypatc
     class FakeUpdater:
         def __init__(self, paths: Any, **kwargs: Any) -> None:
             self.started = self.stopped = False
+            self.kwargs = kwargs
             created.append(self)
 
         def start(self) -> None:
@@ -939,6 +1116,7 @@ def test_the_app_runs_the_update_check_in_an_installation(core: Core, monkeypatc
     with TestClient(cinewright.app.create_app(core, provision=True, install_dir=tmp_path / "Cinewright"), base_url=BASE_URL) as client:
         (updater,) = created
         assert core.updater is updater and updater.started and not updater.stopped
+        assert set(updater.kwargs) <= {"clock"}  # no verifier, feed or launch of its own: the production defaults
         assert client.get(f"{API}/system").json()["update"]["enabled"] is True
     assert updater.stopped and core.updater is None
 

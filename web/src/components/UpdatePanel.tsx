@@ -48,11 +48,14 @@ export function UpdatePanel({ refreshMs = REFRESH_MS }: { refreshMs?: number }) 
     try {
       const started = await api.installUpdate();
       setInstall({ kind: 'started', version: started.version });
+      system.reload(); // `setup_running` keeps the button disabled, also after a reload of Settings
     } catch (error) {
       setInstall({ kind: 'failed', error });
       system.reload(); // a refused installer is now the last check's result
     }
   };
+  // The core knows whether the wizard it started still runs; this survives a reload or a second tab.
+  const setupRunning = update?.setup_running ?? false;
 
   return (
     <section className="panel stack" aria-labelledby="updates-title">
@@ -91,13 +94,17 @@ export function UpdatePanel({ refreshMs = REFRESH_MS }: { refreshMs?: number }) 
                   type="button"
                   className="cw-btn cw-btn--primary"
                   onClick={() => void startInstall()}
-                  disabled={install.kind === 'starting' || install.kind === 'started'}
+                  disabled={install.kind === 'starting' || install.kind === 'started' || setupRunning}
                 >
                   {install.kind === 'starting' ? 'Starting setup…' : 'Install update'}
                 </button>
                 {install.kind === 'started' ? (
                   <span className="cw-muted" role="status">
                     {`The setup of Cinewright ${install.version} is starting.`}
+                  </span>
+                ) : setupRunning ? (
+                  <span className="cw-muted" role="status">
+                    The setup wizard is already open; it may be behind this window.
                   </span>
                 ) : null}
               </div>

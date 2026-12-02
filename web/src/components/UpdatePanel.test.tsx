@@ -19,6 +19,7 @@ const READY: Schemas['SystemInfo'] = {
     detail: 'Cinewright 0.4.0 is downloaded and verified; Install update starts its setup.',
     latest_version: '0.4.0',
     ready_version: '0.4.0',
+    setup_running: false,
   },
 };
 
@@ -38,7 +39,7 @@ describe('UpdatePanel', () => {
   it('asks again while the check runs, so an update that becomes ready shows without a click', async () => {
     let system: Schemas['SystemInfo'] = {
       ...READY,
-      update: { enabled: true, last_check_at: null, last_check_result: null, detail: null, latest_version: null, ready_version: null },
+      update: { enabled: true, last_check_at: null, last_check_result: null, detail: null, latest_version: null, ready_version: null, setup_running: false },
     };
     stubApi({ 'GET /api/v1/system': () => system });
     render(<UpdatePanel refreshMs={20} />);
@@ -68,6 +69,17 @@ describe('UpdatePanel', () => {
     const posts = calls.filter((call) => call.method === 'POST');
     expect(posts.map((call) => [call.path, call.body])).toStrictEqual([['/api/v1/system/update/install', {}]]);
     expect((screen.getByRole('button', { name: 'Install update' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('keeps Install update disabled after a reload while the setup wizard it started runs', async () => {
+    const calls = stubApi({ 'GET /api/v1/system': () => ({ ...READY, update: { ...READY.update, setup_running: true } }) });
+    render(<UpdatePanel />);
+
+    const button = (await screen.findByRole('button', { name: 'Install update' })) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(screen.getByText('The setup wizard is already open; it may be behind this window.')).toBeTruthy();
+    fireEvent.click(button);
+    expect(calls.filter((call) => call.method === 'POST')).toStrictEqual([]);
   });
 
   it('says so when the installer changed and was refused', async () => {

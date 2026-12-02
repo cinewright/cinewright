@@ -17,7 +17,8 @@ runs an `Updater` thread, which checks shortly after the start and then daily. A
 
 A refusal keeps nothing and is the check's result. A latest release that does not list its installer with a SHA-256
 yet is still being published (the release workflow creates the release first and uploads the installer later): that
-check could not complete, keeps an update verified earlier and tries again an hour later. A download lands under a
+check could not complete, keeps an update verified earlier and tries again an hour later (daily once that release has
+been incomplete for more than a day). A download lands under a
 staging name (`<asset>.unverified`) and takes the installer's own name only once its attestation passed, so the path
 "Install update" starts never holds unverified bytes. A verified installer is the ready update, which Settings offers as
 "Update ready: <version>". `Updater.install` checks the file's SHA-256 again and starts it as the normal, interactive
@@ -41,6 +42,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -80,6 +82,11 @@ OID_ISSUER_V2 = "1.3.6.1.4.1.57264.1.8"
 OID_BUILD_SIGNER_URI = "1.3.6.1.4.1.57264.1.9"
 OID_SOURCE_REPOSITORY_URI = "1.3.6.1.4.1.57264.1.12"
 OID_SOURCE_REPOSITORY_REF = "1.3.6.1.4.1.57264.1.14"
+# GitHub's immutable ID of `cinewright/cinewright` (as the recorded 0.3.0 attestation's certificate says). The names above
+# could be registered again by someone else after a rename or deletion; the ID could not. A repository transfer keeps it;
+# the owner ID (OID .17) would change with a transfer, so it is not pinned.
+OID_SOURCE_REPOSITORY_ID = "1.3.6.1.4.1.57264.1.15"
+SOURCE_REPOSITORY_ID = "1467594690"
 INTOTO_PAYLOAD_TYPE = "application/vnd.in-toto+json"
 INTOTO_STATEMENT_TYPES = frozenset({"https://in-toto.io/Statement/v1", "https://in-toto.io/Statement/v0.1"})
 SLSA_PROVENANCE_PREFIX = "https://slsa.dev/provenance/"
@@ -94,6 +101,13 @@ UNVERIFIED_SUFFIX = ".unverified"
 FIRST_CHECK_DELAY_S = 15.0  # after a start: lets the app settle first
 CHECK_INTERVAL_S = 24 * 3600.0
 RETRY_AFTER_FAILURE_S = 3600.0  # a check that could not complete (no connection) tries again sooner
+# A latest release still incomplete after this long is not being published any more: check it daily, not hourly.
+INCOMPLETE_FOR_LONG_S = 24 * 3600.0
+# A setup wizard whose process cannot be watched counts as running this long after it was started.
+SETUP_RUNNING_S = 10 * 60.0
+# os.replace onto a file another thread has open fails on Windows (WinError 5); Settings reads state.json every 20 s.
+REPLACE_ATTEMPTS = 5
+REPLACE_RETRY_S = 0.02
 
 
 class UpdateRefused(Exception):
@@ -110,7 +124,11 @@ class UpdateCheckFailed(Exception):
 
 
 class ReleaseIncomplete(UpdateCheckFailed):
-    """The latest release does not list its installer with a SHA-256 yet: it is still being published."""
+    """The latest release `tag` does not list its installer with a SHA-256 yet: it is still being published."""
+
+    def __init__(self, message: str, tag: str) -> None:
+        super().__init__(message)
+        self.tag = tag
 
 
 # --------------------------------------------------------------------------- the release feed
@@ -150,7 +168,7 @@ def parse_release(data: Mapping[str, Any]) -> Release:
     installers = [a for a in data.get("assets") or [] if isinstance(a, Mapping) and ASSET.match(str(a.get("name") or ""))]
     if not installers:
         # The release workflow creates the release first and uploads the installer once it is built and attested.
-        raise ReleaseIncomplete(f"Release {tag} does not list its installer yet; it may still be being published.")
+        raise ReleaseIncomplete(f"Release {tag} does not list its installer yet; it may still be being published.", tag)
     if len(installers) != 1:
         raise UpdateRefused("no_installer", f"Release {tag} does not carry exactly one CinewrightSetup-<version>.exe.")
     asset = installers[0]
@@ -162,10 +180,10 @@ def parse_release(data: Mapping[str, Any]) -> Release:
     if not url.startswith(DOWNLOAD_PREFIX) or not url.endswith("/" + name):
         raise UpdateRefused("invalid_url", f"The installer of release {tag} is not offered from this repository's releases.")
     if asset.get("state") not in (None, "uploaded"):  # GitHub lists an asset while it is still being uploaded
-        raise ReleaseIncomplete(f"The installer of release {tag} is still being uploaded.")
+        raise ReleaseIncomplete(f"The installer of release {tag} is still being uploaded.", tag)
     raw_digest = asset.get("digest")
     if not raw_digest:  # GitHub names the digest once the upload is complete
-        raise ReleaseIncomplete(f"Release {tag} names no SHA-256 for its installer yet; it may still be being published.")
+        raise ReleaseIncomplete(f"Release {tag} names no SHA-256 for its installer yet; it may still be being published.", tag)
     digest = DIGEST.match(str(raw_digest))
     if digest is None:
         raise UpdateRefused("no_digest", f"Release {tag} names no SHA-256 for its installer, so it cannot be verified.")
@@ -290,7 +308,8 @@ def _extension_text(cert: Any, oid: str) -> str:
 class ReleaseSignerPolicy:
     """A `sigstore` verification policy: signed by this repository's release workflow (any ref) on `refs/heads/main`.
 
-    sigstore's own policies compare whole values; the signer workflow's URI ends in `@<ref>`, which may be anything.
+    "This repository" is its name and its immutable GitHub ID. sigstore's own policies compare whole values; the signer
+    workflow's URI ends in `@<ref>`, which may be anything.
     """
 
     def verify(self, cert: Any) -> None:
@@ -298,6 +317,7 @@ class ReleaseSignerPolicy:
             OID_ISSUER_V2: ("OIDC issuer", OIDC_ISSUER),
             OID_SOURCE_REPOSITORY_URI: ("source repository", SOURCE_REPOSITORY_URI),
             OID_SOURCE_REPOSITORY_REF: ("source ref", SOURCE_REPOSITORY_REF),
+            OID_SOURCE_REPOSITORY_ID: ("repository ID", SOURCE_REPOSITORY_ID),
         }
         for oid, (label, value) in expected.items():
             found = _extension_text(cert, oid)
@@ -398,17 +418,53 @@ def _write_json(path: Path, data: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.replace(temporary, path)
+    for attempt in range(1, REPLACE_ATTEMPTS + 1):
+        try:
+            os.replace(temporary, path)
+            return
+        except PermissionError:
+            # On Windows a reader that has `path` open at this moment (GET /system reads state.json) blocks the
+            # replace: Python opens files without delete sharing. Reads are short, so a retry a moment later passes.
+            if attempt == REPLACE_ATTEMPTS:
+                raise
+            time.sleep(REPLACE_RETRY_S)
 
 
-def write_state(paths: DataPaths, checked_at: datetime, result: UpdateCheckResult, detail: str, latest: str | None) -> None:
-    _write_json(
-        updates_dir(paths) / STATE_FILE,
-        {"checked_at": checked_at.isoformat(), "result": result.value, "detail": detail, "latest_version": latest},
-    )
+@dataclass(frozen=True)
+class Incomplete:
+    """The latest release `tag`, still being published (incomplete) since `since`."""
+
+    tag: str
+    since: datetime
 
 
-def read_status(paths: DataPaths, *, enabled: bool, ready_version: str | None = None) -> UpdateStatus:
+def write_state(
+    paths: DataPaths,
+    checked_at: datetime,
+    result: UpdateCheckResult,
+    detail: str,
+    latest: str | None,
+    incomplete: Incomplete | None = None,
+) -> None:
+    state: dict[str, Any] = {"checked_at": checked_at.isoformat(), "result": result.value, "detail": detail, "latest_version": latest}
+    if incomplete is not None:
+        state["incomplete"] = {"tag": incomplete.tag, "since": incomplete.since.isoformat()}
+    _write_json(updates_dir(paths) / STATE_FILE, state)
+
+
+def read_incomplete(paths: DataPaths) -> Incomplete | None:
+    """Since when the latest release has been incomplete, as the last check recorded it; None when it was not."""
+    raw = (_read_json(updates_dir(paths) / STATE_FILE) or {}).get("incomplete")
+    if not isinstance(raw, dict) or not isinstance(raw.get("tag"), str):
+        return None
+    try:
+        since = from_iso(raw.get("since"))
+    except (ValueError, TypeError):
+        return None
+    return Incomplete(raw["tag"], since) if since is not None else None
+
+
+def read_status(paths: DataPaths, *, enabled: bool, ready_version: str | None = None, setup_running: bool = False) -> UpdateStatus:
     """The last check as `state.json` records it, and the ready update the running updater holds.
 
     A recorded `ready` that no running updater holds (after a restart, before the first check verified the installer
@@ -431,7 +487,13 @@ def read_status(paths: DataPaths, *, enabled: bool, ready_version: str | None = 
             else "No update check runs in this Cinewright, so no update is offered."
         )
     return UpdateStatus(
-        enabled=enabled, last_check_at=checked, last_check_result=result, detail=detail, latest_version=latest, ready_version=ready_version
+        enabled=enabled,
+        last_check_at=checked,
+        last_check_result=result,
+        detail=detail,
+        latest_version=latest,
+        ready_version=ready_version,
+        setup_running=setup_running,
     )
 
 
@@ -446,8 +508,8 @@ def file_sha256(path: Path) -> str:
 # --------------------------------------------------------------------------- starting the setup wizard
 
 
-def start_installer(installer: Path) -> None:
-    """Start the setup wizard `installer` as its own process, interactively (no `/S`), and return at once.
+def start_installer(installer: Path) -> subprocess.Popen[bytes]:
+    """Start the setup wizard `installer` as its own process, interactively (no `/S`), and return its process at once.
 
     The installer installs per user (`RequestExecutionLevel user`), so it needs no elevation. It runs detached and,
     where Windows allows, outside any job the core runs in, so it outlives the core it asks to quit (#106).
@@ -458,15 +520,14 @@ def start_installer(installer: Path) -> None:
     if sys.platform == "win32":
         flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
         try:
-            _spawn(command, installer.parent, env, flags | subprocess.CREATE_BREAKAWAY_FROM_JOB)
+            return _spawn(command, installer.parent, env, flags | subprocess.CREATE_BREAKAWAY_FROM_JOB)
         except OSError:
-            _spawn(command, installer.parent, env, flags)
-    else:
-        _spawn(command, installer.parent, env, 0)
+            return _spawn(command, installer.parent, env, flags)
+    return _spawn(command, installer.parent, env, 0)
 
 
-def _spawn(command: list[str], cwd: Path, env: dict[str, str], flags: int) -> None:
-    subprocess.Popen(  # noqa: S603 - the installer this module downloaded and verified
+def _spawn(command: list[str], cwd: Path, env: dict[str, str], flags: int) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(  # noqa: S603 - the installer this module downloaded and verified
         command,
         cwd=str(cwd),
         env=env,
@@ -501,7 +562,7 @@ class Updater:
         *,
         feed: ReleaseFeed | None = None,
         verifier: AttestationVerifier | None = None,
-        launch: Callable[[Path], None] | None = None,
+        launch: Callable[[Path], Any] | None = None,
         current_version: str = __version__,
         clock: Clock = utcnow,
         first_delay_s: float = FIRST_CHECK_DELAY_S,
@@ -521,7 +582,12 @@ class Updater:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._check_lock = threading.Lock()  # one check at a time; `install` does not wait for it
-        self._state_lock = threading.Lock()  # the ready update and state.json
+        self._state_lock = threading.Lock()  # the ready update, the started setup and state.json
+        # The latest release while it is still being published, kept in state.json so a restart does not reset it.
+        self._incomplete: Incomplete | None = read_incomplete(paths)
+        self._incomplete_for_long = False  # the last check found it incomplete for more than INCOMPLETE_FOR_LONG_S
+        self._setup_started_at: datetime | None = None
+        self._setup_process: Any = None  # what `launch` returned: a process with `poll()`, or None
 
     @property
     def ready(self) -> Ready | None:
@@ -532,8 +598,22 @@ class Updater:
         ready = self._ready
         return str(ready.release.version) if ready is not None else None
 
+    def setup_running(self) -> bool:
+        """Whether the setup wizard `install` started still runs: while its process has not ended, or, when it cannot be
+        watched, for `SETUP_RUNNING_S` after its start."""
+        started = self._setup_started_at
+        if started is None:
+            return False
+        poll = getattr(self._setup_process, "poll", None)
+        if callable(poll):
+            try:
+                return poll() is None
+            except OSError:
+                return False
+        return (self.clock() - started).total_seconds() < SETUP_RUNNING_S
+
     def status(self) -> UpdateStatus:
-        return read_status(self.paths, enabled=True, ready_version=self.ready_version)
+        return read_status(self.paths, enabled=True, ready_version=self.ready_version, setup_running=self.setup_running())
 
     # ------------------------------------------------------------------ thread
 
@@ -554,20 +634,39 @@ class Updater:
             except Exception as exc:  # noqa: BLE001 - the update check never takes the core down
                 log.exception("The update check failed unexpectedly")
                 result = UpdateCheckResult.FAILED
+                self._incomplete_for_long = False
                 try:
                     with self._state_lock:
                         detail = f"The check stopped with an unexpected error ({type(exc).__name__}). The next check tries again."
                         self._record(result, detail, None)
                 except Exception:  # noqa: BLE001 - e.g. state.json cannot be written either
                     log.exception("The update check's result could not be recorded")
-            delay = self.retry_s if result is UpdateCheckResult.FAILED else self.interval_s
+            delay = self.next_delay(result)
+
+    def next_delay(self, result: UpdateCheckResult) -> float:
+        """Seconds until the next check after one with `result`: a day, or an hour after a check that could not complete,
+        unless it found the latest release incomplete for more than a day (no longer being published: daily)."""
+        if result is UpdateCheckResult.FAILED and not self._incomplete_for_long:
+            return self.retry_s
+        return self.interval_s
 
     # ------------------------------------------------------------------ one check
 
     def _record(self, result: UpdateCheckResult, detail: str, latest: str | None) -> UpdateCheckResult:
-        write_state(self.paths, self.clock(), result, detail, latest)
+        write_state(self.paths, self.clock(), result, detail, latest, self._incomplete)
         log.info("Update check: %s. %s", result.value, detail)
         return result
+
+    def _incomplete_detail(self, exc: ReleaseIncomplete) -> str:
+        """Note how long the latest release has been incomplete; past a day, the next check waits a day."""
+        now = self.clock()
+        known = self._incomplete
+        if known is None or known.tag != exc.tag:
+            known = self._incomplete = Incomplete(exc.tag, now)
+        self._incomplete_for_long = (now - known.since).total_seconds() > INCOMPLETE_FOR_LONG_S
+        if self._incomplete_for_long:
+            return f"{exc} It has been incomplete for more than a day, so Cinewright checks again daily."
+        return f"{exc} The next check tries again."
 
     def check(self) -> UpdateCheckResult:
         """Check for a newer stable release; download and verify it. Records and returns the result.
@@ -580,8 +679,10 @@ class Updater:
         """
         with self._check_lock:
             latest: str | None = None
+            self._incomplete_for_long = False
             try:
                 release = parse_release(self.feed.latest_release())
+                self._incomplete = None  # the latest release is published completely
                 latest = str(release.version)
                 if not is_newer(release.version, self.current_version):
                     with self._state_lock:
@@ -606,16 +707,24 @@ class Updater:
                             ) from exc
                     self._ready = Ready(release, installer)
                     self._remove_installers(keep=installer)
-                    return self._record(
-                        UpdateCheckResult.READY,
-                        f"Cinewright {latest} is downloaded and verified; Install update starts its setup.",
-                        latest,
-                    )
+                    try:
+                        return self._record(
+                            UpdateCheckResult.READY,
+                            f"Cinewright {latest} is downloaded and verified; Install update starts its setup.",
+                            latest,
+                        )
+                    except OSError:
+                        # The update is verified and held; a check result of `failed` beside it would contradict it.
+                        log.exception("The ready update of Cinewright %s could not be recorded in state.json", latest)
+                        return UpdateCheckResult.READY
             except UpdateRefused as exc:
                 with self._state_lock:
                     self._ready = None
                     self._remove_installers(keep=None)
                     return self._record(UpdateCheckResult.REFUSED, f"{exc.message} The update is not offered.", latest)
+            except ReleaseIncomplete as exc:
+                with self._state_lock:
+                    return self._record(UpdateCheckResult.FAILED, self._incomplete_detail(exc), latest)
             except UpdateCheckFailed as exc:
                 with self._state_lock:
                     return self._record(UpdateCheckResult.FAILED, f"{exc} The next check tries again.", latest)
@@ -650,8 +759,9 @@ class Updater:
     def install(self) -> str:
         """Start the ready update's setup wizard after checking its SHA-256 again; returns its version.
 
-        Conflict when no update is ready, or when the downloaded installer is missing or changed since it was verified;
-        the latter is recorded as the check's result (`refused`), so Settings says so, and the update is no longer ready.
+        Conflict when no update is ready, while the setup wizard started before still runs (`setup_running`), or when
+        the downloaded installer is missing or changed since it was verified; the latter is recorded as the check's
+        result (`refused`), so Settings says so, and the update is no longer ready.
         The state lock is held from the hash through the start, so a check cannot put another file in its place meanwhile;
         a process of the same user could still swap it in that moment (see ARCHITECTURE.md).
         """
@@ -660,6 +770,9 @@ class Updater:
             if ready is None:
                 raise Conflict("No verified update is ready to install.", code="no_update_ready")
             version = str(ready.release.version)
+            if self.setup_running():
+                # Two wizards against one installation folder would fight; the first may be behind the browser.
+                raise Conflict(f"The setup of Cinewright {version} is already running.", code="setup_running")
             try:
                 matches = file_sha256(ready.installer) == ready.release.sha256
                 reason = "has changed since it was verified"
@@ -671,11 +784,15 @@ class Updater:
                 detail = (
                     f"The downloaded installer of Cinewright {version} {reason}, so it was not started. The next check downloads it again."
                 )
-                self._record(UpdateCheckResult.REFUSED, detail, version)
+                try:
+                    self._record(UpdateCheckResult.REFUSED, detail, version)
+                except OSError:  # state.json stayed locked: the refusal still answers 409
+                    log.exception("The refused installer could not be recorded in state.json")
                 raise Conflict(detail, code="installer_changed")
             launch = self._launch or start_installer  # resolved now, so tests can replace the module's default
             try:
-                launch(ready.installer)
+                self._setup_process = launch(ready.installer)
+                self._setup_started_at = self.clock()
             except OSError as exc:
                 log.exception("Starting the setup wizard failed")
                 raise Conflict(
