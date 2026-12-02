@@ -1429,6 +1429,11 @@ export interface components {
              * @description Job ids the worker must cancel
              */
             cancel?: string[];
+            /**
+             * Preempt
+             * @description Batch job ids the worker must stop for an interactive job and fail with code `preempted` (retryable); the core queues them again without counting the attempt
+             */
+            preempt?: string[];
         };
         /** Host */
         Host: {
@@ -1693,7 +1698,7 @@ export interface components {
             created_at: string;
             /**
              * Data
-             * @description By `kind`. `state`: `state` (a JobState), plus where set: `worker_id` (`leased`), `reason` (why the job was queued again, cancelled or failed after its last attempt), `outputs` (`succeeded`: the output SHA-256 values in completion order) and `error` (a JobError: `failed`, or `cancelled` while running). `progress`: a Progress (`phase`, `step`, `total_steps`, `percent`). `preview`: `media_type` and `data_base64` (the frame as base64), as the worker sent them; the core does not check them, the shipped worker sends `image/png`, `image/jpeg` or `image/webp` of at most 256 KiB. `log`: `message`, a sentence for people. Log rows that cores before migration 0002 stored for an upload also carry `output` (`name`, `sha256`, `media_type`, `size_bytes`), and replay still sends them as stored; uploads are now the job's outputs, and workers may not send `output`.
+             * @description By `kind`. `state`: `state` (a JobState), plus where set: `worker_id` (`leased`), `reason` (why the job was queued again, cancelled or failed after its last attempt; `preempted` when a batch job made way for an interactive one), `retry_at` (`queued` after a retryable failure: no worker leases the job before this moment), `outputs` (`succeeded`: the output SHA-256 values in completion order) and `error` (a JobError: `failed`, or `cancelled` while running). `progress`: a Progress (`phase`, `step`, `total_steps`, `percent`). `preview`: `media_type` and `data_base64` (the frame as base64), as the worker sent them; the core does not check them, the shipped worker sends `image/png`, `image/jpeg` or `image/webp` of at most 256 KiB. `log`: `message`, a sentence for people. Log rows that cores before migration 0002 stored for an upload also carry `output` (`name`, `sha256`, `media_type`, `size_bytes`), and replay still sends them as stored; uploads are now the job's outputs, and workers may not send `output`.
              */
             data: {
                 [key: string]: unknown;
@@ -2631,6 +2636,12 @@ export interface components {
         WorkerEventsAck: {
             /** Cancel Requested */
             cancel_requested: boolean;
+            /**
+             * Preempt Requested
+             * @description An interactive job waits for this worker: stop this batch job and fail it with code `preempted` (retryable)
+             * @default false
+             */
+            preempt_requested: boolean;
         };
         /** WorkerHealth */
         WorkerHealth: {

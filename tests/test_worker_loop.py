@@ -7,6 +7,7 @@ contract the core enforces.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import logging
@@ -25,6 +26,7 @@ from cinewright.api import schemas
 from cinewright.api.deps import UPLOAD_MEDIA_TYPES
 from cinewright_worker.adapter import EngineJob, EngineStatus
 from cinewright_worker.client import WorkerClient
+from cinewright_worker.engines import EngineError
 from cinewright_worker.engines.mock import MockAdapter, encode_png, render_png
 from cinewright_worker.loop import WorkerLoop, output_name
 
@@ -51,6 +53,9 @@ class FakeCore:
         self.violations: list[str] = []
         self.cancel_on_events = False
         self.heartbeat_cancel: list[str] = []
+        self.preempt_on_events = False  # until the worker reports a failure, as the core stops asking once the job is queued
+        self.heartbeat_preempt: list[str] = []
+        self.events_at_failure: list[int] = []  # how many events had arrived when each failure was reported
         self.events_status: int | None = None  # force an error status on the events endpoint
         self.complete_failures: list[int | str] = []  # per complete call: an error status, or "reset" (no response)
         self.complete_attempts = 0
@@ -130,7 +135,8 @@ class FakeCore:
             return 401, problem(401, "Unauthorized"), "application/problem+json"
         if method == "POST" and path == "/heartbeat":
             self.heartbeats.append(parse(schemas.Heartbeat, body, request))
-            return 200, schemas.HeartbeatAck(cancel=self.heartbeat_cancel).model_dump(mode="json"), "application/json"
+            ack = schemas.HeartbeatAck(cancel=self.heartbeat_cancel, preempt=self.heartbeat_preempt)
+            return 200, ack.model_dump(mode="json"), "application/json"
         if method == "POST" and path == "/lease":
             lease_request = parse(schemas.LeaseRequest, body, request)
             with self.lock:
@@ -158,7 +164,8 @@ class FakeCore:
                 return self.events_status, problem(self.events_status, "Conflict"), "application/problem+json"
             self.event_posts += 1
             self.events.extend(events.events)
-            return 200, schemas.WorkerEventsAck(cancel_requested=self.cancel_on_events).model_dump(mode="json"), "application/json"
+            ack = schemas.WorkerEventsAck(cancel_requested=self.cancel_on_events, preempt_requested=self.preempt_on_events)
+            return 200, ack.model_dump(mode="json"), "application/json"
         if method == "PUT" and action == "outputs":
             name, media_type = urllib.parse.unquote(parts[4]), request.headers.get("Content-Type", "")
             if not OUTPUT_NAME.match(name):
@@ -185,6 +192,9 @@ class FakeCore:
             return 204, None, ""
         if method == "POST" and action == "fail":
             self.failed.append(parse(schemas.JobFailure, body, request))
+            self.events_at_failure.append(len(self.events))
+            self.preempt_on_events = False
+            self.heartbeat_preempt = []
             self.closed.set()
             return 204, None, ""
         return 404, problem(404, "Not found"), "application/problem+json"
@@ -227,20 +237,18 @@ def core():
 
 
 def start_loop(core: FakeCore, tmp_path, adapter: MockAdapter | None = None, **options) -> tuple[WorkerLoop, threading.Thread, list]:
-    loop = WorkerLoop(
-        adapter or MockAdapter(step_seconds=0.002),
-        WorkerClient(core.url, timeout=5),
-        options.pop("enrollment_token", ENROLLMENT_TOKEN),
-        lease_wait=0.2,
-        poll_interval=0.01,
-        event_interval=0.02,
-        preview_interval=0,
-        heartbeat_interval=0.02,
-        register_timeout=2,
-        retry_interval=0.05,
-        work_dir=str(tmp_path),
-        **options,
-    )
+    settings = {
+        "lease_wait": 0.2,
+        "poll_interval": 0.01,
+        "event_interval": 0.02,
+        "preview_interval": 0,
+        "heartbeat_interval": 0.02,
+        "register_timeout": 2,
+        "retry_interval": 0.05,
+        "work_dir": str(tmp_path),
+    }
+    token = options.pop("enrollment_token", ENROLLMENT_TOKEN)
+    loop = WorkerLoop(adapter or MockAdapter(step_seconds=0.002), WorkerClient(core.url, timeout=5), token, **(settings | options))
     result: list = []
     thread = threading.Thread(target=lambda: result.append(loop.run()), daemon=True)
     thread.start()
@@ -347,6 +355,229 @@ def test_cancel_from_heartbeat(core, tmp_path):
     wait_closed(core, thread)
     assert core.failed[0].error.code == "cancelled"
     assert core.heartbeats and core.heartbeats[0].health.state in ("ready", "busy")
+
+
+def test_preemption_from_events_acknowledgement_stops_the_job_as_preempted_and_retryable(core, tmp_path):
+    core.preempt_on_events = True
+    core.queue.append(make_job(params={"steps": 200}))
+    started = time.monotonic()
+    _, thread, _ = start_loop(core, tmp_path, adapter=MockAdapter(step_seconds=0.05), once=True)
+    wait_closed(core, thread)
+    assert time.monotonic() - started < 5  # stopped at the next step, not after 200 steps of 0.05 s
+    assert core.completed == []
+    error = core.failed[0].error
+    assert (error.code, error.retryable) == ("preempted", True)
+
+
+def test_preemption_from_heartbeat(core, tmp_path):
+    core.heartbeat_preempt = ["job-1"]
+    core.queue.append(make_job(params={"steps": 200}))
+    _, thread, _ = start_loop(core, tmp_path, adapter=MockAdapter(step_seconds=0.05), once=True)
+    wait_closed(core, thread)
+    error = core.failed[0].error
+    assert (error.code, error.retryable) == ("preempted", True)
+
+
+def test_a_preemption_reaches_the_worker_while_the_engine_is_inside_a_long_step(core, tmp_path):
+    # Progress does not change during a step, so the worker has no events to post; the heartbeat thread is far away.
+    # The worker asks the core itself every `event_interval`, so the request arrives during the step, not after it.
+    core.heartbeat_preempt = ["job-1"]
+    core.queue.append(make_job(params={"steps": 2}))
+    started = time.monotonic()
+    _, thread, _ = start_loop(core, tmp_path, adapter=MockAdapter(step_seconds=5.0), once=True, heartbeat_interval=60)
+    wait_closed(core, thread)
+    assert time.monotonic() - started < 3  # well inside the first step of 5 s
+    assert core.completed == []
+    assert [(f.error.code, f.error.retryable) for f in core.failed] == [("preempted", True)]
+
+
+def test_a_cancel_wins_over_a_preemption(core, tmp_path):
+    core.cancel_on_events = core.preempt_on_events = True
+    core.queue.append(make_job(params={"steps": 200}))
+    _, thread, _ = start_loop(core, tmp_path, adapter=MockAdapter(step_seconds=0.05), once=True)
+    wait_closed(core, thread)
+    assert core.failed[0].error.code == "cancelled"
+
+
+def test_a_preempted_job_runs_again_from_its_first_step_at_its_next_lease(core, tmp_path):
+    core.preempt_on_events = True
+    core.queue.append(make_job(params={"steps": 200}))
+    core.queue.append(make_job(params={"steps": 3}).model_copy(update={"lease_id": "lease-job-1-again"}))
+    loop, thread, _ = start_loop(core, tmp_path, adapter=MockAdapter(step_seconds=0.02))
+    deadline = time.monotonic() + 10
+    while not core.completed:
+        assert time.monotonic() < deadline, "the job did not complete at its second lease"
+        time.sleep(0.01)
+    loop.stop.set()
+    thread.join(5)
+    assert [f.error.code for f in core.failed] == ["preempted"]
+    assert [c.lease_id for c in core.completed] == ["lease-job-1-again"]
+    second_run = core.events[core.events_at_failure[0] :]
+    steps = [e.data["step"] for e in second_run if e.kind == "progress" and e.data["step"]]
+    assert steps[0] == 1 and steps == sorted(steps) and steps[-1] == 3  # from its first step again, up to its last
+
+
+class LateStoppingAdapter(MockAdapter):
+    """Runs one job at a time and refuses a second with `engine_busy`, as Wan2GP does, and stops a cancelled job only
+    `stop_delay` seconds after the cancel: a step longer than the worker's `cancel_timeout`."""
+
+    def __init__(self, stop_delay: float, **options) -> None:
+        super().__init__(**options)
+        self.stop_delay = stop_delay
+        self.refused: list[str] = []
+
+    def submit(self, job: EngineJob) -> str:
+        if self.health().state == "busy":
+            self.refused.append(job.job_id)
+            raise EngineError("engine_busy", "The mock engine runs one job at a time and is busy.")
+        return super().submit(job)
+
+    def cancel(self, engine_job_id: str) -> None:
+        threading.Timer(self.stop_delay, super().cancel, args=(engine_job_id,)).start()
+
+
+def test_after_a_preemption_the_engine_did_not_confirm_in_time_the_next_job_waits_for_the_engine(core, tmp_path):
+    core.heartbeat_preempt = ["job-1"]
+    core.queue.append(make_job("job-1", params={"steps": 200}))  # the batch job
+    core.queue.append(make_job("job-2", params={"steps": 3}))  # the interactive job that preempted it
+    adapter = LateStoppingAdapter(stop_delay=0.6, step_seconds=0.02)
+    loop, thread, _ = start_loop(core, tmp_path, adapter=adapter, cancel_timeout=0.1, engine_idle_timeout=10)
+    deadline = time.monotonic() + 10
+    while not core.completed:
+        assert time.monotonic() < deadline, "the interactive job did not complete"
+        time.sleep(0.01)
+    loop.stop.set()
+    thread.join(5)
+    assert [(f.error.code, f.error.retryable) for f in core.failed] == [("preempted", True)]  # reported after cancel_timeout
+    assert [c.lease_id for c in core.completed] == ["lease-job-2"]
+    assert adapter.refused == []  # leased only once the engine had stopped, so no engine_busy failure and no backoff
+
+
+class HungAdapter(LateStoppingAdapter):
+    """An engine that reports itself busy for ever, as a Wan2GP job whose event stream never ends would."""
+
+    def health(self):
+        return dataclasses.replace(super().health(), state="busy")
+
+
+def test_an_engine_that_stays_busy_does_not_keep_the_worker_from_leasing_for_ever(core, tmp_path, caplog):
+    core.queue.append(make_job("job-1", params={"steps": 3}))
+    core.queue.append(make_job("job-2", params={"steps": 3}))
+    adapter = HungAdapter(stop_delay=0, step_seconds=0.01)
+    started = time.monotonic()
+    with caplog.at_level(logging.WARNING, logger="cinewright_worker"):
+        loop, thread, _ = start_loop(core, tmp_path, adapter=adapter, engine_idle_timeout=1.0)
+        deadline = time.monotonic() + 10
+        while len(core.failed) < 2:
+            assert time.monotonic() < deadline, "the worker stopped leasing behind a busy engine"
+            time.sleep(0.01)
+        elapsed = time.monotonic() - started
+        loop.stop.set()
+        thread.join(5)
+    # Leased after the bound, so each job fails where the user sees it, and the second lease did not wait the bound again.
+    assert [(f.error.code, f.error.retryable) for f in core.failed] == [("engine_busy", True), ("engine_busy", True)]
+    assert adapter.refused == ["job-1", "job-2"]
+    assert 1.0 <= elapsed < 1.9
+    assert any(record.levelno == logging.ERROR and "stayed busy" in record.getMessage() for record in caplog.records)
+
+
+def test_a_preempt_id_left_from_an_earlier_lease_does_not_stop_the_job_again(core, tmp_path):
+    core.queue.append(make_job(params={"steps": 3}))
+    loop = WorkerLoop(
+        MockAdapter(step_seconds=0.01),
+        WorkerClient(core.url, timeout=5),
+        ENROLLMENT_TOKEN,
+        once=True,
+        lease_wait=0.2,
+        poll_interval=0.01,
+        event_interval=0.02,
+        preview_interval=0,
+        heartbeat_interval=60,  # no heartbeat replaces the stale set during the job
+        register_timeout=2,
+        work_dir=str(tmp_path),
+    )
+    loop._preempt_ids = {"job-1"}  # a late heartbeat answer from when an earlier lease of job-1 was being preempted
+    thread = threading.Thread(target=loop.run, daemon=True)
+    thread.start()
+    wait_closed(core, thread)
+    assert core.failed == [] and len(core.completed) == 1
+
+
+class SlowPrepareAdapter(MockAdapter):
+    """A `prepare` that blocks, as one waiting for a model download does; records the jobs it was given."""
+
+    def __init__(self, prepare_seconds: float, **options) -> None:
+        super().__init__(**options)
+        self.prepare_seconds = prepare_seconds
+        self.submitted: list[str] = []
+
+    def prepare(self, engine_model: str, quant: str) -> None:
+        time.sleep(self.prepare_seconds)
+        super().prepare(engine_model, quant)
+
+    def submit(self, job: EngineJob) -> str:
+        self.submitted.append(job.job_id)
+        return super().submit(job)
+
+
+@pytest.mark.parametrize(("flag", "code"), [("heartbeat_preempt", "preempted"), ("heartbeat_cancel", "cancelled")])
+def test_a_preemption_or_cancel_that_arrives_during_prepare_is_reported_without_submitting(core, tmp_path, flag, code):
+    # The heartbeat thread is far away; after a `prepare` longer than `event_interval` the worker asks the core itself.
+    setattr(core, flag, ["job-1"])
+    core.queue.append(make_job(params={"steps": 3}))
+    adapter = SlowPrepareAdapter(prepare_seconds=0.3, step_seconds=0.01)
+    _, thread, _ = start_loop(core, tmp_path, adapter=adapter, once=True, heartbeat_interval=60)
+    wait_closed(core, thread)
+    assert adapter.submitted == []  # the engine never accepts the job, so it loads no model for it
+    assert [f.error.code for f in core.failed] == [code] and core.completed == []
+
+
+def test_a_short_prepare_submits_without_asking_the_core(core, tmp_path):
+    core.queue.append(make_job(params={"steps": 2}))
+    adapter = SlowPrepareAdapter(prepare_seconds=0, step_seconds=0.002)
+    _, thread, _ = start_loop(core, tmp_path, adapter=adapter, once=True, heartbeat_interval=60, event_interval=5)
+    wait_closed(core, thread)
+    assert adapter.submitted == ["job-1"] and len(core.completed) == 1
+    assert core.heartbeats == []  # no extra heartbeat per job
+
+
+class DeafAdapter(MockAdapter):
+    """An engine that does not act on a cancel: its job runs on to its own end, as one failing mid-step would."""
+
+    def cancel(self, engine_job_id: str) -> None:
+        pass
+
+
+@pytest.mark.parametrize("flag", ["preempt_on_events", "cancel_on_events"])
+def test_an_engine_failure_during_a_requested_stop_is_reported_as_the_engine_s_error(core, tmp_path, flag):
+    setattr(core, flag, True)
+    core.queue.append(make_job(params={"steps": 10, "extra": {"mock_fail": "oom"}}))
+    _, thread, _ = start_loop(core, tmp_path, adapter=DeafAdapter(step_seconds=0.05), once=True)
+    wait_closed(core, thread)
+    error = core.failed[0].error
+    assert (error.code, error.retryable) == ("oom", False)  # not `preempted` or `cancelled`: the real cause is kept
+    assert "memory" in error.message
+
+
+class AbortFailingAdapter(MockAdapter):
+    """An engine whose stop goes wrong: a cancelled job ends `failed` / `engine_failed`, as an aborted Wan2GP call may."""
+
+    def cancel(self, engine_job_id: str) -> None:
+        record = self._record(engine_job_id)
+        record.cancel.set()
+        threading.Timer(0.05, self._update, args=(record,), kwargs={"state": "failed", "error_code": "engine_failed"}).start()
+
+    def status(self, engine_job_id: str) -> EngineStatus:
+        status = super().status(engine_job_id)
+        return status if status.state != "cancelled" else dataclasses.replace(status, state="running")  # until it fails
+
+
+def test_a_stop_that_ends_in_the_catch_all_engine_failure_is_still_reported_as_the_stop(core, tmp_path):
+    core.preempt_on_events = True
+    core.queue.append(make_job(params={"steps": 200}))
+    _, thread, _ = start_loop(core, tmp_path, adapter=AbortFailingAdapter(step_seconds=0.02), once=True)
+    wait_closed(core, thread)
+    assert [(f.error.code, f.error.retryable) for f in core.failed] == [("preempted", True)]  # requeued, not failed
 
 
 def test_engine_failure_is_reported_with_its_code(core, tmp_path):

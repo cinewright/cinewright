@@ -554,7 +554,7 @@ export function GenerateView() {
                 <option value="interactive">Interactive</option>
                 <option value="batch">Batch</option>
               </select>
-              <span className="cw-field__hint">Interactive jobs run before batch jobs.</span>
+              <span className="cw-field__hint">Interactive jobs run first and interrupt a running batch job, which starts again later.</span>
             </label>
 
             <label className="cw-field" data-invalid={seed === undefined ? 'true' : undefined}>

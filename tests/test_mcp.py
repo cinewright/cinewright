@@ -206,6 +206,14 @@ async def test_each_tool_calls_its_api_route(api):
 
 
 @pytest.mark.anyio
+async def test_submit_passes_a_batch_priority_on(api):
+    # An MCP job is interactive unless the agent picks `batch` (#6), which then queues behind the user's jobs.
+    app = make_app(api)
+    await call(app, "submit", {"request": {**REQUEST, "priority": "batch"}})
+    assert json.loads(api.requests[0].content)["priority"] == "batch"
+
+
+@pytest.mark.anyio
 async def test_estimate_asks_for_one_estimate_per_quality_tier_when_told_to(api):
     app = make_app(api)
     request = {**REQUEST, "quality": "draft", "aspect": "9:16"}

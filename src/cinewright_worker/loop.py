@@ -5,14 +5,31 @@ post progress and preview events in batches, honour cancel requests (events ackn
 heartbeat), upload the outputs and complete with the `params.extra` keys the adapter reports as passed on, or
 report a failure. A cancelled job is reported as a
 failure with code `cancelled`; a job interrupted by the worker's own shutdown as `worker_stopped`
-(retryable). A benchmark job (calibration, `kind` `benchmark`) runs the same way, but uploads nothing: it
-completes with the measurements of `benchmark.BenchmarkProbe` and its peak VRAM, is polled at least every
+(retryable). A batch job the core asks to preempt (heartbeat `preempt`, events acknowledgement
+`preempt_requested`) is stopped the same way and reported as `preempted` (retryable), so an
+interactive job can run; the core queues it again, and it restarts from scratch, a benchmark's time
+limit included, at its next lease. A cancel request wins over a preemption. So that a request reaches
+the worker while the engine is still inside a step, and not only with the events it posts when a step
+ends, the worker also sends a heartbeat from the job whenever it has not heard from the core for
+`event_interval`: the job then runs on for up to about `event_interval` plus `poll_interval` after
+the request, plus the rest of the step the engine is in by then (with long video steps usually only the
+running step; with steps shorter than that bound, several more). A request that arrives while
+`prepare` blocks (through the heartbeat thread, or a heartbeat the worker sends after a `prepare`
+longer than `event_interval`) fails the job before `submit`, so the engine never loads its model. When
+the engine fails on its own (`oom`) before a requested stop takes effect, that error is reported, not
+the stop. The interactive job still waits until `prepare` returns. A benchmark job
+(calibration, `kind` `benchmark`) runs the same way, but uploads nothing: it completes with the
+measurements of `benchmark.BenchmarkProbe` and its peak VRAM, is polled at least every
 `benchmark.POLL_INTERVAL_S` so the probe times fast steps, and is stopped and failed with code
 `time_limit` once it ran longer than its `time_limit_s`, counted from `submit` (the blocking `prepare` and `submit`
 calls are not timed, as a deadline could not stop them). Completing or failing a job is retried with backoff
 on connection errors and 5xx answers until the core accepts it, answers 404/409 (it already closed the job), or `close_timeout` (about the
-lease time) has passed; only then does the worker ask for the next lease. Tokens never appear in log
-lines.
+lease time) has passed; only then does the worker ask for the next lease. Before each lease it also waits while
+the engine reports itself busy: an engine that did not stop a cancelled or preempted job within `cancel_timeout`
+(a long step), or one a lost lease left running, would refuse the next job with `engine_busy` and cost it an
+attempt and a retry backoff. That wait ends after `engine_idle_timeout`: an engine that hangs must not keep the
+worker from taking jobs without a trace, so it then leases anyway and the job fails visibly with `engine_busy`, and it
+does not wait again until the engine was seen idle. Tokens never appear in log lines.
 """
 
 from __future__ import annotations
@@ -49,11 +66,15 @@ MAX_PREVIEW_BYTES = 256 * 1024
 MAX_MESSAGE_CHARS = 1000
 CLOSE_TIMEOUT = 120.0  # matches the core's LEASE_SECONDS
 MAX_CLOSE_BACKOFF = 15.0
+ENGINE_IDLE_FACTOR = 5  # `engine_idle_timeout` defaults to this many `cancel_timeout`s
 _UNSAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9._-]")
 _MIB = 1024 * 1024
 
 CANCELLED = ("cancelled", "The job was cancelled on request.", False)
 WORKER_STOPPED = ("worker_stopped", "The worker stopped before the job finished; the job can run again.", True)
+PREEMPTED = ("preempted", "The batch job made way for an interactive job; it runs again from the start.", True)
+# Engine error codes that do not name a cause of their own; they never replace a requested stop in the report.
+UNSPECIFIC_ENGINE_CODES = (None, "", "cancelled", "engine_failed")
 
 
 class LeaseLost(Exception):
@@ -79,6 +100,7 @@ class WorkerLoop:
         register_timeout: float = 60.0,
         retry_interval: float = 2.0,
         close_timeout: float = CLOSE_TIMEOUT,
+        engine_idle_timeout: float | None = None,
         work_dir: str | None = None,
     ) -> None:
         self.adapter = adapter
@@ -95,17 +117,21 @@ class WorkerLoop:
         self.register_timeout = register_timeout
         self.retry_interval = retry_interval
         self.close_timeout = close_timeout
+        # Long enough for an engine to finish a step it was asked to stop in (`cancel_timeout` already passed by then).
+        self.engine_idle_timeout = ENGINE_IDLE_FACTOR * cancel_timeout if engine_idle_timeout is None else engine_idle_timeout
         self.work_dir = work_dir
         self.poll_seconds = 1.0
         self.worker_id: str | None = None
         self._enrollment_token = enrollment_token
         self._engine_version: str | None = None
         self._cancel_ids: set[str] = set()
+        self._preempt_ids: set[str] = set()
         self._lock = threading.Lock()
         self._busy = False
         self._finished = threading.Event()
         self._peak_vram_valid = False  # whether a peak VRAM reading now measures the current job alone
         self._peak_vram: int | None = None  # the current job's one peak VRAM reading, once taken
+        self._engine_hung = False  # the engine stayed busy past `engine_idle_timeout`; no more waiting until it is idle
 
     # ------------------------------------------------------------------ main loop
 
@@ -117,6 +143,8 @@ class WorkerLoop:
         heartbeat.start()
         try:
             while not self.stop.is_set():
+                if not self._wait_engine_idle():
+                    break
                 try:
                     job = self.client.lease(self.lease_wait)
                 except ProtocolError as exc:
@@ -178,13 +206,63 @@ class WorkerLoop:
     def _heartbeat_loop(self) -> None:
         while not self._finished.wait(self.heartbeat_interval):
             try:
-                cancel = self.client.heartbeat(self._health())
+                ack = self.client.heartbeat(self._health())
             except (ProtocolError, *TRANSIENT_ERRORS) as exc:
                 log.warning("Heartbeat failed: %s", exc)
                 continue
-            if cancel:
-                with self._lock:
-                    self._cancel_ids.update(cancel)
+            self._apply_heartbeat(ack)
+
+    def _apply_heartbeat(self, ack: dict[str, list[str]]) -> None:
+        with self._lock:
+            self._cancel_ids.update(ack["cancel"])
+            # Replaced, not added to: each heartbeat lists what the core wants preempted now. An id of a job that was
+            # queued again meanwhile then cannot linger until the worker leases that job once more.
+            self._preempt_ids = set(ack["preempt"])
+
+    def _ask_core(self) -> None:
+        """Send a heartbeat from the job thread, so a cancel or preemption request arrives while the engine is mid-step."""
+        try:
+            ack = self.client.heartbeat(self._health())
+        except (ProtocolError, *TRANSIENT_ERRORS) as exc:
+            log.debug("Heartbeat during the job failed: %s", exc)  # the heartbeat thread reports a core that stays away
+            return
+        self._apply_heartbeat(ack)
+
+    def _wait_engine_idle(self) -> bool:
+        """Wait while the engine still runs a job this worker no longer follows; False once the worker stops.
+
+        The worker runs one job at a time, so a busy engine here is still finishing a job it was asked to stop but did
+        not stop within `cancel_timeout` (a step longer than that), or one a lost lease left behind. Leasing now would only
+        fail the next job with `engine_busy`; waiting lets an interactive job that preempted a batch job run as soon as the
+        engine is free. A health check that fails counts as idle: the next `submit` then reports what is wrong.
+
+        After `engine_idle_timeout` the engine counts as hung: the worker logs an error and leases anyway, so the job fails
+        with `engine_busy` where the user sees it, and it does not wait again before a lease until the engine is idle.
+        """
+        started = time.monotonic()
+        next_log = started
+        while not self.stop.is_set():
+            try:
+                busy = self.adapter.health().state == "busy"
+            except Exception:  # noqa: BLE001 - a broken engine shows at submit
+                return True
+            if not busy:
+                if next_log > started or self._engine_hung:
+                    log.info("The engine is free again.")
+                self._engine_hung = False
+                return True
+            if self._engine_hung:
+                return True
+            waited = time.monotonic() - started
+            if waited >= self.engine_idle_timeout:
+                log.error("The engine stayed busy for %.0f s after a job stopped; leasing anyway.", waited)
+                self._engine_hung = True
+                return True
+            if time.monotonic() >= next_log:
+                log.warning("The engine is still busy with a stopped job (%.0f s); waiting before the next lease.", waited)
+                next_log = time.monotonic() + max(self.cancel_timeout, self.poll_interval)
+            self.stop.wait(self.poll_interval)
+        return False
 
     def _health(self) -> dict[str, Any]:
         try:
@@ -202,6 +280,10 @@ class WorkerLoop:
         job_id = job["job_id"]
         log.info("Leased job %s (%s).", job_id, job["engine_model"])
         self._busy = True
+        with self._lock:
+            # A preempt id from a heartbeat answered for an earlier lease of this job must not stop this one; the core
+            # names it again in its next acknowledgement if it still wants it preempted.
+            self._preempt_ids.discard(job_id)
         self._peak_vram_valid = reset_peak_vram()
         self._peak_vram = None
         work = tempfile.mkdtemp(prefix="cinewright-job-", dir=self.work_dir)
@@ -216,6 +298,7 @@ class WorkerLoop:
             self._busy = False
             with self._lock:
                 self._cancel_ids.discard(job_id)
+                self._preempt_ids.discard(job_id)
             shutil.rmtree(work, ignore_errors=True)
 
     def _execute(self, job: dict[str, Any], work: str) -> None:
@@ -245,10 +328,19 @@ class WorkerLoop:
             output_dir=outputs_dir,
             capability=str(job.get("capability") or ""),
         )
+        prepare_started = time.monotonic()
         try:
             self.adapter.prepare(engine_job.engine_model, engine_job.quant)
         except Exception as exc:  # noqa: BLE001 - adapter errors become job failures
             return self._fail(job, getattr(exc, "code", "model_unavailable"), str(exc))
+        # A cancel or preemption asked for while `prepare` blocked (a model download) stops the job before the engine
+        # accepts it and loads its model. After a long `prepare` the worker asks the core, as it does during a step.
+        if time.monotonic() - prepare_started >= self.event_interval:
+            self._ask_core()
+        stopped = self._cancel_reason(job["job_id"])
+        if stopped is not None:
+            code, message, retryable = stopped
+            return self._fail(job, code, message, retryable=retryable)
         try:
             engine_job_id = self.adapter.submit(engine_job)
         except Exception as exc:  # noqa: BLE001
@@ -261,7 +353,11 @@ class WorkerLoop:
             if probe is not None:
                 return self._finish_benchmark(job, probe)
             return self._finish(job, engine_job_id, status.accepted_extra)
-        if status.state == "cancelled" or reason is not None:
+        engine_error = status.state == "failed" and status.error_code not in UNSPECIFIC_ENGINE_CODES
+        if not engine_error and (status.state == "cancelled" or reason is not None):
+            # A failure of the engine's own (`oom`) that ended the job before a requested stop took effect is reported as
+            # it is, not as the stop: a preempted benchmark would otherwise lose its `wont_run` and run again for nothing.
+            # The catch-all `engine_failed` may be the stop itself going wrong (an aborted Wan2GP call), so it does not.
             code, message, retryable = reason or CANCELLED
             return self._fail(job, code, message, retryable=retryable)
         self._fail(job, status.error_code or "engine_failed", status.error_message or "The engine failed without a message.")
@@ -308,8 +404,13 @@ class WorkerLoop:
                     pending.append(preview)
             terminal = status.state in TERMINAL_STATES
             if pending and (terminal or time.monotonic() - last_flush >= self.event_interval):
-                if self._flush(job, pending, engine_job_id, terminal) and reason is None:
-                    reason = CANCELLED
+                cancel, preempt = self._flush(job, pending, engine_job_id, terminal)
+                preempt = preempt and not terminal  # an engine failure that already happened stays what it was
+                if reason is None and (cancel or preempt):
+                    reason = CANCELLED if cancel else PREEMPTED
+                last_flush = time.monotonic()
+            elif not terminal and reason is None and time.monotonic() - last_flush >= self.event_interval:
+                self._ask_core()  # nothing to post while the engine is inside a step: ask for a cancel or preemption anyway
                 last_flush = time.monotonic()
             if terminal:
                 return status, reason
@@ -331,14 +432,18 @@ class WorkerLoop:
         with self._lock:
             if job_id in self._cancel_ids:
                 return CANCELLED
+            if job_id in self._preempt_ids:
+                return PREEMPTED
         return WORKER_STOPPED if self.stop.is_set() else None
 
-    def _flush(self, job: dict[str, Any], pending: list[dict[str, Any]], engine_job_id: str, terminal: bool) -> bool:
-        """Post pending events in batches of at most 100; returns whether the core asked to cancel."""
-        cancel = False
+    def _flush(self, job: dict[str, Any], pending: list[dict[str, Any]], engine_job_id: str, terminal: bool) -> tuple[bool, bool]:
+        """Post pending events in batches of at most 100; returns whether the core asked to cancel and to preempt."""
+        cancel = preempt = False
         try:
             while pending:
-                cancel = self.client.post_events(job["job_id"], job["lease_id"], pending[:MAX_EVENTS_PER_POST]) or cancel
+                ack = self.client.post_events(job["job_id"], job["lease_id"], pending[:MAX_EVENTS_PER_POST])
+                cancel = cancel or ack["cancel_requested"]
+                preempt = preempt or ack["preempt_requested"]
                 del pending[:MAX_EVENTS_PER_POST]
         except ProtocolError as exc:
             if exc.status in (404, 409):
@@ -350,7 +455,7 @@ class WorkerLoop:
         except TRANSIENT_ERRORS as exc:
             log.warning("Posting events for job %s failed: %s", job["job_id"], exc)
             del pending[:-MAX_EVENTS_PER_POST]  # keep the newest for the next attempt
-        return cancel
+        return cancel, preempt
 
     def _finish(self, job: dict[str, Any], engine_job_id: str, accepted_extra: tuple[str, ...] | None = None) -> None:
         try:

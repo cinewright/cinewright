@@ -184,4 +184,8 @@ def test_job_columns_match_the_jobs_table():
     sql = (bundled_migrations() / "0001_initial.sql").read_text(encoding="utf-8")
     body = sql.split("CREATE TABLE jobs (", 1)[1].split(");", 1)[0]
     columns = {m.group(1) for m in re.finditer(r"^\s+([a-z_]+)\s+[A-Z]", body, re.MULTILINE)}
-    assert JOB_COLUMNS == columns - {"id", "created_at"}
+    for migration in sorted(bundled_migrations().glob("*.sql")):
+        columns |= set(re.findall(r"ALTER TABLE jobs ADD COLUMN ([a-z_]+)", migration.read_text(encoding="utf-8")))
+    # Set once when a job is stored, never by a state change: its kind (0004), estimated cost (0005) and its
+    # generation and variation (0007).
+    assert JOB_COLUMNS == columns - {"id", "created_at", "kind", "cost_eur", "generation_id", "variation"}
