@@ -4,7 +4,7 @@
 import { AudioLines, File } from 'lucide-react';
 import { useCallback, useEffect, useRef } from 'react';
 
-import { assetContentUrl, type Asset } from '../api/client';
+import { assetContentUrl, assetPosterUrl, type Asset } from '../api/client';
 
 const CONCEALED = { visibility: 'hidden' } as const;
 
@@ -43,6 +43,18 @@ export function AssetMedia({ asset, controls, eager = false, concealed = false, 
   }, []);
   if (asset.media_type.startsWith('image/'))
     return <img src={url} alt={label} loading={eager ? 'eager' : 'lazy'} style={style} onLoad={onReady} onError={onFail} />;
+  // Without controls (a grid) a video with a poster frame shows only that image, so a long list loads no clips.
+  if (asset.media_type.startsWith('video/') && asset.poster && !controls)
+    return (
+      <img
+        src={assetPosterUrl(asset.sha256)}
+        alt={label}
+        loading={eager ? 'eager' : 'lazy'}
+        style={style}
+        onLoad={onReady}
+        onError={onFail}
+      />
+    );
   if (asset.media_type.startsWith('video/'))
     return (
       <video
@@ -52,6 +64,7 @@ export function AssetMedia({ asset, controls, eager = false, concealed = false, 
         muted
         playsInline
         preload={eager ? 'auto' : 'metadata'}
+        poster={asset.poster ? assetPosterUrl(asset.sha256) : undefined}
         aria-label={label}
         style={style}
         onLoadedData={onReady}

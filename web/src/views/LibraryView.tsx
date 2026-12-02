@@ -4,10 +4,10 @@
 // Delete asks first, as the design requires for deletions; a deleted asset leaves the list and the selection, and keyboard
 // focus moves to the card next to it.
 
-import { Play, RefreshCw, Trash2 } from 'lucide-react';
+import { Play, RefreshCw, Star, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { api, ApiError, isSha256, type Asset } from '../api/client';
+import { api, ApiError, isSha256, type Asset, type LibraryFilters, type Schemas } from '../api/client';
 import { useJobEvents } from '../api/events';
 import { AssetMedia } from '../components/AssetMedia';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -20,6 +20,7 @@ import { replaceHash, useHashSegments } from '../lib/route';
 import { useApi } from '../lib/useApi';
 
 const REFRESH_DELAY_MS = 1000;
+const SEARCH_DELAY_MS = 300;
 
 function merge(current: Asset[], incoming: Asset[]): Asset[] {
   const map = new Map(current.map((a) => [a.sha256, a]));
@@ -82,14 +83,42 @@ export function LibraryView() {
   /** The assets of a response to a request sent at tick `sent`, without those deleted after it went out. */
   const fresh = (items: Asset[], sent: number) => items.filter((item) => (deletedAt.current.get(item.sha256) ?? 0) <= sent);
 
-  const list = useApi(async (signal) => {
-    const sent = tick.current;
-    const page = await api.assets(undefined, signal);
-    const items = fresh(page.items, sent);
-    setAssets((current) => merge(current, items));
-    setCursor((current) => current ?? page.next_cursor ?? null);
-    return page;
-  });
+  // Filters (#141): the search waits for a pause in typing. Another filter replaces the list; a reload with the same
+  // filters merges into it, as before.
+  const [search, setSearch] = useState('');
+  const [filters, setFilters] = useState<LibraryFilters>({});
+  const filterKey = JSON.stringify(filters);
+  const listedKey = useRef(filterKey);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setFilters((current) => ({ ...current, q: search.trim() || undefined })), SEARCH_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  const list = useApi(
+    async (signal) => {
+      const sent = tick.current;
+      const page = await api.assets(undefined, signal, filters);
+      const items = fresh(page.items, sent);
+      if (listedKey.current !== filterKey) {
+        listedKey.current = filterKey;
+        setAssets(items);
+        setCursor(page.next_cursor ?? null);
+      } else {
+        setAssets((current) => merge(current, items));
+        setCursor((current) => current ?? page.next_cursor ?? null);
+      }
+      return page;
+    },
+    [filterKey],
+  );
+  const totals = list.data?.totals;
+
+  const toggleFavourite = (item: Asset) => {
+    api
+      .updateAsset(item.sha256, { favourite: !item.favourite })
+      .then((updated) => setAssets((current) => current.map((a) => (a.sha256 === updated.sha256 ? updated : a))))
+      .catch(setMoreError);
+  };
 
   // A job that changes state may have produced outputs; pick up new assets shortly after.
   useJobEvents((event) => {
@@ -132,7 +161,7 @@ export function LibraryView() {
     setMoreError(undefined);
     const sent = tick.current;
     api
-      .assets(cursor)
+      .assets(cursor, undefined, filters)
       .then((page) => {
         const items = fresh(page.items, sent);
         setAssets((current) => merge(current, items));
@@ -218,7 +247,42 @@ export function LibraryView() {
         <h1 className="view__title" ref={heading} tabIndex={-1}>
           Library
         </h1>
+        {totals ? (
+          <span className="text-caption cw-muted">
+            {totals.count} {totals.count === 1 ? 'item' : 'items'} · {formatBytes(totals.size_bytes)}
+          </span>
+        ) : null}
       </header>
+
+      <div className="library__filters" role="search">
+        <input
+          type="search"
+          className="cw-input"
+          aria-label="Search by prompt"
+          placeholder="Search by prompt"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+        />
+        <select
+          className="cw-select"
+          aria-label="Media"
+          value={filters.media ?? ''}
+          onChange={(event) => setFilters((current) => ({ ...current, media: (event.target.value || undefined) as Schemas['MediaKind'] | undefined }))}
+        >
+          <option value="">All media</option>
+          <option value="image">Images</option>
+          <option value="video">Videos</option>
+          <option value="audio">Audio</option>
+        </select>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={filters.favourite ?? false}
+            onChange={(event) => setFilters((current) => ({ ...current, favourite: event.target.checked || undefined }))}
+          />
+          Favourites
+        </label>
+      </div>
 
       <p className="sr-only" role="status">
         {announcement}
@@ -283,6 +347,15 @@ export function LibraryView() {
                   />
                 ) : null}
                 <div className="library__actions">
+                  <button
+                    type="button"
+                    className="cw-btn cw-btn--secondary cw-btn--sm"
+                    aria-pressed={asset.favourite}
+                    onClick={() => toggleFavourite(asset)}
+                  >
+                    <Star strokeWidth={1.5} aria-hidden="true" fill={asset.favourite ? 'currentColor' : 'none'} />
+                    Favourite
+                  </button>
                   {asset.provenance.job_id ? (
                     <a className="cw-btn cw-btn--secondary cw-btn--sm" href={`#/generate?remix=${asset.sha256}`}>
                       <RefreshCw strokeWidth={1.5} aria-hidden="true" />

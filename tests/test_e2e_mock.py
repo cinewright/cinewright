@@ -57,6 +57,7 @@ TOOLS = [
     "list_cast",
     "list_recipes",
     "remix_request",
+    "search_library",
     "submit",
     "upload_asset",
 ]

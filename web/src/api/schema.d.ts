@@ -109,7 +109,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Assets */
+        /**
+         * List Assets
+         * @description The Library, newest first, narrowed by the filters (all must hold), with the whole Library's totals.
+         */
         get: operations["listAssets"];
         put?: never;
         /**
@@ -147,7 +150,11 @@ export interface paths {
         delete: operations["deleteAsset"];
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Update Asset
+         * @description Mark or unmark the asset as a favourite.
+         */
+        patch: operations["updateAsset"];
         trace?: never;
     };
     "/api/v1/assets/{sha256}/content": {
@@ -159,6 +166,26 @@ export interface paths {
         };
         /** Get Asset Content */
         get: operations["getAssetContent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assets/{sha256}/poster": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Asset Poster
+         * @description The first frame of a video as a small JPEG, for grids; 404 for an asset without one (not a video, or not made yet).
+         */
+        get: operations["getAssetPoster"];
         put?: never;
         post?: never;
         delete?: never;
@@ -977,10 +1004,21 @@ export interface components {
              */
             created_at: string;
             data_class: components["schemas"]["DataClass"];
+            /**
+             * Favourite
+             * @default false
+             */
+            favourite: boolean;
             /** Job Id */
             job_id?: string | null;
             /** Media Type */
             media_type: string;
+            /**
+             * Poster
+             * @description A video with a poster frame: GET /assets/{sha256}/poster serves it as a JPEG
+             * @default false
+             */
+            poster: boolean;
             provenance: components["schemas"]["Provenance"];
             /**
              * Sha256
@@ -996,6 +1034,13 @@ export interface components {
             items: components["schemas"]["Asset"][];
             /** Next Cursor */
             next_cursor?: string | null;
+            /** @description The whole Library's size, for its header */
+            totals?: components["schemas"]["LibraryTotals"] | null;
+        };
+        /** AssetPatch */
+        AssetPatch: {
+            /** Favourite */
+            favourite?: boolean | null;
         };
         /**
          * BenchmarkMeasurements
@@ -1668,6 +1713,16 @@ export interface components {
              */
             wait_seconds: number;
         };
+        /** LibraryTotals */
+        LibraryTotals: {
+            /**
+             * Count
+             * @description Assets in the Library, whatever the filters
+             */
+            count: number;
+            /** Size Bytes */
+            size_bytes: number;
+        };
         /** License */
         License: {
             /**
@@ -1725,6 +1780,11 @@ export interface components {
              */
             resolutions?: string[];
         };
+        /**
+         * MediaKind
+         * @enum {string}
+         */
+        MediaKind: "image" | "video" | "audio";
         /** ModelDetail */
         ModelDetail: {
             /** Capabilities */
@@ -2760,6 +2820,18 @@ export interface operations {
             query?: {
                 cursor?: string | null;
                 limit?: number;
+                /** @description Words of the prompt; each matches as a prefix */
+                q?: string | null;
+                media?: components["schemas"]["MediaKind"] | null;
+                /** @description `human` (web UI), or an agent's name */
+                made_by?: string | null;
+                data_class?: components["schemas"]["DataClass"] | null;
+                /** @description Only favourites */
+                favourite?: boolean;
+                /** @description Phase 2: no asset names a preset yet, so the list is empty */
+                preset?: string | null;
+                /** @description Phase 2: no asset names a cast member yet, so the list is empty */
+                cast?: string | null;
             };
             header?: never;
             path?: never;
@@ -2963,6 +3035,52 @@ export interface operations {
             };
         };
     };
+    updateAsset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sha256: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssetPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Asset"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
     getAssetContent: {
         parameters: {
             query?: never;
@@ -2981,6 +3099,48 @@ export interface operations {
                 };
                 content: {
                     "application/octet-stream": unknown;
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    getAssetPoster: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sha256: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The video's poster frame */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/jpeg": unknown;
                 };
             };
             /** @description Not Found */

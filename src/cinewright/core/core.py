@@ -22,12 +22,14 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import sqlite3
 import threading
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -49,6 +51,7 @@ from cinewright.api.schemas import (
     ApprovalList,
     Asset,
     AssetList,
+    AssetPatch,
     CalibrationReport,
     CalibrationResult,
     CalibrationRun,
@@ -83,7 +86,9 @@ from cinewright.api.schemas import (
     JobState,
     Lease,
     LeaseRequest,
+    LibraryTotals,
     LicenseNotices,
+    MediaKind,
     ModelDescriptor,
     ModelDetail,
     ModelInstall,
@@ -117,7 +122,7 @@ from cinewright.api.schemas import (
     WorkerRegistration,
 )
 from cinewright.config import Config
-from cinewright.core import agents, calibration, dialect, hardware, router
+from cinewright.core import agents, calibration, dialect, hardware, posters, router
 from cinewright.core.assets import (
     BlobStore,
     BlobWriter,
@@ -152,6 +157,7 @@ from cinewright.core.registry import Registry
 from cinewright.core.scheduler import ACTIVE_STATES, LEASE_SECONDS, Scheduler, Tx, WorkerRecord, transition
 from cinewright.core.supervisor import WorkerLaunch, WorkerSupervisor
 from cinewright.db.database import Database
+from cinewright_worker.engines.wan2gp import FFMPEG_DIR
 
 log = logging.getLogger(__name__)
 
@@ -259,12 +265,14 @@ class Core:
         worker_supervisor: Callable[[WorkerLaunch], WorkerSupervisor] = WorkerSupervisor,
         download_transport: httpx.BaseTransport | None = None,
         free_disk: Callable[[Path], int] = disk_free,
+        poster_maker: Callable[[Path], bytes | None] | None = None,
     ) -> None:
         """`provisioner` defaults to provisioning the pinned Wan2GP with the installation's bundled uv.
 
         `worker_supervisor` builds the local worker's supervisor from the launch the provisioning record gives
         (`run_local_worker_when_ready`); tests swap in the mock engine and their own interpreter.
         `download_transport` and `free_disk` replace the network and the disk measurement of model installs (tests).
+        `poster_maker` makes a video's poster frame (`make_posters`); it defaults to the engine environment's ffmpeg.
         """
         self.config = config
         self.paths = config.paths
@@ -286,6 +294,8 @@ class Core:
         self._worker_core_url: str | None = None  # set while the core starts the local worker once the engine is ready
         self._own_supervisor: WorkerSupervisor | None = None  # the supervisor the core started itself
         self._closed = False
+        self._poster_maker = poster_maker or self._engine_poster
+        self._poster_lock = threading.Lock()
         self._leasing = True
         self._retired: set[str] = set()  # workers replaced by a restart of the local worker: they get no new job
         self.provisioner = (
@@ -1499,18 +1509,117 @@ class Core:
             row = record_asset(conn, provenance, data_class, None, now)
         return asset_from_row(row)
 
-    def list_assets(self, cursor: str | None, limit: int) -> AssetList:
+    def list_assets(self, cursor: str | None, limit: int, query: LibraryQuery | None = None) -> AssetList:
+        """A page of the Library, newest first, narrowed by `query` (#141), with the whole Library's totals."""
+        query = query or LibraryQuery()
+        totals = self.db.query_one("SELECT COUNT(*) AS count, COALESCE(SUM(size_bytes), 0) AS size FROM assets")
+        library = LibraryTotals(count=totals["count"], size_bytes=totals["size"])
+        if query.preset or query.cast:  # no asset names a preset or a cast member before phase 2
+            return AssetList(items=[], totals=library)
+        where: list[str] = []
+        params: list[object] = []
+        if query.text:
+            match = _fts_match(query.text)
+            if match is None:
+                return AssetList(items=[], totals=library)
+            where.append("sha256 IN (SELECT sha256 FROM assets_fts WHERE assets_fts MATCH ?)")
+            params.append(match)
+        if query.media is not None:
+            where.append("media_type LIKE ?")
+            params.append(f"{query.media.value}/%")
+        if query.made_by == HUMAN:
+            where.append("COALESCE(json_extract(provenance, '$.client.kind'), 'ui') = 'ui'")
+        elif query.made_by:
+            where.append("json_extract(provenance, '$.client.agent') = ?")
+            params.append(query.made_by)
+        if query.data_class is not None:
+            where.append("data_class = ?")
+            params.append(query.data_class.value)
+        if query.favourite:
+            where.append("favourite = 1")
         if cursor:
             created_at, sha256 = _decode_cursor(cursor)
-            rows = self.db.query(
-                "SELECT * FROM assets WHERE created_at < ? OR (created_at = ? AND sha256 < ?) "
-                "ORDER BY created_at DESC, sha256 DESC LIMIT ?",
-                (created_at, created_at, sha256, limit + 1),
-            )
-        else:
-            rows = self.db.query("SELECT * FROM assets ORDER BY created_at DESC, sha256 DESC LIMIT ?", (limit + 1,))
+            where.append("(created_at < ? OR (created_at = ? AND sha256 < ?))")
+            params += [created_at, created_at, sha256]
+        # Fixed clauses only; every value is a bound parameter.
+        filters = " WHERE " + " AND ".join(where) if where else ""
+        sql = f"SELECT * FROM assets{filters} ORDER BY created_at DESC, sha256 DESC LIMIT ?"  # noqa: S608
+        rows = self.db.query(sql, [*params, limit + 1])
         next_cursor = _encode_cursor(rows[limit - 1]["created_at"], rows[limit - 1]["sha256"]) if len(rows) > limit else None
-        return AssetList(items=[asset_from_row(row) for row in rows[:limit]], next_cursor=next_cursor)
+        return AssetList(items=[asset_from_row(row) for row in rows[:limit]], next_cursor=next_cursor, totals=library)
+
+    def update_asset(self, sha256: str, patch: AssetPatch) -> Asset:
+        """Mark or unmark the asset as a favourite."""
+        with self.db.transaction() as conn:
+            if conn.execute("SELECT 1 FROM assets WHERE sha256 = ?", (sha256,)).fetchone() is None:
+                raise NotFound(f"Asset {sha256} does not exist.")
+            if patch.favourite is not None:
+                conn.execute("UPDATE assets SET favourite = ? WHERE sha256 = ?", (int(patch.favourite), sha256))
+        return self.get_asset(sha256)
+
+    def poster_path(self, sha256: str) -> Path:
+        row = self.db.query_one("SELECT poster_sha256 FROM assets WHERE sha256 = ?", (sha256,))
+        if row is None:
+            raise NotFound(f"Asset {sha256} does not exist.")
+        if row["poster_sha256"] is None or not self.blobs.exists(row["poster_sha256"]):
+            raise NotFound(f"Asset {sha256} has no poster frame (yet).")
+        return self.blobs.path(row["poster_sha256"])
+
+    def make_posters(self, batch: int = posters.BATCH) -> int:
+        """Make the poster frames of videos that have none, newest first; returns how many were made. Without the engine's
+        ffmpeg (engine not ready) nothing happens and the videos stay pending; a file ffmpeg cannot read keeps the reason."""
+        with self._poster_lock:
+            rows = self.db.query(
+                "SELECT sha256 FROM assets WHERE media_type LIKE 'video/%' AND poster_sha256 IS NULL AND poster_error IS NULL "
+                "ORDER BY created_at DESC, sha256 DESC LIMIT ?",
+                (batch,),
+            )
+            made = 0
+            for row in rows:
+                sha256 = row["sha256"]
+                if not self.blobs.exists(sha256):
+                    continue
+                try:
+                    data = self._poster_maker(self.blobs.path(sha256))
+                except posters.PosterError as exc:
+                    self.db.execute("UPDATE assets SET poster_error = ? WHERE sha256 = ?", (str(exc), sha256))
+                    log.warning("No poster frame for asset %s: %s", sha256, exc)
+                    continue
+                if data is None:
+                    break
+                writer = self.blobs.writer()
+                try:
+                    writer.write(data)
+                    staged = writer.finish()
+                    with self.db.transaction() as conn:
+                        if conn.execute("SELECT 1 FROM assets WHERE sha256 = ?", (sha256,)).fetchone() is None:
+                            continue  # deleted meanwhile; the writer's file goes below
+                        poster = self.blobs.place(staged)
+                        conn.execute("UPDATE assets SET poster_sha256 = ? WHERE sha256 = ? AND poster_sha256 IS NULL", (poster, sha256))
+                    made += 1
+                finally:
+                    writer.discard()  # no-op once placed
+            return made
+
+    def _engine_poster(self, video: Path) -> bytes | None:
+        """The default poster maker: the engine environment's ffmpeg, or None while the engine is not ready."""
+        launch = self.provisioner.worker_launch()
+        ffmpeg = launch.wan2gp_root / FFMPEG_DIR / "ffmpeg.exe" if launch is not None else None
+        if ffmpeg is None or not ffmpeg.is_file():
+            return None
+        return posters.ffmpeg_poster(ffmpeg, video)
+
+    def _posters_soon(self) -> None:
+        """Make posters in the background, so a worker's completion does not wait for ffmpeg."""
+        if self._closed:
+            return
+        threading.Thread(target=self._make_posters_logged, name="posters", daemon=True).start()
+
+    def _make_posters_logged(self) -> None:
+        try:
+            self.make_posters()
+        except (sqlite3.Error, OSError):
+            log.exception("Making poster frames failed")
 
     def get_asset(self, sha256: str) -> Asset:
         row = self.db.query_one("SELECT * FROM assets WHERE sha256 = ?", (sha256,))
@@ -1579,7 +1688,16 @@ class Core:
             )
             # Assets made from it keep their provenance; only the link rows naming it as a parent go (its own ones cascade).
             conn.execute("DELETE FROM asset_parents WHERE parent_sha256 = ?", (sha256,))
+            poster = conn.execute("SELECT poster_sha256 FROM assets WHERE sha256 = ?", (sha256,)).fetchone()["poster_sha256"]
             conn.execute("DELETE FROM assets WHERE sha256 = ?", (sha256,))
+            if (
+                poster is not None
+                and not conn.execute("SELECT 1 FROM assets WHERE sha256 = ? OR poster_sha256 = ?", (poster, poster)).fetchone()
+            ):
+                try:
+                    self.blobs.remove(poster)
+                except OSError:
+                    log.warning("The poster frame of asset %s could not be deleted; it stays as an unused file.", sha256)
             if conn.execute("SELECT 1 FROM job_outputs WHERE sha256 = ?", (sha256,)).fetchone() is None:
                 try:
                     self.blobs.remove(sha256)  # last, under the database's lock: no upload of these bytes interleaves
@@ -1975,6 +2093,7 @@ class Core:
                     "UPDATE job_outputs SET position = ?, provenance = ? WHERE job_id = ? AND name = ?",
                     (position, provenance.model_dump_json(by_alias=True), job_id, output.name),
                 )
+            videos = any(self._uploaded_outputs(tx.conn, job_id)[o.name].media_type.startswith("video/") for o in completion.outputs)
             transition(
                 tx,
                 job_id,
@@ -1988,6 +2107,8 @@ class Core:
         if route.host_id == LOCAL_HOST_ID:
             self.models.mark_used(route.model_id, route.quant)
         self._restart_if_pending()
+        if videos:
+            self._posters_soon()
 
     def fail_job(self, worker_id: str, job_id: str, failure: JobFailure) -> None:
         if self._job_kind(job_id) == JobKind.BENCHMARK:
@@ -2041,6 +2162,7 @@ class Core:
                 self._restart_if_pending()  # a model change that waited for a job, should no job end report it
             except sqlite3.Error:
                 log.exception("Restarting the local worker after a model change failed")
+            await asyncio.to_thread(self._make_posters_logged)  # videos from before #141, or made while the engine was not ready
             await asyncio.sleep(interval)
 
 
@@ -2058,6 +2180,28 @@ def _merge_patch(target: Any, patch: Any) -> Any:
         else:
             result[key] = _merge_patch(result.get(key), value)
     return result
+
+
+HUMAN = "human"  # `made_by` of the Library: jobs and uploads of the web UI
+
+
+@dataclass(frozen=True)
+class LibraryQuery:
+    """Filters of the Library (#141); every one narrows the list."""
+
+    text: str | None = None  # words of the prompt, each a prefix
+    media: MediaKind | None = None
+    made_by: str | None = None  # `human`, or an agent's name
+    data_class: DataClass | None = None
+    favourite: bool = False
+    preset: str | None = None
+    cast: str | None = None
+
+
+def _fts_match(text: str) -> str | None:
+    """An FTS5 query that finds prompts holding every word of `text` (each as a prefix); None for text without words."""
+    words = re.findall(r"\w+", text)
+    return " AND ".join(f'"{word}"*' for word in words[:20]) if words else None
 
 
 def _refuse_benchmark_output(row: sqlite3.Row) -> None:

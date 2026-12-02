@@ -975,11 +975,29 @@ class Asset(Contract):
     job_id: str | None = None
     created_at: datetime
     provenance: Provenance
+    favourite: bool = False
+    poster: bool = Field(default=False, description="A video with a poster frame: GET /assets/{sha256}/poster serves it as a JPEG")
+
+
+class LibraryTotals(Contract):
+    count: int = Field(ge=0, description="Assets in the Library, whatever the filters")
+    size_bytes: int = Field(ge=0)
 
 
 class AssetList(Contract):
     items: list[Asset]
     next_cursor: str | None = None
+    totals: LibraryTotals | None = Field(default=None, description="The whole Library's size, for its header")
+
+
+class AssetPatch(Contract):
+    favourite: bool | None = None
+
+
+class MediaKind(StrEnum):
+    IMAGE = "image"
+    VIDEO = "video"
+    AUDIO = "audio"
 
 
 # --------------------------------------------------------------------------- hosts, approvals

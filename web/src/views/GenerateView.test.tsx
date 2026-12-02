@@ -135,6 +135,8 @@ const INPUT: Asset = {
   data_class: 'private',
   job_id: null,
   created_at: CREATED,
+  favourite: false,
+  poster: false,
   provenance: { schema: 'cinewright.provenance/1', asset: { sha256: INPUT_SHA, media_type: 'image/png', size_bytes: 2048 }, created_at: CREATED },
 };
 
@@ -147,6 +149,8 @@ function output(mediaType: string): Asset {
     data_class: 'private',
     job_id: JOB_ID,
     created_at: CREATED,
+    favourite: false,
+    poster: false,
     provenance: { schema: 'cinewright.provenance/1', asset: { sha256: OUTPUT_SHA, media_type: mediaType, size_bytes: 4096 }, created_at: CREATED },
   };
 }
