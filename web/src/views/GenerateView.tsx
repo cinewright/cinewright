@@ -30,6 +30,7 @@ import {
 import { Alternatives, applyPatch } from '../components/Alternatives';
 import { DATA_CLASSES, DataClassTag } from '../components/DataClassTag';
 import { ErrorBanner } from '../components/Feedback';
+import { GenerationStrip } from '../components/GenerationStrip';
 import { ImageInputField } from '../components/ImageInputField';
 import { JobPanel, jobAnnouncement, useTrackedJob } from '../components/JobPanel';
 import { Light } from '../components/StatusLight';
@@ -86,6 +87,14 @@ function asEstimate(error: unknown): Estimate | null {
   return error instanceof ApiError && error.infeasible ? { feasible: false, reasons: error.reasons, requires_approval: false } : null;
 }
 
+const ASPECTS: readonly (Schemas['Aspect'] | null)[] = [null, '16:9', '9:16', '1:1', '21:9'];
+const LENGTHS: readonly (number | null)[] = [null, 3, 5, 10];
+const TIERS: readonly { id: Schemas['QualityTier']; label: string; hint: string }[] = [
+  { id: 'draft', label: 'Draft', hint: 'For trying ideas' },
+  { id: 'balanced', label: 'Balanced', hint: 'The model default' },
+  { id: 'best', label: 'Best', hint: 'Higher resolution' },
+];
+
 /** The capabilities of each medium of Create (#143); the form offers only those of its medium. */
 const MEDIUM_CAPABILITIES: Record<'image' | 'video', ReadonlySet<Capability>> = {
   image: new Set<Capability>(['t2i', 'i2i']),
@@ -119,6 +128,8 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
   const [aspect, setAspect] = useState<Schemas['Aspect'] | null>(null);
   const [startError, setStartError] = useState<unknown>();
   const lastSubmitted = useRef<JobRequest | null>(null);
+  const [count, setCount] = useState(1);
+  const [generationId, setGenerationId] = useState<string | null>(null);
   const tracked = useTrackedJob();
   // True after a user edit; a snap caused by a route change clears it, so that snap cannot start another one.
   const snapArmed = useRef(true);
@@ -159,6 +170,13 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
   );
   const limits = limitsEntry?.limits ?? null;
   const grid = useMemo(() => (limits ? frameGrid(limits) : null), [limits]);
+  // Length buttons: seconds at the model's frame rate, snapped to its frame grid; empty while no model is known.
+  const lengthFrames = (seconds: number): string => {
+    const rate = Number(fps) || limits?.fps?.[0];
+    return grid && rate ? String(snapFrames(seconds * rate + 1, grid)) : '';
+  };
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const engineName = estimate.status === 'done' && estimate.estimate.route ? (modelOptions.find((m) => m.id === estimate.estimate.route?.model_id)?.name ?? estimate.estimate.route.model_id) : '';
 
   const seed = parseSeed(seedText);
   const frames = parseFrames(framesText);
@@ -189,7 +207,7 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
       params,
       quality, // tier picker and variations arrive with the Create workspace (#144)
       aspect,
-      count: 1,
+      count,
     };
   }, [
     trimmedPrompt,
@@ -207,11 +225,22 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
     image,
     quality,
     aspect,
+    count,
   ]);
 
   // Remix (the request that made a Library asset, with a new seed) or Animate (an image as the start of image-to-video):
   // fill the form once from the hash the Library links to. The image comes from the Library, not from a file.
   useEffect(() => {
+    // Home hands its prompt and chips over as `?prompt=&quality=&aspect=&capability=` (#145).
+    const query = new URLSearchParams(window.location.hash.split('?')[1] ?? '');
+    const handed = query.get('prompt');
+    if (handed) setPrompt(handed);
+    const tier = query.get('quality');
+    if (tier && TIERS.some((item) => item.id === tier)) setQuality(tier as Schemas['QualityTier']);
+    const shape = query.get('aspect');
+    if (shape && ASPECTS.includes(shape as Schemas['Aspect'])) setAspect(shape as Schemas['Aspect']);
+    const wanted = query.get('capability');
+    if (wanted && wanted in CAPABILITIES) setCapability(wanted as Capability);
     const { remix, animate } = startFrom();
     if (!remix && !animate) return;
     const controller = new AbortController();
@@ -255,7 +284,7 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
     setEstimate({ status: 'loading' });
     const timer = window.setTimeout(() => {
       api
-        .estimate(request, controller.signal)
+        .estimate(request, controller.signal, true)
         .then((result) => {
           setEstimate({ status: 'done', estimate: result });
           if (result.feasible && result.route) setRouted({ capability: request.capability, modelId: result.route.model_id });
@@ -387,7 +416,10 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
     tracked.begin();
     api
       .submitJob(sent)
-      .then(tracked.track)
+      .then((job) => {
+        setGenerationId((sent.count ?? 1) > 1 ? job.generation_id : null);
+        tracked.track(job);
+      })
       .catch((error: unknown) => {
         tracked.abandon();
         const infeasible = asEstimate(error);
@@ -410,71 +442,34 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
   return (
     <div className="view">
       <header className="view__head">
-        <h1 className="view__title">Generate</h1>
+        <div>
+          <h1 className="view__title">Create</h1>
+          <p className="cw-muted">Settings on the left, the prompt and results on the right. Every result can be remixed.</p>
+        </div>
+        <nav className="seg" aria-label="Medium">
+          {(['image', 'video', 'audio'] as const).map((value) => (
+            <a key={value} href={`#/create/${value}`} aria-current={(medium ?? 'video') === value ? 'page' : undefined}>
+              {value[0]?.toUpperCase() + value.slice(1)}
+            </a>
+          ))}
+        </nav>
       </header>
 
       {capabilities.error ? <ErrorBanner title="Could not load capabilities" error={capabilities.error} /> : null}
       {models.error ? <ErrorBanner title="Could not load models" error={models.error} /> : null}
       {startError ? <ErrorBanner title="Could not start from the Library asset" error={startError} /> : null}
 
-      <div className="generate">
-        <form className="panel stack" onSubmit={submit} noValidate>
-          <label className="cw-field">
-            <span className="cw-field__label">Prompt</span>
-            <textarea
-              className="cw-input prompt-input"
-              value={prompt}
-              maxLength={4000}
-              rows={4}
-              placeholder="Harbour at night, fog, neon reflections"
-              onChange={(e) => edit(setPrompt)(e.target.value)}
-            />
-            <span className="cw-field__hint">Translated into the model's prompt dialect.</span>
-          </label>
-
-          <div className="form-row">
-            <label className="cw-field">
-              <span className="cw-field__label">Capability</span>
-              <select
-                className="cw-select cw-input--mono"
-                value={selectedCapability}
-                onChange={(e) => changeCapability(e.target.value as Capability)}
-              >
-                {capabilityOptions.map((cap) => (
-                  <option key={cap} value={cap}>
-                    {cap}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="cw-field field-grow">
-              <span className="cw-field__label">Model</span>
-              <select className="cw-select" value={pinned} onChange={(e) => edit(setModelId)(e.target.value)}>
-                <option value="">Router chooses</option>
-                {modelOptions.map((model) => (
-                  <option key={model.id} value={model.id}>
-                    {model.name}
-                  </option>
-                ))}
-              </select>
-              <span className="cw-field__hint">Pin a model or let the router pick one.</span>
-            </label>
-          </div>
-
-          <fieldset className="choice">
-            <legend className="cw-field__label">Data class</legend>
-            <div className="choice__options">
-              {DATA_CLASS_ORDER.map((value) => (
-                <label key={value} className="choice__option">
-                  <input type="radio" name="data-class" value={value} checked={dataClass === value} onChange={() => edit(setDataClass)(value)} />
-                  <DataClassTag value={value} />
-                </label>
-              ))}
+      <form className="create" onSubmit={submit} noValidate>
+        <aside className="panel stack create__settings" aria-label="Settings">
+          <div className="cw-field">
+            <span className="cw-field__label">Engine</span>
+            <div className="pick">
+              <span className="pick__text">
+                <span className="text-label">{pinned ? (modelOptions.find((m) => m.id === pinned)?.name ?? pinned) : `Auto${engineName ? ` · ${engineName}` : ''}`}</span>
+                <span className="text-caption cw-muted">{pinned ? 'Pinned in Advanced' : 'Auto picks the best fit for these settings'}</span>
+              </span>
             </div>
-            <span className="cw-field__hint">{DATA_CLASSES[dataClass].hint}</span>
-          </fieldset>
-
+          </div>
           {needsImage ? (
             <ImageInputField
               label={imageLabel}
@@ -486,117 +481,240 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
             />
           ) : null}
 
-          <div className="stack stack--tight">
-            <div className="form-row">
-              <label className="cw-field">
-                <span className="cw-field__label">Resolution</span>
-                <select
-                  className="cw-select cw-input--mono"
-                  value={resolution}
-                  disabled={!limits}
-                  onChange={(e) => edit(setResolution)(e.target.value)}
-                >
-                  <option value="">Model default</option>
-                  {(limits?.resolutions ?? []).map((value) => (
-                    <option key={value} value={value}>
-                      {value}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              {stillImage ? null : (
-                <>
-                  <label className="cw-field" data-invalid={framesBlocker ? 'true' : undefined}>
-                    <span className="cw-field__label" id={framesLabel}>
-                      Frames
+          <fieldset className="choice">
+            <legend className="cw-field__label">Aspect ratio</legend>
+            <div className="seg">
+              {ASPECTS.map((value) => (
+                <button key={value ?? 'auto'} type="button" aria-pressed={aspect === value} onClick={() => edit(setAspect)(value)}>
+                  {value ?? 'Model'}
+                </button>
+              ))}
+            </div>
+          </fieldset>
+          {stillImage ? null : (
+            <fieldset className="choice">
+              <legend className="cw-field__label">Length</legend>
+              <div className="seg">
+                {LENGTHS.map((seconds) => {
+                  const value = seconds === null ? '' : lengthFrames(seconds);
+                  return (
+                    <button
+                      key={seconds ?? 'default'}
+                      type="button"
+                      disabled={seconds !== null && value === ''}
+                      aria-pressed={framesText === value}
+                      onClick={() => edit(setFramesText)(value)}
+                    >
+                      {seconds === null ? 'Model' : `${seconds} s`}
+                    </button>
+                  );
+                })}
+              </div>
+            </fieldset>
+          )}
+          <fieldset className="choice">
+            <legend className="cw-field__label">Quality</legend>
+            <div className="tiers">
+              {TIERS.map((tier) => {
+                const tierEstimate = estimate.status === 'done' ? estimate.estimate.tiers?.find((t) => t.quality === tier.id) : undefined;
+                return (
+                  <label key={tier.id} className="tier" data-checked={quality === tier.id ? 'true' : undefined}>
+                    <input type="radio" name="quality" value={tier.id} checked={quality === tier.id} onChange={() => edit(setQuality)(tier.id)} />
+                    <span className="tier__text">
+                      <span className="text-label">{tier.label}</span>
+                      <span className="text-caption cw-muted">{tierEstimate?.params?.resolution ?? tier.hint}</span>
                     </span>
-                    <input
-                      aria-labelledby={framesLabel}
-                      aria-describedby={framesHint}
-                      className="cw-input cw-input--mono number-input"
-                      type="number"
-                      inputMode="numeric"
-                      value={framesText}
-                      min={grid?.min}
-                      max={grid?.max ?? undefined}
-                      step={grid?.step}
-                      disabled={!limits}
-                      aria-invalid={framesBlocker !== null}
-                      onChange={(e) => {
-                        setFramesUnreadable(e.target.validity.badInput);
-                        edit(setFramesText)(e.target.value);
-                      }}
-                      onBlur={commitFrames}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') commitFrames();
-                      }}
-                    />
-                    <span className="cw-field__hint" id={framesHint}>
-                      {grid ? `${describeGrid(grid)}; empty = model default` : 'Empty = model default'}
-                    </span>
+                    <span className="text-value">{tierEstimate ? (tierEstimate.feasible ? formatDuration(tierEstimate.eta_seconds) : "Won't run") : DASH}</span>
                   </label>
+                );
+              })}
+            </div>
+            <span className="cw-field__hint">Times are measured on this PC by calibration; a dash means not measured yet.</span>
+          </fieldset>
+          <label className="cw-field">
+            <span className="cw-field__label">Variations</span>
+            <select className="cw-select" value={count} onChange={(e) => edit(setCount)(Number(e.target.value))}>
+              {[1, 2, 3, 4].map((n) => (
+                <option key={n} value={n}>
+                  {n === 1 ? '1 result' : `${n} variations, consecutive seeds`}
+                </option>
+              ))}
+            </select>
+          </label>
+          <details className="advanced" open={advancedOpen} onToggle={(e) => setAdvancedOpen((e.currentTarget as HTMLDetailsElement).open)}>
+            <summary>Advanced: model, data class, resolution, seed</summary>
+            <div className="stack">
+              <div className="form-row">
+                <label className="cw-field">
+                  <span className="cw-field__label">Capability</span>
+                  <select
+                    className="cw-select cw-input--mono"
+                    value={selectedCapability}
+                    onChange={(e) => changeCapability(e.target.value as Capability)}
+                  >
+                    {capabilityOptions.map((cap) => (
+                      <option key={cap} value={cap}>
+                        {cap}
+                      </option>
+                    ))}
+                  </select>
+                </label>
 
+                <label className="cw-field field-grow">
+                  <span className="cw-field__label">Model</span>
+                  <select className="cw-select" value={pinned} onChange={(e) => edit(setModelId)(e.target.value)}>
+                    <option value="">Router chooses</option>
+                    {modelOptions.map((model) => (
+                      <option key={model.id} value={model.id}>
+                        {model.name}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="cw-field__hint">Pin a model or let the router pick one.</span>
+                </label>
+              </div>
+
+              <fieldset className="choice">
+                <legend className="cw-field__label">Data class</legend>
+                <div className="choice__options">
+                  {DATA_CLASS_ORDER.map((value) => (
+                    <label key={value} className="choice__option">
+                      <input type="radio" name="data-class" value={value} checked={dataClass === value} onChange={() => edit(setDataClass)(value)} />
+                      <DataClassTag value={value} />
+                    </label>
+                  ))}
+                </div>
+                <span className="cw-field__hint">{DATA_CLASSES[dataClass].hint}</span>
+              </fieldset>
+
+              <div className="stack stack--tight">
+                <div className="form-row">
                   <label className="cw-field">
-                    <span className="cw-field__label">Frame rate</span>
-                    <select className="cw-select cw-input--mono" value={fps} disabled={!limits} onChange={(e) => edit(setFps)(e.target.value)}>
+                    <span className="cw-field__label">Resolution</span>
+                    <select
+                      className="cw-select cw-input--mono"
+                      value={resolution}
+                      disabled={!limits}
+                      onChange={(e) => edit(setResolution)(e.target.value)}
+                    >
                       <option value="">Model default</option>
-                      {(limits?.fps ?? []).map((value) => (
-                        <option key={value} value={String(value)}>
-                          {value} fps
+                      {(limits?.resolutions ?? []).map((value) => (
+                        <option key={value} value={value}>
+                          {value}
                         </option>
                       ))}
                     </select>
                   </label>
-                </>
-              )}
+
+                  {stillImage ? null : (
+                    <>
+                      <label className="cw-field" data-invalid={framesBlocker ? 'true' : undefined}>
+                        <span className="cw-field__label" id={framesLabel}>
+                          Frames
+                        </span>
+                        <input
+                          aria-labelledby={framesLabel}
+                          aria-describedby={framesHint}
+                          className="cw-input cw-input--mono number-input"
+                          type="number"
+                          inputMode="numeric"
+                          value={framesText}
+                          min={grid?.min}
+                          max={grid?.max ?? undefined}
+                          step={grid?.step}
+                          disabled={!limits}
+                          aria-invalid={framesBlocker !== null}
+                          onChange={(e) => {
+                            setFramesUnreadable(e.target.validity.badInput);
+                            edit(setFramesText)(e.target.value);
+                          }}
+                          onBlur={commitFrames}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') commitFrames();
+                          }}
+                        />
+                        <span className="cw-field__hint" id={framesHint}>
+                          {grid ? `${describeGrid(grid)}; empty = model default` : 'Empty = model default'}
+                        </span>
+                      </label>
+
+                      <label className="cw-field">
+                        <span className="cw-field__label">Frame rate</span>
+                        <select className="cw-select cw-input--mono" value={fps} disabled={!limits} onChange={(e) => edit(setFps)(e.target.value)}>
+                          <option value="">Model default</option>
+                          {(limits?.fps ?? []).map((value) => (
+                            <option key={value} value={String(value)}>
+                              {value} fps
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </>
+                  )}
+                </div>
+                <p className="cw-field__hint">{limitsNote}</p>
+              </div>
+
+              <div className="form-row">
+                <label className="cw-field">
+                  <span className="cw-field__label">Priority</span>
+                  <select className="cw-select" value={priority} onChange={(e) => edit(setPriority)(e.target.value as Priority)}>
+                    <option value="interactive">Interactive</option>
+                    <option value="batch">Batch</option>
+                  </select>
+                  <span className="cw-field__hint">Interactive jobs run first and interrupt a running batch job, which starts again later.</span>
+                </label>
+
+                <label className="cw-field" data-invalid={seed === undefined ? 'true' : undefined}>
+                  <span className="cw-field__label">Seed</span>
+                  <input
+                    className="cw-input cw-input--mono seed-input"
+                    inputMode="numeric"
+                    value={seedText}
+                    placeholder="2814033"
+                    onChange={(e) => edit(setSeedText)(e.target.value)}
+                    aria-invalid={seed === undefined}
+                  />
+                  <span className="cw-field__hint">{seed === undefined ? 'Whole number, 0 or more' : 'Empty = random'}</span>
+                </label>
+              </div>
+
             </div>
-            <p className="cw-field__hint">{limitsNote}</p>
+          </details>
+        </aside>
+        <div className="stack create__main">
+          <div className="panel stack composer">
+              <label className="cw-field">
+                <span className="cw-field__label">Prompt</span>
+                <textarea
+                  className="cw-input prompt-input"
+                  value={prompt}
+                  maxLength={4000}
+                  rows={4}
+                  placeholder="Harbour at night, fog, neon reflections"
+                  onChange={(e) => edit(setPrompt)(e.target.value)}
+                />
+                <span className="cw-field__hint">Translated into the model's prompt dialect.</span>
+              </label>
+
+              {submitError ? <ErrorBanner title="The job was not submitted" error={submitError} /> : null}
+
+              <div>
+                <button type="submit" className="cw-btn cw-btn--primary" disabled={blocker !== null}>
+                  {blocker === null ? <Play strokeWidth={1.5} aria-hidden="true" /> : null}
+                  {blocker ?? 'Generate'}
+                </button>
+              </div>
           </div>
-
-          <div className="form-row">
-            <label className="cw-field">
-              <span className="cw-field__label">Priority</span>
-              <select className="cw-select" value={priority} onChange={(e) => edit(setPriority)(e.target.value as Priority)}>
-                <option value="interactive">Interactive</option>
-                <option value="batch">Batch</option>
-              </select>
-              <span className="cw-field__hint">Interactive jobs run first and interrupt a running batch job, which starts again later.</span>
-            </label>
-
-            <label className="cw-field" data-invalid={seed === undefined ? 'true' : undefined}>
-              <span className="cw-field__label">Seed</span>
-              <input
-                className="cw-input cw-input--mono seed-input"
-                inputMode="numeric"
-                value={seedText}
-                placeholder="2814033"
-                onChange={(e) => edit(setSeedText)(e.target.value)}
-                aria-invalid={seed === undefined}
-              />
-              <span className="cw-field__hint">{seed === undefined ? 'Whole number, 0 or more' : 'Empty = random'}</span>
-            </label>
-          </div>
-
-          {submitError ? <ErrorBanner title="The job was not submitted" error={submitError} /> : null}
-
-          <div>
-            <button type="submit" className="cw-btn cw-btn--primary" disabled={blocker !== null}>
-              {blocker === null ? <Play strokeWidth={1.5} aria-hidden="true" /> : null}
-              {blocker ?? 'Generate'}
-            </button>
-          </div>
-        </form>
-
-        <div className="stack">
           <EstimatePanel state={estimate} hasRequest={request !== null} hint={requestHint} onAlternative={runAlternative(request)} />
           {/* Present before any job, so the first announcement ("Job queued") is read. */}
           <p className="sr-only" role="status">
             {tracked.job ? jobAnnouncement(tracked.job) : ''}
           </p>
           {tracked.job ? <JobPanel job={tracked.job} onAlternative={runAlternative(lastSubmitted.current)} /> : null}
+          {generationId ? <GenerationStrip key={generationId} generationId={generationId} /> : null}
         </div>
-      </div>
+      </form>
     </div>
   );
 }
