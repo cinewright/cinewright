@@ -559,6 +559,27 @@ def test_an_engine_failure_during_a_requested_stop_is_reported_as_the_engine_s_e
     assert "memory" in error.message
 
 
+class AbortFailingAdapter(MockAdapter):
+    """An engine whose stop goes wrong: a cancelled job ends `failed` / `engine_failed`, as an aborted Wan2GP call may."""
+
+    def cancel(self, engine_job_id: str) -> None:
+        record = self._record(engine_job_id)
+        record.cancel.set()
+        threading.Timer(0.05, self._update, args=(record,), kwargs={"state": "failed", "error_code": "engine_failed"}).start()
+
+    def status(self, engine_job_id: str) -> EngineStatus:
+        status = super().status(engine_job_id)
+        return status if status.state != "cancelled" else dataclasses.replace(status, state="running")  # until it fails
+
+
+def test_a_stop_that_ends_in_the_catch_all_engine_failure_is_still_reported_as_the_stop(core, tmp_path):
+    core.preempt_on_events = True
+    core.queue.append(make_job(params={"steps": 200}))
+    _, thread, _ = start_loop(core, tmp_path, adapter=AbortFailingAdapter(step_seconds=0.02), once=True)
+    wait_closed(core, thread)
+    assert [(f.error.code, f.error.retryable) for f in core.failed] == [("preempted", True)]  # requeued, not failed
+
+
 def test_engine_failure_is_reported_with_its_code(core, tmp_path):
     core.queue.append(make_job(params={"steps": 4, "extra": {"mock_fail": "oom"}}))
     _, thread, _ = start_loop(core, tmp_path, once=True)

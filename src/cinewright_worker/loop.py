@@ -17,7 +17,7 @@ running step; with steps shorter than that bound, several more). A request that 
 `prepare` blocks (through the heartbeat thread, or a heartbeat the worker sends after a `prepare`
 longer than `event_interval`) fails the job before `submit`, so the engine never loads its model. When
 the engine fails on its own (`oom`) before a requested stop takes effect, that error is reported, not
-the stop. A benchmark job
+the stop. The interactive job still waits until `prepare` returns. A benchmark job
 (calibration, `kind` `benchmark`) runs the same way, but uploads nothing: it completes with the
 measurements of `benchmark.BenchmarkProbe` and its peak VRAM, is polled at least every
 `benchmark.POLL_INTERVAL_S` so the probe times fast steps, and is stopped and failed with code
@@ -73,6 +73,8 @@ _MIB = 1024 * 1024
 CANCELLED = ("cancelled", "The job was cancelled on request.", False)
 WORKER_STOPPED = ("worker_stopped", "The worker stopped before the job finished; the job can run again.", True)
 PREEMPTED = ("preempted", "The batch job made way for an interactive job; it runs again from the start.", True)
+# Engine error codes that do not name a cause of their own; they never replace a requested stop in the report.
+UNSPECIFIC_ENGINE_CODES = (None, "", "cancelled", "engine_failed")
 
 
 class LeaseLost(Exception):
@@ -351,10 +353,11 @@ class WorkerLoop:
             if probe is not None:
                 return self._finish_benchmark(job, probe)
             return self._finish(job, engine_job_id, status.accepted_extra)
-        engine_error = status.state == "failed" and status.error_code not in (None, "", CANCELLED[0])
+        engine_error = status.state == "failed" and status.error_code not in UNSPECIFIC_ENGINE_CODES
         if not engine_error and (status.state == "cancelled" or reason is not None):
             # A failure of the engine's own (`oom`) that ended the job before a requested stop took effect is reported as
             # it is, not as the stop: a preempted benchmark would otherwise lose its `wont_run` and run again for nothing.
+            # The catch-all `engine_failed` may be the stop itself going wrong (an aborted Wan2GP call), so it does not.
             code, message, retryable = reason or CANCELLED
             return self._fail(job, code, message, retryable=retryable)
         self._fail(job, status.error_code or "engine_failed", status.error_message or "The engine failed without a message.")
