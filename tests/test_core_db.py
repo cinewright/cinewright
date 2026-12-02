@@ -117,7 +117,7 @@ def test_migration_0008_indexes_the_prompts_of_existing_assets_and_keeps_the_ind
             "VALUES (?, 'image/png', 1, 'private', ?, '2026-12-01T00:00:00Z')"
         )
         db.execute(insert, ("a" * 64, json.dumps({"prompt": "A lighthouse at dusk"})))
-        assert db.migrate() == ["0008_library_index"]
+        assert db.migrate() == ["0008_library_index", "0009_retry_backoff"]
         db.execute(insert, ("b" * 64, json.dumps({"prompt": "Red coupé at sunset"})))
         db.execute(insert, ("c" * 64, json.dumps({})))  # an upload has no prompt
 
