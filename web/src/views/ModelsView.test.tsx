@@ -572,6 +572,8 @@ function recommendation(hostId: string, hostName: string, variant: 'int8' | 'bf1
     free_disk_bytes: 812.5 * GiB,
     free_disk_measured: hostId === 'local',
     shortfall_bytes: 0,
+    quota_bytes: null,
+    quota_shortfall_bytes: 0,
   };
 }
 

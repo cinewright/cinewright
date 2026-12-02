@@ -1,12 +1,13 @@
 // Recommended models for this computer (GET /recommendations, #44), the third step of the Setup view's first start: what
 // suits the hardware per capability and why, the total download and the free disk, and one primary button that installs
-// them all. Too little free disk names the shortfall and starts nothing. Install progress follows `model` events; once
-// calibration measured a recommended model, its result replaces "Recommended (not measured)".
+// them all once the engine is set up. Too little free disk, or a model store quota too small for them, names the
+// shortfall and starts nothing. Install progress follows `model` events; once calibration measured a recommended model,
+// its result replaces "Recommended (not measured)".
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { api, type CalibrationResult, type HostRecommendation, type ModelInstall, type Schemas } from '../api/client';
-import { useSystemEvents } from '../api/events';
+import { useEventsConnected, useSystemEvents } from '../api/events';
 import { DASH, formatBytes } from '../lib/format';
 import type { ApiState } from '../lib/useApi';
 import { CapabilityChip } from './DataClassTag';
@@ -15,6 +16,9 @@ import { bestResult } from './ModelCard';
 import { Light, PendingLight, StatusLight } from './StatusLight';
 
 type Install = HostRecommendation['installs'][number];
+/** The latest `model` event of an install, or an install this view just started; `fresh` while the recommendation has not
+ * loaded since. */
+type Live = { install: ModelInstall; fresh: boolean };
 
 const ENDED: ReadonlySet<Schemas['InstallState']> = new Set(['installed', 'failed', 'absent']);
 const keyOf = (modelId: string, quant: string) => `${modelId}/${quant}`;
@@ -24,34 +28,42 @@ export function recommendationPending(recommendation: HostRecommendation | undef
   return (recommendation?.installs ?? []).some((install) => !install.installed);
 }
 
-/** The latest `model` event is newer than the recommendation, which knows installs that run or wait for another download. */
-function stateOf(install: Install, live: ModelInstall | undefined): Schemas['InstallState'] {
-  return install.installed ? 'installed' : (live?.install_state ?? install.install_state ?? 'absent');
+/** A `model` event (or an install this view just started) since the recommendation last loaded is newer than it. Once
+ * the recommendation loads again, its state wins: it knows installs that run or wait for another download and send no
+ * event, such as one retried after a failure, and installs whose end the view missed. */
+function stateOf(install: Install, live: Live | undefined): Schemas['InstallState'] {
+  if (install.installed) return 'installed';
+  return live?.fresh ? live.install.install_state : (install.install_state ?? 'absent');
 }
 
-function InstallStatus({ install, live }: { install: Install; live: ModelInstall | undefined }) {
+function InstallStatus({ install, live }: { install: Install; live: Live | undefined }) {
   const state = stateOf(install, live);
+  // The failure's reason and the download's progress come from the event, while it says the same as the state shown.
+  const event = live?.install.install_state === state ? live.install : undefined;
   if (state === 'installed') return <Light state="ok" word="Installed" />;
-  if (state === 'failed') return <Light state="fail" word="Install failed" detail={live?.error?.message ?? null} />;
+  if (state === 'failed') return <Light state="fail" word="Install failed" detail={event?.error?.message ?? null} />;
   if (state === 'downloading') {
-    const percent = live?.progress?.percent;
+    const percent = event?.progress?.percent;
     return <PendingLight word={percent != null ? `Downloading · ${Math.round(percent)} %` : 'Downloading'} />;
   }
   return <span className="cw-status cw-muted">Not installed</span>;
 }
 
 /** `state` is GET /recommendations; `hostId` names the local host; `results` are the calibration results, which replace
- * the recommendation once they exist; only the host's own results count. */
+ * the recommendation once they exist; only the host's own results count. `engineReady`: installing waits for the engine
+ * setup, the step before it, which checks each model against the engine. */
 export function RecommendedModels({
   state,
   hostId,
   results,
+  engineReady,
 }: {
   state: ApiState<Schemas['RecommendationList']>;
   hostId: string;
   results: CalibrationResult[];
+  engineReady: boolean;
 }) {
-  const [live, setLive] = useState<ReadonlyMap<string, ModelInstall>>(new Map());
+  const [live, setLive] = useState<ReadonlyMap<string, Live>>(new Map());
   const [installing, setInstalling] = useState(false);
   const [installError, setInstallError] = useState<unknown>();
   const recommendation = state.data?.items.find((item) => item.host_id === hostId);
@@ -60,10 +72,25 @@ export function RecommendedModels({
   useSystemEvents((event) => {
     const install = event.kind === 'model' ? event.model : null;
     if (!install) return;
-    setLive((current) => new Map(current).set(keyOf(install.model_id, install.quant), install));
+    setLive((current) => new Map(current).set(keyOf(install.model_id, install.quant), { install, fresh: true }));
     // Installed state, the download left to do and free disk change when an install ends.
     if (ENDED.has(install.install_state)) reload();
   });
+
+  // A loaded recommendation is newer than the events before it: an install retried after a failure may wait behind
+  // another download and send no event, so its old `failed` must not outlive the answer that says `downloading`.
+  useEffect(() => {
+    setLive((current) => new Map([...current].map(([key, entry]) => [key, { ...entry, fresh: false }])));
+  }, [state.data]);
+
+  // `model` events are never replayed, so an install may have ended while the stream was closed: load it again.
+  const connected = useEventsConnected();
+  const wasConnected = useRef(connected);
+  useEffect(() => {
+    const opened = connected && !wasConnected.current;
+    wasConnected.current = connected;
+    if (opened) reload();
+  }, [connected]);
 
   const liveOf = (install: Install) => live.get(keyOf(install.model_id, install.quant));
   // An install that runs, or waits behind another download, needs no new request.
@@ -72,14 +99,21 @@ export function RecommendedModels({
     return state !== 'installed' && state !== 'downloading';
   });
   const shortfall = recommendation?.shortfall_bytes ?? 0;
+  const quotaShortfall = recommendation?.quota_shortfall_bytes ?? 0;
+  const blocked = shortfall > 0 || quotaShortfall > 0 || !engineReady;
 
   const installAll = async () => {
-    if (!recommendation || shortfall > 0) return;
+    if (!recommendation || blocked) return;
     setInstalling(true);
     setInstallError(undefined);
     try {
-      // Each install is checked and started in the background (202); its progress follows as `model` events.
-      for (const install of toInstall) await api.installModel(install.model_id, install.quant);
+      // Each install is checked and started in the background (202); its progress follows as `model` events. Until the
+      // recommendation loads again, an accepted install counts as downloading, so the button does not offer it again.
+      for (const install of toInstall) {
+        await api.installModel(install.model_id, install.quant);
+        const started: ModelInstall = { model_id: install.model_id, quant: install.quant, install_state: 'downloading' };
+        setLive((current) => new Map(current).set(keyOf(install.model_id, install.quant), { install: started, fresh: true }));
+      }
     } catch (error) {
       setInstallError(error);
     } finally {
@@ -175,13 +209,31 @@ export function RecommendedModels({
               }
             />
           ) : null}
+          {quotaShortfall > 0 && recommendation.quota_bytes != null ? (
+            <ErrorBanner
+              title="The recommended models exceed the model store quota"
+              error={
+                `The recommended models need ${formatBytes(recommendation.quota_bytes + quotaShortfall)}, and the model store quota is ` +
+                `${formatBytes(recommendation.quota_bytes)}. Raise the quota in Settings by ${formatBytes(quotaShortfall)} or remove ` +
+                'it, then check again: otherwise installing one recommended model would remove another. Nothing was downloaded.'
+              }
+              action={
+                <button type="button" className="cw-btn cw-btn--secondary cw-btn--sm" onClick={reload}>
+                  Check again
+                </button>
+              }
+            />
+          ) : null}
           {installError ? <ErrorBanner title="Could not install the recommended models" error={installError} /> : null}
 
           {toInstall.length > 0 ? (
             <div className="form-actions">
-              <button type="button" className="cw-btn cw-btn--primary" onClick={() => void installAll()} disabled={installing || shortfall > 0}>
+              <button type="button" className="cw-btn cw-btn--primary" onClick={() => void installAll()} disabled={installing || blocked}>
                 {installing ? 'Starting installs' : 'Install recommended models'}
               </button>
+              {!engineReady ? (
+                <p className="text-caption cw-muted">Installing starts once the engine above is set up: each model is checked against it.</p>
+              ) : null}
             </div>
           ) : null}
           {recommendation.installs.length > 0 && !recommendationPending(recommendation) ? (

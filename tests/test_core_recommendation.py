@@ -15,7 +15,7 @@ from conftest import API, BASE_URL, no_network
 from fastapi.testclient import TestClient
 from test_core_modelstore import Env, fixture_registry
 
-from cinewright.api.schemas import Capability, HardwareProfile, HostRecommendation, InstallState, RecommendationList
+from cinewright.api.schemas import Capability, HardwareProfile, HostRecommendation, InstallState, RecommendationList, SettingsPatch
 from cinewright.app import create_app
 from cinewright.config import Config
 from cinewright.core.clock import to_iso
@@ -93,16 +93,39 @@ def test_16_gb_vram_with_64_gb_ram_gets_the_largest_quantizations_and_the_int8_t
     assert rec.shortfall_bytes == 0 and rec.free_disk_bytes == PLENTY and rec.free_disk_measured
 
 
-def test_8_gb_vram_with_32_gb_ram_gets_quantizations_that_fit_the_ram_with_offloading():
+def test_8_gb_vram_with_32_gb_ram_counts_the_offloaded_text_encoder_against_the_ram():
     rec = run("rtx-8gb-ram-32gb")
 
-    # LTX-2.3 bf16 needs more RAM than 32 GB with the reserve, so the largest GGUF that fits, Q8_0 (19.2 GB), runs offloaded.
-    assert choices(rec) == {"t2i": (Z_IMAGE, "bf16", True), "t2v": (LTX, "Q8_0", True), "i2v": (LTX, "Q8_0", True)}
-    assert "Larger quantizations need more memory than this host has: bf16 (35.4 GB)" in reasons(rec)["t2v"]
+    # Offloaded weights share the RAM with the text encoder. Even LTX-2.3 Q4_K_M (12.1 GB) with its int8 Gemma 3 text
+    # encoder (12.3 GB) leaves less than the 8 GB reserve of the 31.8 GB, and so do both Wan 2.2 int8 quantizations, so
+    # no video model is recommended; Z-Image bf16 (11.5 GB) with its int8 Qwen3 text encoder (4.1 GB) runs offloaded.
+    assert choices(rec) == {"t2i": (Z_IMAGE, "bf16", True), "t2v": (None, None, False), "i2v": (None, None, False)}
     assert "8.0 GB of VRAM" in reasons(rec)["t2i"] and "31.8 GB of RAM" in reasons(rec)["t2i"]
+    assert "with the text encoder (4.1 GB)" in reasons(rec)["t2i"]
+    assert reasons(rec)["t2v"] == (
+        "No model that offers t2v is expected to run here: even its smallest quantization needs more than the 8.0 GB of VRAM, "
+        "or more than the 31.8 GB of RAM together with its text encoder, with room to spare."
+    )
     assert rec.text_encoder_variant == "int8"
     assert "8.0 GB of VRAM" in rec.text_encoder_reason
-    assert rec.download_bytes == download(Registry.load(), [(LTX, "Q8_0"), (Z_IMAGE, "bf16")], "int8")
+    assert rec.download_bytes == download(Registry.load(), [(Z_IMAGE, "bf16")], "int8")
+
+
+def test_offloading_needs_the_weights_and_the_text_encoder_in_ram_with_the_reserve():
+    registry = Registry.load()
+    q4 = next(q for q in registry.get(LTX).quantizations if q.id == "Q4_K_M")
+    weights = sum(f.size_bytes for f in q4.files) // MIB
+    encoder = max(f.size_bytes for c in registry.requirements(LTX) for f in c.files if f.variant == "int8") // MIB
+    ram = weights + encoder + 8 * 1024  # exactly LTX-2.3 Q4_K_M with the int8 text encoder and the 8 GB reserve
+    host = profile("rtx-8gb-ram-32gb")
+
+    def video(ram_mb: int) -> tuple[str | None, str | None, bool]:
+        changed = host.model_copy(update={"ram_total_mb": ram_mb})
+        rec = recommend(changed, registry, host_name="Local", country="DE", free_disk_bytes=PLENTY, free_disk_measured=True)
+        return choices(rec)["t2v"]
+
+    assert video(ram) == (LTX, "Q4_K_M", True)
+    assert video(ram - 1) == (None, None, False)
 
 
 def test_without_a_gpu_nothing_is_recommended_and_int8_applies():
@@ -133,7 +156,11 @@ def test_a_chosen_text_encoder_variant_sizes_the_download():
     rec = run("rtx-16gb-ram-64gb", stored_variant="bf16")
 
     assert rec.text_encoder_variant == "int8"  # still the recommendation
-    assert rec.download_bytes == download(Registry.load(), [(LTX, "bf16"), (Z_IMAGE, "bf16")], "bf16")
+    # The chosen bf16 Gemma 3 text encoder (22.7 GB) also sits in RAM next to offloaded weights: LTX-2.3 bf16 (35.4 GB)
+    # no longer fits into the 63.8 GB with the reserve, Q8_0 does.
+    assert choices(rec)["t2v"] == (LTX, "Q8_0", True)
+    assert "with the text encoder (22.7 GB)" in reasons(rec)["t2v"]
+    assert rec.download_bytes == download(Registry.load(), [(LTX, "Q8_0"), (Z_IMAGE, "bf16")], "bf16")
 
 
 @pytest.mark.parametrize("name", ["rtx-16gb-ram-64gb", "rtx-8gb-ram-32gb", "no-gpu", "rtx-32gb-ram-128gb"])
@@ -144,8 +171,9 @@ def test_a_model_whose_licence_excludes_the_country_is_never_recommended(name):
 
     assert Z_IMAGE not in {c.model_id for c in rec.capabilities} | {i.model_id for i in rec.installs}
     if name != "no-gpu":
-        # t2i goes to the next model that offers it, LTX-2.3, which the video capabilities install anyway.
-        assert choices(rec)["t2i"][0] == LTX
+        # t2i goes to the next model that offers it, LTX-2.3, which the video capabilities install anyway; on 32 GB of
+        # RAM no other t2i model is expected to run.
+        assert choices(rec)["t2i"][0] == (None if name == "rtx-8gb-ram-32gb" else LTX)
         assert run(name, excluded, country="US").capabilities[0].model_id == Z_IMAGE  # the exclusion is per country
 
 
@@ -218,6 +246,70 @@ def test_the_text_encoder_variant_is_judged_against_the_quantizations_finally_pi
     assert rec.download_bytes == download(registry, stepped, "bf16") and rec.shortfall_bytes == 0
 
 
+def test_a_quota_smaller_than_the_recommended_models_steps_them_down():
+    registry = Registry.load()
+    full = download(registry, [(LTX, "bf16"), (Z_IMAGE, "bf16")], "int8")
+    stepped = download(registry, [(LTX, "Q8_0"), (Z_IMAGE, "bf16")], "int8")
+    assert stepped < full
+
+    # Plenty of free disk, but a quota that holds LTX-2.3 Q8_0 with Z-Image bf16, not LTX-2.3 bf16: installing both
+    # would make the quota step remove the first. The largest step down goes first, as for the disk.
+    rec = run("rtx-16gb-ram-64gb", quota_bytes=stepped)
+
+    assert choices(rec)["t2v"] == (LTX, "Q8_0", True) and choices(rec)["t2i"] == (Z_IMAGE, "bf16", False)
+    assert "The larger bf16 does not fit within the model store quota next to the other recommendations." in reasons(rec)["t2v"]
+    assert rec.quota_bytes == stepped and rec.quota_shortfall_bytes == 0 and rec.shortfall_bytes == 0
+    assert rec.download_bytes == stepped
+
+    # Without a quota nothing steps down.
+    assert run("rtx-16gb-ram-64gb").quota_bytes is None and choices(run("rtx-16gb-ram-64gb"))["t2v"] == (LTX, "bf16", True)
+
+
+def test_a_quota_below_the_smallest_recommended_models_is_a_quota_shortfall():
+    registry = Registry.load()
+    smallest = download(registry, [(LTX, "Q4_K_M"), (Z_IMAGE, "int8")], "int8")
+
+    rec = run("rtx-16gb-ram-64gb", quota_bytes=30 * GB)
+
+    assert choices(rec)["t2v"] == (LTX, "Q4_K_M", True) and choices(rec)["t2i"] == (Z_IMAGE, "int8", False)
+    assert rec.quota_shortfall_bytes == smallest - 30 * GB > 0
+    assert rec.shortfall_bytes == 0  # the drive holds it; only the quota does not
+
+
+def test_installing_part_of_the_recommendation_within_a_quota_does_not_change_it():
+    registry = Registry.load()
+    quota = download(registry, [(LTX, "Q8_0"), (Z_IMAGE, "bf16")], "int8")
+    before = run("rtx-16gb-ram-64gb", quota_bytes=quota)
+
+    # LTX-2.3 Q8_0 registered (its files, the text encoder included, are in the store); Z-Image still downloads.
+    present = {f.key for f in plan_files(registry, LTX, "Q8_0", "int8")}
+
+    def missing(files):
+        return sum(f.size_bytes for f in files if f.key not in present)
+
+    states = {(LTX, "Q8_0"): InstallState.INSTALLED}
+    after = run("rtx-16gb-ram-64gb", quota_bytes=quota, stored_variant="int8", missing_bytes=missing, install_states=states)
+    assert choices(after) == choices(before) and after.quota_shortfall_bytes == 0
+
+    # Once everything is installed, a quota lowered since then changes nothing: nothing is left to download.
+    done = run("rtx-16gb-ram-64gb", quota_bytes=10 * GB, stored_variant="int8", missing_bytes=lambda files: 0, install_states=states)
+    assert choices(done) == choices(run("rtx-16gb-ram-64gb")) and done.quota_shortfall_bytes == 0
+
+
+def test_bf16_text_encoder_only_when_the_quota_holds_it():
+    registry = Registry.load()
+    installs = [(LTX, "bf16"), (Z_IMAGE, "bf16")]
+    int8 = download(registry, installs, "int8")
+    assert download(registry, installs, "bf16") > int8
+
+    rec = run("rtx-32gb-ram-128gb", quota_bytes=int8)
+
+    assert choices(rec)["t2v"] == (LTX, "bf16", True)
+    assert rec.text_encoder_variant == "int8"
+    assert "exceed the model store quota" in rec.text_encoder_reason
+    assert rec.quota_shortfall_bytes == 0
+
+
 def test_files_already_in_the_store_need_no_space():
     registry = Registry.load()
     full = run("rtx-16gb-ram-64gb")
@@ -281,6 +373,18 @@ def test_two_hosts_get_one_recommendation_each_local_free_disk_read_now_remote_f
     assert not any(install.installed for item in items for install in item.installs)
 
 
+def test_the_quota_applies_to_the_local_host_only(local_core):
+    add_host(local_core, "workstation", "Workstation", profile("rtx-16gb-ram-64gb"))
+    local_core.update_settings(SettingsPatch(model_store_quota_gb=30))
+
+    local, remote = local_core.recommendations().items
+
+    assert local.quota_bytes == 30 * GB and local.quota_shortfall_bytes > 0
+    assert choices(local)["t2v"] == (LTX, "Q4_K_M", True)
+    # The core does not manage the store of another host, so its quota does not apply there.
+    assert remote.quota_bytes is None and remote.quota_shortfall_bytes == 0 and choices(remote)["t2v"] == (LTX, "bf16", True)
+
+
 def test_the_local_recommendation_reports_the_install_state_of_each_recommended_quantization(local_core):
     local_core.db.execute("INSERT INTO installed_models (model_id, quant, state) VALUES (?, 'bf16', 'downloading')", (LTX,))
     local_core.db.execute("INSERT INTO installed_models (model_id, quant, state) VALUES (?, 'bf16', 'installed')", (Z_IMAGE,))
@@ -332,7 +436,9 @@ def test_an_install_in_progress_sizes_the_local_download_with_its_variant(local_
 
     registry = Registry.load()
     assert local.text_encoder_variant == "int8"  # the recommendation, as displayed
-    assert local.download_bytes == download(registry, [(LTX, "bf16"), (Z_IMAGE, "bf16")], "bf16")  # what the store installs
+    # What the store installs: with the bf16 text encoder in RAM, LTX-2.3 bf16 no longer fits the 64 GB, Q8_0 does.
+    assert choices(local)["t2v"] == (LTX, "Q8_0", True)
+    assert local.download_bytes == download(registry, [(LTX, "Q8_0"), (Z_IMAGE, "bf16")], "bf16")
     assert local.installs[1].size_bytes == download(registry, [(Z_IMAGE, "bf16")], "bf16")
     with pytest.raises(ModelStoreError):
         local_core.models.run_install(install, cancelled=lambda: True)

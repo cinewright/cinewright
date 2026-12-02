@@ -82,8 +82,8 @@ function EngineStatus({ engine, onRetry, retrying }: { engine: EngineInfo; onRet
 }
 
 /** The engine's provisioning: loaded from /system, then kept current by `engine` events (full snapshots) and loaded
- * again whenever the event stream opens. */
-export function EnginePanel() {
+ * again whenever the event stream opens. `onReady` hears whether the engine is ready, whenever that changes. */
+export function EnginePanel({ onReady }: { onReady?: (ready: boolean) => void } = {}) {
   const system = useApi((signal) => api.system(signal));
   const [live, setLive] = useState<EngineInfo>();
   const [retrying, setRetrying] = useState(false);
@@ -130,6 +130,8 @@ export function EnginePanel() {
   };
 
   const engine = live ?? system.data?.engines.find((candidate) => candidate.id === ENGINE_ID);
+  const ready = engine?.state === 'ready';
+  useEffect(() => onReady?.(ready), [ready]);
   return (
     <section className="panel" aria-labelledby="engine-title">
       <h2 id="engine-title" className="panel__title">
@@ -311,6 +313,7 @@ export function SetupView() {
   const [starting, setStarting] = useState(false);
   const [calibrateError, setCalibrateError] = useState<unknown>();
   const [skipped, setSkipped] = useState<string[]>([]);
+  const [engineReady, setEngineReady] = useState(false);
   const run = useCalibrationRun(calibration.data?.running, calibration.reload, () => {
     capabilities.reload();
     calibration.reload();
@@ -399,9 +402,9 @@ export function SetupView() {
         ) : null}
       </section>
 
-      <EnginePanel />
+      <EnginePanel onReady={setEngineReady} />
 
-      <RecommendedModels state={recommendations} hostId={hostId} results={results} />
+      <RecommendedModels state={recommendations} hostId={hostId} results={results} engineReady={engineReady} />
 
       <section className="panel" aria-labelledby="models-title">
         <h2 id="models-title" className="panel__title">

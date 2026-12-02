@@ -822,6 +822,7 @@ class Core:
                 for row in self.db.query("SELECT model_id, quant, state FROM installed_models")
             },
             missing_bytes=self.models.missing_bytes,
+            quota_bytes=self._quota_bytes(),
         )
 
     def _default_variant(self) -> str:

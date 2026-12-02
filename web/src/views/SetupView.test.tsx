@@ -409,14 +409,19 @@ const RECOMMENDATION: HostRecommendation = {
   free_disk_bytes: 500 * GB,
   free_disk_measured: true,
   shortfall_bytes: 0,
+  quota_bytes: null,
+  quota_shortfall_bytes: 0,
 };
 
-/** The Setup view against a core that recommends `recommendation()` (asked again on every request). */
-function renderRecommended(recommendation: () => HostRecommendation, calibrated: CalibrationResult[] = []) {
+const READY: EngineInfo = { ...ENGINE, state: 'ready', version: COMMIT };
+
+/** The Setup view against a core that recommends `recommendation()` (asked again on every request), with a ready engine
+ * unless `engine` says otherwise. */
+function renderRecommended(recommendation: () => HostRecommendation, calibrated: CalibrationResult[] = [], engine: EngineInfo = READY) {
   FakeEventSource.instances = [];
   vi.stubGlobal('EventSource', FakeEventSource);
   const calls = stubApi({
-    'GET /api/v1/system': () => ({ name: 'Cinewright', version: '0.4.0', api_version: '1', data_dir: 'C:/data', bind: '127.0.0.1:8737', engines: [ENGINE] }),
+    'GET /api/v1/system': () => ({ name: 'Cinewright', version: '0.4.0', api_version: '1', data_dir: 'C:/data', bind: '127.0.0.1:8737', engines: [engine] }),
     'GET /api/v1/hardware': () => HARDWARE,
     'GET /api/v1/capabilities': () => ({ items: [] }),
     'GET /api/v1/calibration': () => ({ items: calibrated, running: [] }),
@@ -488,6 +493,80 @@ describe('SetupView recommended models', () => {
     fireEvent.click(button);
     await act(async () => undefined);
     expect(installs()).toStrictEqual([]);
+  });
+
+  it('names a model store quota too small for the recommended models and starts no download', async () => {
+    const { installs } = renderRecommended(() => ({ ...RECOMMENDATION, quota_bytes: 60 * GB, quota_shortfall_bytes: 12.2 * GB }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('The recommended models exceed the model store quota');
+    expect(alert.textContent).toContain('The recommended models need 72.2 GB, and the model store quota is 60.0 GB.');
+    expect(alert.textContent).toContain('Raise the quota in Settings by 12.2 GB');
+    const button = screen.getByRole('button', { name: 'Install recommended models' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    await act(async () => undefined);
+    expect(installs()).toStrictEqual([]);
+  });
+
+  it('waits for the engine setup before installing the recommended models', async () => {
+    const { installs } = renderRecommended(() => RECOMMENDATION, [], { ...ENGINE, state: 'provisioning' });
+
+    await screen.findByText('Installing starts once the engine above is set up: each model is checked against it.');
+    const button = screen.getByRole('button', { name: 'Install recommended models' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    await act(async () => undefined);
+    expect(installs()).toStrictEqual([]);
+  });
+
+  it('shows a retried install as downloading, not its earlier failure, when it waits behind another download', async () => {
+    const failed = (model_id: string, message: string) =>
+      modelEvent({ model_id, quant: 'bf16', install_state: 'failed', error: { code: 'download_failed', message, action: 'retry' } });
+    let started = false;
+    const { installs, source } = renderRecommended(() => ({
+      ...RECOMMENDATION,
+      installs: RECOMMENDATION.installs.map((install) => ({ ...install, install_state: started ? ('downloading' as const) : ('failed' as const) })),
+    }));
+    const panel = await screen.findByRole('region', { name: 'Recommended models' });
+    act(() => source.emit('model', failed('ltx-2.3-distilled-22b', 'old error LTX')));
+    act(() => source.emit('model', failed('z-image-turbo', 'old error Z')));
+    await within(panel).findByText(/old error Z/);
+
+    // The core accepts both again; Z-Image waits behind the LTX-2.3 download and sends no event.
+    started = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Install recommended models' }));
+    await waitFor(() =>
+      expect(installs()).toStrictEqual(['/api/v1/models/ltx-2.3-distilled-22b/install bf16', '/api/v1/models/z-image-turbo/install bf16']),
+    );
+    act(() => source.emit('model', modelEvent({ model_id: 'ltx-2.3-distilled-22b', quant: 'bf16', install_state: 'downloading', progress: { phase: 'download', percent: 10 } })));
+
+    await within(panel).findByText('Downloading · 10 %');
+    await waitFor(() => expect(within(panel).queryByText(/old error Z/)).toBeNull());
+    expect(within(panel).getAllByText(/^Downloading/)).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: 'Install recommended models' })).toBeNull();
+    expect(installs()).toHaveLength(2);
+  });
+
+  it('offers an install again whose end the view missed once the recommendation loads again', async () => {
+    let failed = false;
+    const { source } = renderRecommended(() => ({
+      ...RECOMMENDATION,
+      installs: RECOMMENDATION.installs.map((install) => ({ ...install, install_state: failed ? ('failed' as const) : ('downloading' as const) })),
+    }));
+    const panel = await screen.findByRole('region', { name: 'Recommended models' });
+    act(() => source.emit('model', modelEvent({ model_id: 'z-image-turbo', quant: 'bf16', install_state: 'downloading', progress: { phase: 'download', percent: 40 } })));
+    await within(panel).findByText('Downloading · 40 %');
+    expect(screen.queryByRole('button', { name: 'Install recommended models' })).toBeNull();
+
+    // Both downloads failed while the stream was closed; it opens again and the view loads the recommendation again.
+    failed = true;
+    act(() => {
+      source.readyState = FakeEventSource.OPEN;
+      source.onopen?.(new Event('open'));
+    });
+    await waitFor(() => expect(within(panel).getAllByText('Install failed')).toHaveLength(2));
+    expect(screen.getByRole('button', { name: 'Install recommended models' })).toBeTruthy();
   });
 
   it('shows the calibration result instead of the recommendation once a recommended model was measured', async () => {

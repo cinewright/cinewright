@@ -905,6 +905,17 @@ class HostRecommendation(Contract):
         description="Free space missing for the download with the headroom the rule keeps free; 0 when it fits. Nothing should be "
         "installed while it is above 0"
     )
+    quota_bytes: int | None = Field(
+        default=None,
+        description="The model store quota (`settings.model_store_quota_gb`) the recommendation keeps to; null = no quota, or a host "
+        "whose model store this core does not manage",
+    )
+    quota_shortfall_bytes: int = Field(
+        default=0,
+        description="What the recommended models, every file they need counted once at full size, exceed `quota_bytes` by; 0 when "
+        "they fit or nothing is left to download. Nothing should be installed while it is above 0: one install's quota step "
+        "would remove another",
+    )
 
 
 class RecommendationList(Contract):
