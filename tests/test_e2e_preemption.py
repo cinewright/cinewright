@@ -1,0 +1,148 @@
+"""Preemption end to end over real HTTP with the mock engine (#6): the two CI checks of the issue's Acceptance.
+
+The real app runs on uvicorn with the real registry (`live_core` of `test_e2e_mock`), and an in-process worker loop
+drives the mock adapter as a stand-in for Wan2GP, with steps slow enough that a job runs for a few seconds. A batch
+job runs; an interactive job arrives; the batch job stops at its next step boundary, goes back to the queue, runs again
+from its first step after the interactive job and succeeds, also after being interrupted `MAX_ATTEMPTS` times.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from collections.abc import Iterator
+
+import pytest
+from conftest import mark_installed
+from test_e2e_mock import LiveCore
+from test_e2e_mock import live_core as live_core  # noqa: PLC0414 - the fixture, used by name
+
+from cinewright.api.schemas import Job, JobState
+from cinewright.core.scheduler import MAX_ATTEMPTS
+from cinewright_worker.__main__ import MOCK_STAND_IN_MODELS
+from cinewright_worker.client import WorkerClient
+from cinewright_worker.engines.mock import MockAdapter
+from cinewright_worker.loop import WorkerLoop
+
+API = "/api/v1"
+MODEL, QUANT = "z-image-turbo", "int8"
+TIMEOUT_S = 60
+STEP_SECONDS = 0.2
+BATCH_STEPS = 12  # about 2.4 s per run of the batch job
+INTERACTIVE_STEPS = 2
+
+
+@pytest.fixture
+def worker(live_core: LiveCore, tmp_path) -> Iterator[None]:
+    mark_installed(live_core.core, (MODEL, QUANT))
+    stop = threading.Event()
+    loop = WorkerLoop(
+        MockAdapter(models=MOCK_STAND_IN_MODELS, engine="wan2gp", step_seconds=STEP_SECONDS),
+        WorkerClient(live_core.url, timeout=10),
+        live_core.enrollment_token,
+        stop_event=stop,
+        lease_wait=1.0,
+        poll_interval=0.02,
+        event_interval=0.05,
+        heartbeat_interval=1.0,
+        work_dir=str(tmp_path),
+    )
+    thread = threading.Thread(target=loop.run, daemon=True, name="mock-worker")
+    thread.start()
+    deadline = time.monotonic() + TIMEOUT_S
+    while not live_core.core._online_workers():
+        assert thread.is_alive() and time.monotonic() < deadline, "the mock worker did not register"
+        time.sleep(0.05)
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=20)
+
+
+def submit(live_core: LiveCore, priority: str, steps: int) -> str:
+    body = {"capability": "t2i", "prompt": f"a {priority} lighthouse", "model": MODEL, "priority": priority, "params": {"steps": steps}}
+    response = live_core.http.post(f"{API}/jobs", json=body)
+    assert response.status_code == 202, response.text
+    return response.json()["id"]
+
+
+def get(live_core: LiveCore, job_id: str) -> Job:
+    return Job.model_validate(live_core.http.get(f"{API}/jobs/{job_id}").json())
+
+
+def wait_until_running_at_step(live_core: LiveCore, job_id: str, step: int) -> Job:
+    deadline = time.monotonic() + TIMEOUT_S
+    while True:
+        job = get(live_core, job_id)
+        if job.state == JobState.RUNNING and job.progress is not None and (job.progress.step or 0) >= step:
+            return job
+        assert job.state in (JobState.QUEUED, JobState.LEASED, JobState.RUNNING) and time.monotonic() < deadline, job.state
+        time.sleep(0.02)
+
+
+def wait_for_end(live_core: LiveCore, *job_ids: str) -> list[Job]:
+    deadline = time.monotonic() + TIMEOUT_S
+    while True:
+        jobs = [get(live_core, job_id) for job_id in job_ids]
+        if all(job.state in (JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED) for job in jobs):
+            return jobs
+        assert time.monotonic() < deadline, [job.state for job in jobs]
+        time.sleep(0.05)
+
+
+def stored_events(live_core: LiveCore, job_id: str) -> list[tuple[str, dict]]:
+    rows = live_core.core.db.query("SELECT kind, data FROM job_events WHERE job_id = ? ORDER BY seq", (job_id,))
+    return [(row["kind"], json.loads(row["data"])) for row in rows]
+
+
+def runs(events: list[tuple[str, dict]]) -> list[list[int]]:
+    """The progress steps of each lease of a job, split at its `leased` state events."""
+    result: list[list[int]] = []
+    for kind, data in events:
+        if kind == "state" and data["state"] == "leased":
+            result.append([])
+        elif kind == "progress" and data.get("step") and result:
+            result[-1].append(data["step"])
+    return result
+
+
+def test_an_interactive_job_preempts_a_running_batch_job_which_then_runs_again_and_succeeds(live_core, worker):
+    batch_id = submit(live_core, "batch", BATCH_STEPS)
+    at_submit = wait_until_running_at_step(live_core, batch_id, 2).progress.step
+    interactive_id = submit(live_core, "interactive", INTERACTIVE_STEPS)
+
+    batch, interactive = wait_for_end(live_core, batch_id, interactive_id)
+    assert (batch.state, interactive.state) == (JobState.SUCCEEDED, JobState.SUCCEEDED)
+    assert batch.outputs and interactive.outputs
+    assert interactive.finished_at < batch.finished_at  # the interactive job ran while the batch job waited
+
+    events = stored_events(live_core, batch_id)
+    states = [data["state"] for kind, data in events if kind == "state"]
+    assert states == ["queued", "leased", "running", "queued", "leased", "running", "succeeded"]
+    assert [data.get("reason") for kind, data in events if kind == "state" and data["state"] == "queued"] == [None, "preempted"]
+    first, second = runs(events)
+    # Stopped at the next step boundary, give or take the steps that passed while the core's answer travelled.
+    assert first[-1] <= at_submit + 2 < BATCH_STEPS
+    assert second[0] == 1 and second[-1] == BATCH_STEPS  # from its first step again, to its last
+    assert batch.error is None
+
+
+def test_a_batch_job_interrupted_max_attempts_times_still_runs_again_and_succeeds(live_core, worker):
+    batch_id = submit(live_core, "batch", BATCH_STEPS)
+    interactive_ids = []
+    for _ in range(MAX_ATTEMPTS):
+        wait_until_running_at_step(live_core, batch_id, 1)
+        interactive_ids.append(submit(live_core, "interactive", 1))
+        [interactive] = wait_for_end(live_core, interactive_ids[-1])
+        assert interactive.state == JobState.SUCCEEDED
+
+    [batch] = wait_for_end(live_core, batch_id)
+    assert batch.state == JobState.SUCCEEDED and batch.outputs
+    events = stored_events(live_core, batch_id)
+    reasons = [data.get("reason") for kind, data in events if kind == "state" and data["state"] == "queued"]
+    assert reasons == [None, *["preempted"] * MAX_ATTEMPTS]
+    assert runs(events)[-1][0] == 1 and runs(events)[-1][-1] == BATCH_STEPS
+    attempts = live_core.core.db.query_one("SELECT attempts FROM jobs WHERE id = ?", (batch_id,))["attempts"]
+    assert attempts == 1  # the interruptions did not count

@@ -91,6 +91,7 @@ from cinewright.api.schemas import (
     ModelSummary,
     OutputUploaded,
     PresetList,
+    Priority,
     Progress,
     ProvenanceAsset,
     QuotaEviction,
@@ -144,7 +145,7 @@ from cinewright.core.modelstore import (
 from cinewright.core.provisioning import ENGINE_ID as WAN2GP
 from cinewright.core.provisioning import EngineProvisioner, ProvisioningStatus, bundled_uv
 from cinewright.core.registry import Registry
-from cinewright.core.scheduler import ACTIVE_STATES, LEASE_SECONDS, Scheduler, Tx, WorkerRecord, transition
+from cinewright.core.scheduler import ACTIVE_STATES, LEASE_SECONDS, PREEMPTED, Scheduler, Tx, WorkerRecord, transition
 from cinewright.core.supervisor import WorkerLaunch, WorkerSupervisor
 from cinewright.db.database import Database
 
@@ -935,7 +936,8 @@ class Core:
     def _fail_benchmark(self, worker_id: str, job_id: str, failure: JobFailure) -> None:
         """End a failed benchmark: `oom` and the time limit store `wont_run`; a cancelled one stores nothing.
 
-        A benchmark the worker stopped at its time limit ends `cancelled`, unless the user asked to cancel it.
+        A benchmark the worker stopped at its time limit ends `cancelled`, unless the user asked to cancel it. One it stopped
+        for an interactive job (`preempted`) goes back to the queue and stores nothing; its next lease measures from scratch.
         """
         vram_total_mb = self._vram_total_mb()
         with self._tx() as tx:
@@ -944,8 +946,10 @@ class Core:
             finished = {"finished_at": to_iso(tx.now), "lease_id": None, "lease_expires_at": None, "error": error.model_dump_json()}
             if row["cancel_requested"] or error.code == "cancelled":
                 transition(tx, job_id, JobState.CANCELLED, {"error": error.model_dump()}, **finished)
+            elif _preempted(row, error):  # no result, no `wont_run`: it measures again from scratch at its next lease
+                self.scheduler.requeue_preempted(tx, row)
             elif error.retryable:
-                self.scheduler.release(tx, row, error.code, error)
+                self.scheduler.release(tx, row, error.code, error, backoff=True)
             else:
                 resolution = JobRequest.model_validate_json(row["request"]).params.resolution or ""
                 outcome = calibration.classify_failure(
@@ -1603,7 +1607,8 @@ class Core:
             rows = tx.conn.execute(
                 "SELECT id FROM jobs WHERE worker_id = ? AND state IN (?, ?) AND cancel_requested = 1", (worker_id, *ACTIVE_STATES)
             ).fetchall()
-        return HeartbeatAck(cancel=[row["id"] for row in rows])
+            preempt = self.scheduler.preemptions(tx, self._worker_record(tx.conn, worker_id))
+        return HeartbeatAck(cancel=[row["id"] for row in rows], preempt=preempt)
 
     async def lease(self, worker_id: str, request: LeaseRequest, gone: Callable[[], Awaitable[bool]] | None = None) -> Lease | None:
         """Long-poll for a job. `gone` reports whether the requesting worker disconnected; a later check then takes no job.
@@ -1626,10 +1631,15 @@ class Core:
             remaining = deadline - loop.time()
             if granted is not None or remaining <= 0 or worker_id in self._retired:
                 return granted
+            # A job waiting for its retry backoff wakes nobody when the backoff ends, so the wait ends then at the latest.
+            with self.db.transaction() as conn:
+                retry_in = self.scheduler.next_ready_in(conn, self.clock())
+            timeout = remaining if retry_in is None else min(remaining, retry_in + 0.01)
             try:
-                await asyncio.wait_for(wakeup.wait(), remaining)
+                await asyncio.wait_for(wakeup.wait(), timeout)
             except TimeoutError:
-                return None
+                if timeout >= remaining:
+                    return None
         return None
 
     def _try_lease(self, worker_id: str, *, abandon: bool = True) -> Lease | None:
@@ -1714,7 +1724,8 @@ class Core:
                 else:
                     tx.emit(job_id, EventKind(event.kind), data)
             self.scheduler.extend(tx, worker_id, job_id)
-        return WorkerEventsAck(cancel_requested=bool(row["cancel_requested"]))
+            preempt = job_id in self.scheduler.preemptions(tx, self._worker_record(tx.conn, worker_id))
+        return WorkerEventsAck(cancel_requested=bool(row["cancel_requested"]), preempt_requested=preempt)
 
     def check_output(self, worker_id: str, job_id: str) -> None:
         with self.db.transaction() as conn:
@@ -1840,8 +1851,10 @@ class Core:
             finished = {"finished_at": to_iso(tx.now), "lease_id": None, "lease_expires_at": None, "error": error.model_dump_json()}
             if row["cancel_requested"] or error.code == "cancelled":
                 transition(tx, job_id, JobState.CANCELLED, {"error": error.model_dump()}, **finished)
+            elif _preempted(row, error):
+                self.scheduler.requeue_preempted(tx, row)
             elif error.retryable:
-                self.scheduler.release(tx, row, error.code, error)
+                self.scheduler.release(tx, row, error.code, error, backoff=True)
             else:
                 transition(tx, job_id, JobState.FAILED, {"error": error.model_dump()}, **finished)
         self._restart_if_pending()
@@ -1870,6 +1883,11 @@ class Core:
             except sqlite3.Error:
                 log.exception("Restarting the local worker after a model change failed")
             await asyncio.sleep(interval)
+
+
+def _preempted(row: sqlite3.Row, error: JobError) -> bool:
+    """Whether a failure is a batch job its worker stopped for an interactive job (`Scheduler.preemptions`)."""
+    return error.code == PREEMPTED and row["priority"] == Priority.BATCH.value
 
 
 def _refuse_benchmark_output(row: sqlite3.Row) -> None:

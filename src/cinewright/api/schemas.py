@@ -655,8 +655,10 @@ class JobEvent(Contract):
     data: dict[str, Any] = Field(
         description="By `kind`. "
         "`state`: `state` (a JobState), plus where set: `worker_id` (`leased`), `reason` (why the job was queued again, "
-        "cancelled or failed after its last attempt), `outputs` (`succeeded`: the output SHA-256 values in completion "
-        "order) and `error` (a JobError: `failed`, or `cancelled` while running). "
+        "cancelled or failed after its last attempt; `preempted` when a batch job made way for an interactive one), "
+        "`retry_at` (`queued` after a retryable failure: no worker leases the job before this moment), "
+        "`outputs` (`succeeded`: the output SHA-256 values in completion order) "
+        "and `error` (a JobError: `failed`, or `cancelled` while running). "
         "`progress`: a Progress (`phase`, `step`, `total_steps`, `percent`). "
         "`preview`: `media_type` and `data_base64` (the frame as base64), as the worker sent them; the core does not "
         "check them, the shipped worker sends `image/png`, `image/jpeg` or `image/webp` of at most 256 KiB. "
@@ -991,6 +993,11 @@ class Heartbeat(Contract):
 
 class HeartbeatAck(Contract):
     cancel: list[str] = Field(default_factory=list, description="Job ids the worker must cancel")
+    preempt: list[str] = Field(
+        default_factory=list,
+        description="Batch job ids the worker must stop for an interactive job and fail with code `preempted` (retryable); "
+        "the core queues them again without counting the attempt",
+    )
 
 
 class LeaseRequest(Contract):
@@ -1042,6 +1049,10 @@ class WorkerEvents(Contract):
 
 class WorkerEventsAck(Contract):
     cancel_requested: bool
+    preempt_requested: bool = Field(
+        default=False,
+        description="An interactive job waits for this worker: stop this batch job and fail it with code `preempted` (retryable)",
+    )
 
 
 class OutputUploaded(Contract):

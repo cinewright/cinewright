@@ -5,8 +5,12 @@ post progress and preview events in batches, honour cancel requests (events ackn
 heartbeat), upload the outputs and complete with the `params.extra` keys the adapter reports as passed on, or
 report a failure. A cancelled job is reported as a
 failure with code `cancelled`; a job interrupted by the worker's own shutdown as `worker_stopped`
-(retryable). A benchmark job (calibration, `kind` `benchmark`) runs the same way, but uploads nothing: it
-completes with the measurements of `benchmark.BenchmarkProbe` and its peak VRAM, is polled at least every
+(retryable). A batch job the core asks to preempt (heartbeat `preempt`, events acknowledgement
+`preempt_requested`) is stopped the same way and reported as `preempted` (retryable), so an
+interactive job can run; the core queues it again, and it restarts from scratch, a benchmark's time
+limit included, at its next lease. A cancel request wins over a preemption. A benchmark job
+(calibration, `kind` `benchmark`) runs the same way, but uploads nothing: it completes with the
+measurements of `benchmark.BenchmarkProbe` and its peak VRAM, is polled at least every
 `benchmark.POLL_INTERVAL_S` so the probe times fast steps, and is stopped and failed with code
 `time_limit` once it ran longer than its `time_limit_s`, counted from `submit` (the blocking `prepare` and `submit`
 calls are not timed, as a deadline could not stop them). Completing or failing a job is retried with backoff
@@ -54,6 +58,7 @@ _MIB = 1024 * 1024
 
 CANCELLED = ("cancelled", "The job was cancelled on request.", False)
 WORKER_STOPPED = ("worker_stopped", "The worker stopped before the job finished; the job can run again.", True)
+PREEMPTED = ("preempted", "The batch job made way for an interactive job; it runs again from the start.", True)
 
 
 class LeaseLost(Exception):
@@ -101,6 +106,7 @@ class WorkerLoop:
         self._enrollment_token = enrollment_token
         self._engine_version: str | None = None
         self._cancel_ids: set[str] = set()
+        self._preempt_ids: set[str] = set()
         self._lock = threading.Lock()
         self._busy = False
         self._finished = threading.Event()
@@ -178,13 +184,15 @@ class WorkerLoop:
     def _heartbeat_loop(self) -> None:
         while not self._finished.wait(self.heartbeat_interval):
             try:
-                cancel = self.client.heartbeat(self._health())
+                ack = self.client.heartbeat(self._health())
             except (ProtocolError, *TRANSIENT_ERRORS) as exc:
                 log.warning("Heartbeat failed: %s", exc)
                 continue
-            if cancel:
-                with self._lock:
-                    self._cancel_ids.update(cancel)
+            with self._lock:
+                self._cancel_ids.update(ack["cancel"])
+                # Replaced, not added to: each heartbeat lists what the core wants preempted now. An id of a job that was
+                # queued again meanwhile then cannot linger until the worker leases that job once more.
+                self._preempt_ids = set(ack["preempt"])
 
     def _health(self) -> dict[str, Any]:
         try:
@@ -216,6 +224,7 @@ class WorkerLoop:
             self._busy = False
             with self._lock:
                 self._cancel_ids.discard(job_id)
+                self._preempt_ids.discard(job_id)
             shutil.rmtree(work, ignore_errors=True)
 
     def _execute(self, job: dict[str, Any], work: str) -> None:
@@ -308,8 +317,9 @@ class WorkerLoop:
                     pending.append(preview)
             terminal = status.state in TERMINAL_STATES
             if pending and (terminal or time.monotonic() - last_flush >= self.event_interval):
-                if self._flush(job, pending, engine_job_id, terminal) and reason is None:
-                    reason = CANCELLED
+                cancel, preempt = self._flush(job, pending, engine_job_id, terminal)
+                if reason is None and (cancel or preempt):
+                    reason = CANCELLED if cancel else PREEMPTED
                 last_flush = time.monotonic()
             if terminal:
                 return status, reason
@@ -331,14 +341,18 @@ class WorkerLoop:
         with self._lock:
             if job_id in self._cancel_ids:
                 return CANCELLED
+            if job_id in self._preempt_ids:
+                return PREEMPTED
         return WORKER_STOPPED if self.stop.is_set() else None
 
-    def _flush(self, job: dict[str, Any], pending: list[dict[str, Any]], engine_job_id: str, terminal: bool) -> bool:
-        """Post pending events in batches of at most 100; returns whether the core asked to cancel."""
-        cancel = False
+    def _flush(self, job: dict[str, Any], pending: list[dict[str, Any]], engine_job_id: str, terminal: bool) -> tuple[bool, bool]:
+        """Post pending events in batches of at most 100; returns whether the core asked to cancel and to preempt."""
+        cancel = preempt = False
         try:
             while pending:
-                cancel = self.client.post_events(job["job_id"], job["lease_id"], pending[:MAX_EVENTS_PER_POST]) or cancel
+                ack = self.client.post_events(job["job_id"], job["lease_id"], pending[:MAX_EVENTS_PER_POST])
+                cancel = cancel or ack["cancel_requested"]
+                preempt = preempt or ack["preempt_requested"]
                 del pending[:MAX_EVENTS_PER_POST]
         except ProtocolError as exc:
             if exc.status in (404, 409):
@@ -350,7 +364,7 @@ class WorkerLoop:
         except TRANSIENT_ERRORS as exc:
             log.warning("Posting events for job %s failed: %s", job["job_id"], exc)
             del pending[:-MAX_EVENTS_PER_POST]  # keep the newest for the next attempt
-        return cancel
+        return cancel, preempt
 
     def _finish(self, job: dict[str, Any], engine_job_id: str, accepted_extra: tuple[str, ...] | None = None) -> None:
         try:

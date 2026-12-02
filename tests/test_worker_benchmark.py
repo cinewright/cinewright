@@ -112,6 +112,32 @@ def test_a_benchmark_is_stopped_and_failed_at_its_time_limit(core, tmp_path):
     assert core.completed == []
 
 
+def test_a_preempted_benchmark_counts_its_time_limit_again_from_its_next_lease(core, tmp_path):
+    # Limit 2 s. The first lease runs about 1.2 s before the preemption; the second one takes about 1 s, more than the
+    # 0.8 s the first lease left, and still completes: the limit counts from each lease's start, not from the first.
+    adapter = MockAdapter(models=("mock-video",), step_seconds=0.05)
+    core.queue.append(benchmark_job(params={"steps": 200}, time_limit_s=2.0))
+    core.queue.append(benchmark_job(params={"steps": 20}, time_limit_s=2.0).model_copy(update={"lease_id": "lease-again"}))
+    loop, thread, _ = start_loop(core, tmp_path, adapter=adapter)
+
+    def preempt_after_a_while() -> None:
+        while not core.events:
+            time.sleep(0.01)
+        time.sleep(1.2)
+        core.preempt_on_events = True
+
+    threading.Thread(target=preempt_after_a_while, daemon=True).start()
+    deadline = time.monotonic() + 15
+    while not core.completed:
+        assert time.monotonic() < deadline and not any(f.error.code == TIME_LIMIT_CODE for f in core.failed), core.failed
+        time.sleep(0.01)
+    loop.stop.set()
+    thread.join(5)
+    assert [(f.lease_id, f.error.code, f.error.retryable) for f in core.failed] == [("lease-job-1", "preempted", True)]
+    [completion] = core.completed
+    assert completion.lease_id == "lease-again" and completion.measurements is not None
+
+
 def test_a_generation_job_has_no_time_limit_and_uploads_its_outputs(core, tmp_path):
     core.queue.append(make_job(params={"steps": 3}))
     _, thread, _ = start_loop(core, tmp_path, once=True)

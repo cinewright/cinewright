@@ -51,6 +51,9 @@ class FakeCore:
         self.violations: list[str] = []
         self.cancel_on_events = False
         self.heartbeat_cancel: list[str] = []
+        self.preempt_on_events = False  # until the worker reports a failure, as the core stops asking once the job is queued
+        self.heartbeat_preempt: list[str] = []
+        self.events_at_failure: list[int] = []  # how many events had arrived when each failure was reported
         self.events_status: int | None = None  # force an error status on the events endpoint
         self.complete_failures: list[int | str] = []  # per complete call: an error status, or "reset" (no response)
         self.complete_attempts = 0
@@ -130,7 +133,8 @@ class FakeCore:
             return 401, problem(401, "Unauthorized"), "application/problem+json"
         if method == "POST" and path == "/heartbeat":
             self.heartbeats.append(parse(schemas.Heartbeat, body, request))
-            return 200, schemas.HeartbeatAck(cancel=self.heartbeat_cancel).model_dump(mode="json"), "application/json"
+            ack = schemas.HeartbeatAck(cancel=self.heartbeat_cancel, preempt=self.heartbeat_preempt)
+            return 200, ack.model_dump(mode="json"), "application/json"
         if method == "POST" and path == "/lease":
             lease_request = parse(schemas.LeaseRequest, body, request)
             with self.lock:
@@ -158,7 +162,8 @@ class FakeCore:
                 return self.events_status, problem(self.events_status, "Conflict"), "application/problem+json"
             self.event_posts += 1
             self.events.extend(events.events)
-            return 200, schemas.WorkerEventsAck(cancel_requested=self.cancel_on_events).model_dump(mode="json"), "application/json"
+            ack = schemas.WorkerEventsAck(cancel_requested=self.cancel_on_events, preempt_requested=self.preempt_on_events)
+            return 200, ack.model_dump(mode="json"), "application/json"
         if method == "PUT" and action == "outputs":
             name, media_type = urllib.parse.unquote(parts[4]), request.headers.get("Content-Type", "")
             if not OUTPUT_NAME.match(name):
@@ -185,6 +190,9 @@ class FakeCore:
             return 204, None, ""
         if method == "POST" and action == "fail":
             self.failed.append(parse(schemas.JobFailure, body, request))
+            self.events_at_failure.append(len(self.events))
+            self.preempt_on_events = False
+            self.heartbeat_preempt = []
             self.closed.set()
             return 204, None, ""
         return 404, problem(404, "Not found"), "application/problem+json"
@@ -347,6 +355,53 @@ def test_cancel_from_heartbeat(core, tmp_path):
     wait_closed(core, thread)
     assert core.failed[0].error.code == "cancelled"
     assert core.heartbeats and core.heartbeats[0].health.state in ("ready", "busy")
+
+
+def test_preemption_from_events_acknowledgement_stops_the_job_as_preempted_and_retryable(core, tmp_path):
+    core.preempt_on_events = True
+    core.queue.append(make_job(params={"steps": 200}))
+    started = time.monotonic()
+    _, thread, _ = start_loop(core, tmp_path, adapter=MockAdapter(step_seconds=0.05), once=True)
+    wait_closed(core, thread)
+    assert time.monotonic() - started < 5  # stopped at the next step, not after 200 steps of 0.05 s
+    assert core.completed == []
+    error = core.failed[0].error
+    assert (error.code, error.retryable) == ("preempted", True)
+
+
+def test_preemption_from_heartbeat(core, tmp_path):
+    core.heartbeat_preempt = ["job-1"]
+    core.queue.append(make_job(params={"steps": 200}))
+    _, thread, _ = start_loop(core, tmp_path, adapter=MockAdapter(step_seconds=0.05), once=True)
+    wait_closed(core, thread)
+    error = core.failed[0].error
+    assert (error.code, error.retryable) == ("preempted", True)
+
+
+def test_a_cancel_wins_over_a_preemption(core, tmp_path):
+    core.cancel_on_events = core.preempt_on_events = True
+    core.queue.append(make_job(params={"steps": 200}))
+    _, thread, _ = start_loop(core, tmp_path, adapter=MockAdapter(step_seconds=0.05), once=True)
+    wait_closed(core, thread)
+    assert core.failed[0].error.code == "cancelled"
+
+
+def test_a_preempted_job_runs_again_from_its_first_step_at_its_next_lease(core, tmp_path):
+    core.preempt_on_events = True
+    core.queue.append(make_job(params={"steps": 200}))
+    core.queue.append(make_job(params={"steps": 3}).model_copy(update={"lease_id": "lease-job-1-again"}))
+    loop, thread, _ = start_loop(core, tmp_path, adapter=MockAdapter(step_seconds=0.02))
+    deadline = time.monotonic() + 10
+    while not core.completed:
+        assert time.monotonic() < deadline, "the job did not complete at its second lease"
+        time.sleep(0.01)
+    loop.stop.set()
+    thread.join(5)
+    assert [f.error.code for f in core.failed] == ["preempted"]
+    assert [c.lease_id for c in core.completed] == ["lease-job-1-again"]
+    second_run = core.events[core.events_at_failure[0] :]
+    steps = [e.data["step"] for e in second_run if e.kind == "progress" and e.data["step"]]
+    assert steps[0] == 1 and steps == sorted(steps) and steps[-1] == 3  # from its first step again, up to its last
 
 
 def test_engine_failure_is_reported_with_its_code(core, tmp_path):
