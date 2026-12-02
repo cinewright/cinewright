@@ -6,6 +6,9 @@ import type { components, paths } from './schema';
 export type Schemas = components['schemas'];
 export type ApiPath = keyof paths;
 
+export type Agent = Schemas['Agent'];
+export type AgentCreate = Schemas['AgentCreate'];
+export type AgentCreated = Schemas['AgentCreated'];
 export type Asset = Schemas['Asset'];
 export type CalibrationResult = Schemas['CalibrationResult'];
 export type CalibrationStatus = Schemas['CalibrationStatus'];
@@ -207,6 +210,11 @@ export const api = {
   licenses: (signal?: AbortSignal) => request<Schemas['LicenseNotices']>('GET', '/api/v1/licenses', { signal }),
   settings: (signal?: AbortSignal) => request<Settings>('GET', '/api/v1/settings', { signal }),
   updateSettings: (patch: SettingsPatch) => request<Settings>('PATCH', '/api/v1/settings', { body: patch }),
+
+  agents: (signal?: AbortSignal) => request<Schemas['AgentList']>('GET', '/api/v1/agents', { signal }),
+  /** The answer holds the plaintext token once; the core keeps only its hash. 409 for a name with an active token. */
+  createAgent: (spec: AgentCreate) => request<AgentCreated>('POST', '/api/v1/agents', { body: spec }),
+  revokeAgent: (agentId: string) => request<Agent>('POST', '/api/v1/agents/{agent_id}/revoke', { params: { agent_id: agentId } }),
 
   hardware: (signal?: AbortSignal) => request<HardwareProfile>('GET', '/api/v1/hardware', { signal }),
   detectHardware: () => request<HardwareProfile>('POST', '/api/v1/hardware/detect'),

@@ -342,7 +342,11 @@ def test_asset_content_outside_the_allow_list_is_only_a_download(client):
 
 def test_mcp_clients_are_recorded_with_their_agent(client):
     auth = register_worker(client)
-    mcp = {"X-Cinewright-Client": "mcp", "X-Cinewright-Agent": "Claude Code 2.1"}
+    created = client.post(f"{API}/agents", json={"name": "Claude Code 2.1"})
+    assert created.status_code == 201, created.text
+    token = created.json()["token"]
+    # The token decides the agent; a self-declared name does not count.
+    mcp = {"X-Cinewright-Client": "mcp", "X-Cinewright-Agent": "spoofed", "Authorization": f"Bearer {token}"}
     response = client.post(f"{API}/jobs", json={"capability": "t2i", "prompt": "a lighthouse at dusk"}, headers=mcp)
     assert response.status_code == 202, response.text
     job = Job.model_validate(response.json())
@@ -367,6 +371,12 @@ def test_client_headers_are_validated_and_agent_needs_mcp(client):
         {"X-Cinewright-Client": "mcp", "X-Cinewright-Agent": ""},
     ):
         assert_problem(client.post(f"{API}/jobs", json=body, headers=headers), 422)
+    for headers in (
+        {"X-Cinewright-Client": "mcp", "X-Cinewright-Agent": "self-declared"},
+        {"X-Cinewright-Client": "mcp", "Authorization": "Bearer cwa_unknown"},
+    ):
+        assert_problem(client.post(f"{API}/jobs", json=body, headers=headers), 401, "urn:cinewright:problem:unauthorized")
+    assert len(client.get(f"{API}/jobs").json()["items"]) == 2  # only the two UI jobs
 
 
 def test_uploads_are_stored_off_the_event_loop(client, monkeypatch):

@@ -12,6 +12,8 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, Header, Request
 from starlette.concurrency import run_in_threadpool
 
+from cinewright.api.schemas import ClientKind
+from cinewright.core.agents import MISSING_TOKEN
 from cinewright.core.assets import BlobWriter, StagedBlob
 from cinewright.core.errors import CoreError, Invalid, Unauthorized
 from cinewright.core.service import CoreService
@@ -63,6 +65,24 @@ def bearer_token(authorization: Annotated[str | None, Header()] = None) -> str:
 
 def worker_id(core: Core, token: Annotated[str, Depends(bearer_token)]) -> str:
     return core.authenticate_worker(token)
+
+
+def agent_token(authorization: str | None) -> str:
+    """The bearer token of an `Authorization` header; Unauthorized, saying how to get one, when there is none."""
+    scheme, _, token = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        raise Unauthorized(MISSING_TOKEN)
+    return token.strip()
+
+
+def mcp_agent(core: CoreService, client: ClientKind | None, authorization: str | None) -> str | None:
+    """The agent behind a request: for client `mcp` the name of its agent token (required), else None.
+
+    A self-declared agent name never counts; the token decides who the agent is.
+    """
+    if client != ClientKind.MCP:
+        return None
+    return core.authenticate_agent(agent_token(authorization))
 
 
 WorkerId = Annotated[str, Depends(worker_id)]

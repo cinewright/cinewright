@@ -200,7 +200,17 @@ cd web && npm run gen:api
 
 ### Connect an MCP client
 
-While Cinewright runs, point an MCP client that supports streamable HTTP at `http://127.0.0.1:8737/mcp`. The server accepts only the `Host` values `127.0.0.1` and `localhost`.
+While Cinewright runs, point an MCP client that supports streamable HTTP at `http://127.0.0.1:8737/mcp`. The server accepts only the `Host` values `127.0.0.1` and `localhost`, and only requests with an agent token:
+
+1. Open **Settings** and, under **Agent tokens**, enter a name for the agent, for example `Claude Code`. Jobs per day (default 100) and a monthly budget are optional limits; empty means no limit. Local jobs cost €0, so for now a budget does not stop them.
+2. Choose **Create token** and copy the token right away. Cinewright shows it only once and keeps only a hash of it.
+3. Add the token to the MCP client as the HTTP header `Authorization: Bearer <token>`. For Claude Code:
+
+   ```sh
+   claude mcp add --transport http cinewright http://127.0.0.1:8737/mcp --header "Authorization: Bearer <token>"
+   ```
+
+The Queue and the Library then show the agent's jobs and uploads under the token's name, whatever name the client gives itself. A request without a valid token is refused with a message that points to Settings. When an agent has used up its jobs per day, further jobs are refused and none is created. **Revoke** in Settings refuses the client's next request; to connect it again, create a new token, also under the same name.
 
 ### Install or remove a model
 
@@ -358,7 +368,7 @@ An image-to-video job over MCP takes four steps:
 
 `upload_asset` accepts only base64 content, never a file path, so an agent cannot make Cinewright read files on your computer. Content that is not strict base64 (for example a path such as `D:\clips\start.png`), content above 25 MiB and media types the upload does not accept are refused, and nothing is stored.
 
-Jobs submitted and inputs uploaded over MCP carry the client `mcp` and an agent name: the `clientInfo.name` the MCP client sends, reduced to `[A-Za-z0-9 ._-]` and 64 characters, or `mcp` if nothing is left. The MCP server sends both as the headers `X-Cinewright-Client` and `X-Cinewright-Agent` on `POST /api/v1/jobs` and `POST /api/v1/assets`, and the provenance records them. An upload from the web UI names no client. Identical bytes are one asset, so an upload of bytes that already exist keeps the first provenance. The agent name is self-declared until per-agent tokens arrive (issue #7).
+Jobs submitted and inputs uploaded over MCP carry the client `mcp` and the name of the agent token the MCP client sends (see [Connect an MCP client](#connect-an-mcp-client)); the name the client gives itself plays no part. The MCP server sends the header `X-Cinewright-Client: mcp` and passes the token on to `POST /api/v1/jobs` and `POST /api/v1/assets`, and the provenance records the token's agent. An upload from the web UI names no client. Identical bytes are one asset, so an upload of bytes that already exist keeps the first provenance.
 
 ### Models in the registry
 

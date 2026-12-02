@@ -39,6 +39,10 @@ from pydantic import ValidationError
 from cinewright import __version__
 from cinewright.api.schemas import (
     API_PREFIX,
+    Agent,
+    AgentCreate,
+    AgentCreated,
+    AgentList,
     Approval,
     ApprovalList,
     Asset,
@@ -106,7 +110,7 @@ from cinewright.api.schemas import (
     WorkerRegistration,
 )
 from cinewright.config import Config
-from cinewright.core import dialect, hardware, router
+from cinewright.core import agents, dialect, hardware, router
 from cinewright.core.assets import (
     BlobStore,
     BlobWriter,
@@ -581,6 +585,24 @@ class Core:
                 )
         return updated
 
+    # ------------------------------------------------------------------ agent tokens
+
+    def list_agents(self) -> AgentList:
+        with self.db.transaction() as conn:
+            return agents.list_all(conn, self.clock())
+
+    def create_agent(self, spec: AgentCreate) -> AgentCreated:
+        with self.db.transaction() as conn:
+            return agents.create(conn, spec, self.clock())
+
+    def revoke_agent(self, agent_id: str) -> Agent:
+        with self.db.transaction() as conn:
+            return agents.revoke(conn, agent_id, self.clock())
+
+    def authenticate_agent(self, token: str) -> str:
+        with self.db.transaction() as conn:
+            return agents.authenticate(conn, token)
+
     # ------------------------------------------------------------------ hardware
 
     def hardware(self) -> HardwareProfile:
@@ -1001,9 +1023,11 @@ class Core:
                 if tx.conn.execute("SELECT 1 FROM assets WHERE sha256 = ?", (sha256,)).fetchone() is None:
                     raise Invalid(f"Input asset {sha256} does not exist; upload it first.")
             agent_id = self._agent_id(tx, agent) if agent else None
+            if agent_id is not None:  # the token's quota and budget; refused before anything is stored
+                agents.check_limits(tx.conn, agent_id, plan.cost_eur, tx.now)
             tx.conn.execute(
                 "INSERT INTO jobs (id, state, priority, capability, data_class, request, route, seed, client, agent_id, eta_seconds, "
-                "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "cost_eur, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     job_id,
                     state.value,
@@ -1016,6 +1040,7 @@ class Core:
                     client.value,
                     agent_id,
                     plan.eta_seconds,
+                    plan.cost_eur,
                     to_iso(tx.now),
                 ),
             )
@@ -1042,7 +1067,7 @@ class Core:
         if row is not None:
             return row["id"]
         agent_id = uuid4().hex
-        # Agent tokens arrive with MCP agent identities; until then the record only names the agent.
+        # Only direct calls get here: the API passes the name of a token agent (`authenticate_agent`), whose row exists.
         tx.conn.execute("INSERT INTO agents (id, name, token_hash, created_at) VALUES (?, ?, '', ?)", (agent_id, name, to_iso(tx.now)))
         return agent_id
 

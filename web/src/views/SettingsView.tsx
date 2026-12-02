@@ -1,8 +1,9 @@
-// Settings: GET/PATCH /settings, the read-only update channel and the licence notices.
+// Settings: GET/PATCH /settings, the read-only update channel, agent tokens and the licence notices.
 
 import { useEffect, useState, type FormEvent } from 'react';
 
 import { api, type Settings, type SettingsPatch } from '../api/client';
+import { AgentTokens } from '../components/AgentTokens';
 import { ErrorBanner, RetryButton } from '../components/Feedback';
 import { WANGP_LICENSE_URL, WANGP_NOTICE, WEB_UI_NOTICES } from '../lib/notices';
 import { useApi } from '../lib/useApi';
@@ -162,6 +163,8 @@ export function SettingsView() {
           </div>
         </form>
       ) : null}
+
+      <AgentTokens />
 
       <section className="panel stack" aria-labelledby="licences-title">
         <h2 id="licences-title" className="panel__title">
