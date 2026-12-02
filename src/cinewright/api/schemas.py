@@ -900,8 +900,9 @@ class Host(Contract):
     )
     text_encoder_variant: TextEncoderVariant | None = Field(
         default=None,
-        description="Text encoder variant of the host's models (WanGP `text_encoder_quantization`); null = not chosen yet, the "
-        "variant `GET /recommendations` recommends for the host applies",
+        description="Text encoder variant of the host's models (WanGP `text_encoder_quantization`); null = not chosen yet: the "
+        "variant of the installs in progress applies (the first one stores it when it registers), else the variant "
+        "`GET /recommendations` recommends for the host; that answer's `applied_text_encoder_variant` names the one that applies",
     )
     text_encoder_switch: TextEncoderSwitch | None = Field(
         default=None,
@@ -936,7 +937,9 @@ class RecommendedInstall(Contract):
     model_name: str
     quant: str
     capabilities: list[Capability] = Field(description="The recommended capabilities it serves")
-    size_bytes: int = Field(description="Its files with its shared files in the host's text encoder variant, each counted once")
+    size_bytes: int = Field(
+        description="Its files with its shared files in the recommendation's `applied_text_encoder_variant`, each counted once"
+    )
     installed: bool = Field(description="Installed and complete in the host's model store (only the local host has one)")
     install_state: InstallState = Field(
         default=InstallState.ABSENT,
@@ -956,12 +959,18 @@ class HostRecommendation(Contract):
     capabilities: list[CapabilityRecommendation] = Field(description="One entry each for t2i, t2v and i2v")
     installs: list[RecommendedInstall] = Field(description="The quantizations of the recommended models, in registry order")
     text_encoder_variant: TextEncoderVariant = Field(
-        description="Recommended text encoder variant; the host's default while its `text_encoder_variant` is not chosen"
+        description="Recommended text encoder variant (`text_encoder_reason` says why); the host's default while it has none "
+        "chosen and no install is in progress. It may differ from `applied_text_encoder_variant`"
     )
     text_encoder_reason: str
+    applied_text_encoder_variant: TextEncoderVariant = Field(
+        description="The variant the host's installs use, which `download_bytes` and `installs[].size_bytes` are sized with: the "
+        "host's `text_encoder_variant` when chosen, else the variant of the local store's installs in progress, else the "
+        "recommended `text_encoder_variant`"
+    )
     download_bytes: int = Field(
-        description="What installing the recommended models still downloads in the host's text encoder variant (the recommended one "
-        "while none is chosen), each shared file once; files already in the model store or downloaded count as done"
+        description="What installing the recommended models still downloads in `applied_text_encoder_variant`, each shared file "
+        "once; files already in the model store or downloaded count as done"
     )
     free_disk_bytes: int = Field(
         description="Free space of the drive of the model store: read for this answer on the local host, the stored profile's "

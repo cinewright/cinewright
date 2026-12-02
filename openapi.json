@@ -1236,7 +1236,7 @@
                 "type": "null"
               }
             ],
-            "description": "Text encoder variant of the host's models (WanGP `text_encoder_quantization`); null = not chosen yet, the variant `GET /recommendations` recommends for the host applies",
+            "description": "Text encoder variant of the host's models (WanGP `text_encoder_quantization`); null = not chosen yet: the variant of the installs in progress applies (the first one stores it when it registers), else the variant `GET /recommendations` recommends for the host; that answer's `applied_text_encoder_variant` names the one that applies",
             "title": "Text Encoder Variant"
           },
           "worker_health": {
@@ -1315,6 +1315,15 @@
         "additionalProperties": false,
         "description": "What suits one host before any calibration, derived from its hardware profile, free disk and the registry's file sizes.\n\nNot measured: calibration results replace it once they exist.",
         "properties": {
+          "applied_text_encoder_variant": {
+            "description": "The variant the host's installs use, which `download_bytes` and `installs[].size_bytes` are sized with: the host's `text_encoder_variant` when chosen, else the variant of the local store's installs in progress, else the recommended `text_encoder_variant`",
+            "enum": [
+              "bf16",
+              "int8"
+            ],
+            "title": "Applied Text Encoder Variant",
+            "type": "string"
+          },
           "capabilities": {
             "description": "One entry each for t2i, t2v and i2v",
             "items": {
@@ -1324,7 +1333,7 @@
             "type": "array"
           },
           "download_bytes": {
-            "description": "What installing the recommended models still downloads in the host's text encoder variant (the recommended one while none is chosen), each shared file once; files already in the model store or downloaded count as done",
+            "description": "What installing the recommended models still downloads in `applied_text_encoder_variant`, each shared file once; files already in the model store or downloaded count as done",
             "title": "Download Bytes",
             "type": "integer"
           },
@@ -1382,7 +1391,7 @@
             "type": "string"
           },
           "text_encoder_variant": {
-            "description": "Recommended text encoder variant; the host's default while its `text_encoder_variant` is not chosen",
+            "description": "Recommended text encoder variant (`text_encoder_reason` says why); the host's default while it has none chosen and no install is in progress. It may differ from `applied_text_encoder_variant`",
             "enum": [
               "bf16",
               "int8"
@@ -1398,6 +1407,7 @@
           "installs",
           "text_encoder_variant",
           "text_encoder_reason",
+          "applied_text_encoder_variant",
           "download_bytes",
           "free_disk_bytes",
           "free_disk_measured",
@@ -3433,7 +3443,7 @@
             "type": "string"
           },
           "size_bytes": {
-            "description": "Its files with its shared files in the host's text encoder variant, each counted once",
+            "description": "Its files with its shared files in the recommendation's `applied_text_encoder_variant`, each counted once",
             "title": "Size Bytes",
             "type": "integer"
           }

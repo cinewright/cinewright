@@ -3,6 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { Host, HostRecommendation, ModelInstall, ModelStoreUsage, ModelSummary, QuotaEviction, Schemas } from '../api/client';
 import { EventsProvider } from '../api/events';
+import { DASH } from '../lib/format';
 import { type ApiCall, ProblemAnswer, callSummary, stubApi } from '../test/api';
 import { stubEventSource } from '../test/events';
 import { ModelsView } from './ModelsView';
@@ -575,7 +576,7 @@ describe('ModelsView', () => {
   });
 });
 
-function recommendation(hostId: string, hostName: string, variant: 'int8' | 'bf16'): HostRecommendation {
+function recommendation(hostId: string, hostName: string, variant: 'int8' | 'bf16', applied = variant): HostRecommendation {
   return {
     host_id: hostId,
     host_name: hostName,
@@ -590,6 +591,7 @@ function recommendation(hostId: string, hostName: string, variant: 'int8' | 'bf1
     ],
     text_encoder_variant: variant,
     text_encoder_reason: `The text encoders fit, so ${variant}.`,
+    applied_text_encoder_variant: applied,
     download_bytes: 10 * GiB,
     free_disk_bytes: 812.5 * GiB,
     free_disk_measured: hostId === 'local',
@@ -626,7 +628,12 @@ describe('ModelsView recommendations', () => {
       'GET /api/v1/recommendations': () => ({ items: [recommendation('local', 'This computer', 'bf16'), recommendation('workstation', 'Workstation', 'int8')] }),
     });
 
-    await within(await screen.findByRole('article', { name: 'Z-Image Turbo 6B int8' })).findByText('Recommended (not measured)');
+    const recommendedCard = await screen.findByRole('article', { name: 'Z-Image Turbo 6B int8' });
+    await within(recommendedCard).findByText('Recommended (not measured)');
+    // Never measured: its measured values stay a dash next to the recommendation.
+    const measuredValue = (term: string) => within(recommendedCard).getByText(term, { selector: 'dt' }).nextElementSibling?.textContent;
+    expect(measuredValue('VRAM')).toBe(DASH);
+    expect(measuredValue('s/step')).toBe(DASH);
     // Measured: the calibration result replaces the recommendation; not recommended: no mark.
     expect(within(card(`${T2V.name} int8`)).getByText('Runs slowly')).toBeTruthy();
     expect(within(card(`${T2V.name} int8`)).queryByText('Recommended (not measured)')).toBeNull();
@@ -644,5 +651,38 @@ describe('ModelsView recommendations', () => {
     expect(workstation.textContent).toContain(`${T2V.name} int8`);
     expect(workstation.textContent).toContain('Z-Image Turbo 6B int8');
     expect(within(workstation).getByText('int8')).toBeTruthy();
+  });
+
+  it('switches to the variant that is not recommended while none is chosen', async () => {
+    const server: Server = { models: [I2V, zImage('absent')], store: STORE, variant: null };
+    const { calls } = renderView(server, {
+      'GET /api/v1/recommendations': () => ({ items: [recommendation('local', 'This computer', 'bf16')] }),
+      'PATCH /api/v1/hosts/local': () => {
+        server.switch = { variant: 'int8', error: null };
+        return null;
+      },
+    });
+
+    const panel = await screen.findByRole('region', { name: 'Text encoder' });
+    await waitFor(() => expect(within(panel).getByRole('radio', { name: /bf16/ })).toHaveProperty('checked', true));
+    fireEvent.click(within(panel).getByRole('radio', { name: /int8/ }));
+    fireEvent.click(within(panel).getByRole('button', { name: 'Switch to int8' }));
+
+    await within(panel).findByRole('button', { name: 'Switching to int8' });
+    expect(calls.filter((call) => call.method === 'PATCH').map(callSummary)).toStrictEqual([
+      { method: 'PATCH', path: '/api/v1/hosts/local', query: {}, body: { text_encoder_variant: 'int8' } },
+    ]);
+  });
+
+  it('shows the variant an install in progress uses as in use, not the recommended one', async () => {
+    renderView({ models: [I2V, zImage('absent')], store: STORE, variant: null }, {
+      'GET /api/v1/recommendations': () => ({ items: [recommendation('local', 'This computer', 'int8', 'bf16')] }),
+    });
+
+    const panel = await screen.findByRole('region', { name: 'Text encoder' });
+    await waitFor(() => expect(within(panel).getByRole('radio', { name: /bf16/ })).toHaveProperty('checked', true));
+    expect(within(panel).getByRole('radio', { name: /bf16/ }).closest('label')?.textContent).toContain('in use');
+    expect(within(panel).getByRole('radio', { name: /int8/ }).closest('label')?.textContent).toBe('int8recommended');
+    expect(panel.textContent).toContain('Not chosen yet, so bf16 applies: the install in progress uses it');
   });
 });

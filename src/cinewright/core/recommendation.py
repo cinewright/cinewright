@@ -15,11 +15,16 @@ The rule, with its thresholds below:
    text encoder file, with `RAM_RESERVE_MB` left for the operating system, Cinewright and the browser: WanGP keeps the
    offloaded text encoder in RAM next to the streamed weights, as step 4 counts it. The text encoder is judged in the
    host's chosen variant, int8 while none is chosen (step 4 only picks bf16 when it fits next to the weights). Of every
-   model it prefers the largest such quantization (by the size of its transformer files, which is its precision).
+   model it prefers the largest such quantization (by the size of its transformer files, which is its precision),
+   unless one is installed (step 3).
 3. Per capability (t2i, t2v, i2v) it picks the first model that offers the capability and has a quantization expected to
    run, in the order the router ranks models of equal cost: the descriptor's `preference` (higher first), then registry
    order. A model whose licence excludes the configured country (`router.geo_excluded`) is never recommended. A model
-   picked for several capabilities is installed once, with one quantization.
+   picked for several capabilities is installed once, with one quantization. When the host's store has installed a
+   quantization of the picked model that is expected to run (step 2), that one satisfies the model, the largest such
+   one first, and nothing of the model is downloaded again: steps 4 and 5 only consider its installed quantizations,
+   and the reason names a larger one that would run as an upgrade the user can install in the Models view. Only while
+   none of them is installed does the model get the largest quantization expected to run.
 4. Text encoder variant, judged against the quantizations finally picked (after step 5): `bf16` only when the largest
    bf16 text encoder file of the picked models fits into the VRAM with `VRAM_RESERVE_MB` left (WanGP loads the text
    encoder onto the GPU on its own, before the transformer), it fits into the RAM next to the largest picked
@@ -30,8 +35,8 @@ The rule, with its thresholds below:
    encoder variant, int8 while none is chosen, so the text encoder never costs a model a larger quantization) of every
    picked quantization, each file once, and leaves out files the model store already holds or has downloaded. While it
    does not leave `DISK_RESERVE_MB` free, the picked quantization whose step down to its next smaller quantization
-   takes the most off the whole download steps down; a step that takes nothing off, such as from an installed
-   quantization to one not installed, is never taken. When no step is left, what is missing is the shortfall, and
+   takes the most off the whole download steps down; a step that takes nothing off (an installed model only steps
+   between its installed quantizations, step 3) is never taken. When no step is left, what is missing is the shortfall, and
    nothing should be installed. Nothing left to download always fits, so installing the recommendation, which fills
    the drive, does not change it, nor does installing part of it.
    The model store quota is a second limit, judged the same way and in the same steps: the recommended set, every file
@@ -103,6 +108,8 @@ class _Pick:
     skipped: list[tuple[Quantization, int]]  # larger quantizations not expected to run, with their weights in MB
     index: int = 0  # the option in use; disk space or the quota can move it to a smaller one
     limits: set[str] = field(default_factory=set)  # what moved it: "disk", "quota"
+    installed: bool = False  # `options` are only the quantizations the host's store has installed (rule step 3)
+    larger: Quantization | None = None  # with `installed`: the largest quantization expected to run, when not installed
 
     @property
     def option(self) -> _Option:
@@ -178,7 +185,12 @@ def _offload_reason(option: _Option, vram_mb: int, ram_mb: int) -> str:
 
 def _choice_reason(pick: _Pick, vram_mb: int, ram_mb: int) -> str:
     option = pick.option
-    text = f"{pick.model.name} {option.quant.id}, {_offload_reason(option, vram_mb, ram_mb)}."
+    if pick.installed:
+        text = f"{pick.model.name} {option.quant.id} is installed and expected to run, {_offload_reason(option, vram_mb, ram_mb)}."
+        if pick.larger is not None:
+            text += f" The larger {pick.larger.id} is expected to run too; install it in the Models view if you want it."
+    else:
+        text = f"{pick.model.name} {option.quant.id}, {_offload_reason(option, vram_mb, ram_mb)}."
     if pick.skipped:
         larger = ", ".join(f"{quant.id} ({_mb(weights)})" for quant, weights in pick.skipped)
         text += f" Larger quantizations need more memory than this host has: {larger}."
@@ -261,6 +273,7 @@ def recommend(
     offered = [model for model in registry.all() if not geo_excluded(model.license.geo_exclusions, country)]
     ranked = sorted(offered, key=lambda model: -model.preference)  # stable: registry order among equal preferences
     stored = stored_variant if stored_variant in TEXT_ENCODER_VARIANTS else None
+    states = install_states or {}
     # Step 2 judges the text encoder in RAM in the variant the host installs with, int8 while none is chosen.
     encoder_variant = stored or DEFAULT_TEXT_ENCODER_VARIANT
 
@@ -277,7 +290,13 @@ def recommend(
                     options, skipped = _options(model, vram_mb, ram_mb, encoder_mb)
                     if not options:
                         continue
-                    picks[model.id] = _Pick(model, options, skipped)
+                    pick = _Pick(model, options, skipped)
+                    # An installed quantization expected to run satisfies the model: nothing is downloaded again.
+                    present = [option for option in options if states.get((model.id, option.quant.id)) == InstallState.INSTALLED]
+                    if present:
+                        pick.larger = options[0].quant if present[0] is not options[0] else None
+                        pick.options, pick.installed = present, True
+                    picks[model.id] = pick
                 pick = picks[model.id]
                 break
             chosen[capability] = pick
@@ -308,7 +327,7 @@ def recommend(
 
     while used and sum(over := excess(*(before := measure()))) > 0:
         steps = [(saving(pick, before, over), pick) for pick in used.values() if pick.index + 1 < len(pick.options)]
-        # A step that saves nothing, such as from an installed quantization to one not installed, is no step.
+        # A step that saves nothing is no step.
         steps = [step for step in steps if step[0] > 0]
         if not steps:
             break
@@ -344,7 +363,7 @@ def recommend(
         if pick is None:
             continue
         quant = pick.option.quant.id
-        state = (install_states or {}).get((model.id, quant), InstallState.ABSENT)
+        state = states.get((model.id, quant), InstallState.ABSENT)
         installs.append(
             RecommendedInstall(
                 model_id=model.id,
@@ -363,6 +382,7 @@ def recommend(
         installs=installs,
         text_encoder_variant=variant,
         text_encoder_reason=variant_reason,
+        applied_text_encoder_variant=install_variant,
         download_bytes=needed,
         free_disk_bytes=free_disk_bytes,
         free_disk_measured=free_disk_measured,

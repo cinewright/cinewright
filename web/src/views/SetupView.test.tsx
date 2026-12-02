@@ -405,6 +405,7 @@ const RECOMMENDATION: HostRecommendation = {
   ],
   text_encoder_variant: 'int8',
   text_encoder_reason: 'The largest bf16 text encoder does not fit into the VRAM, so int8.',
+  applied_text_encoder_variant: 'int8',
   download_bytes: 72.2 * GB,
   free_disk_bytes: 500 * GB,
   free_disk_measured: true,
@@ -479,6 +480,44 @@ describe('SetupView recommended models', () => {
     await screen.findByText('The recommended models are installed: calibrate them to measure how they run here.');
     expect(screen.queryByRole('button', { name: 'Install recommended models' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Calibrate' }).className).toContain('cw-btn--primary');
+  });
+
+  it('makes Calibrate the primary action when an installed quantization satisfies every recommended capability', async () => {
+    // LTX-2.3 Q8_0 was installed before; the core recommends it instead of another download of bf16.
+    const reason = 'LTX-2 2.3 Distilled 1.0 22B Q8_0 is installed and expected to run, with offloading.';
+    const { installs } = renderRecommended(() => ({
+      ...RECOMMENDATION,
+      capabilities: RECOMMENDATION.capabilities.map((choice) => (choice.model_id === 'ltx-2.3-distilled-22b' ? { ...choice, quant: 'Q8_0', reason } : choice)),
+      installs: RECOMMENDATION.installs.map((install) => ({
+        ...install,
+        quant: install.model_id === 'ltx-2.3-distilled-22b' ? 'Q8_0' : install.quant,
+        installed: true,
+        install_state: 'installed' as const,
+      })),
+      download_bytes: 0,
+    }));
+
+    const panel = await screen.findByRole('region', { name: 'Recommended models' });
+    expect(await within(panel).findAllByText(reason)).toHaveLength(2); // t2v and i2v
+    expect(within(panel).getByText('The recommended models are installed: calibrate them to measure how they run here.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Install recommended models' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Calibrate' }).className).toContain('cw-btn--primary');
+    expect(installs()).toStrictEqual([]);
+  });
+
+  it('shows the text encoder variant the installs use, and the recommended one when it differs', async () => {
+    renderRecommended(() => ({
+      ...RECOMMENDATION,
+      text_encoder_variant: 'bf16',
+      text_encoder_reason: 'The bf16 text encoders fit into VRAM, RAM and the free disk with room to spare, so the more precise bf16.',
+      applied_text_encoder_variant: 'int8',
+    }));
+
+    const panel = await screen.findByRole('region', { name: 'Recommended models' });
+    const encoder = (await within(panel).findByText('Text encoder', { selector: 'dt' })).nextElementSibling;
+    expect(encoder?.querySelector('.cw-mono')?.textContent).toBe('int8');
+    expect(encoder?.textContent).toContain('Installs use int8, the variant already in use on this computer, and the download is sized with it.');
+    expect(encoder?.textContent).toContain('Recommended is bf16: The bf16 text encoders fit');
   });
 
   it('names the shortfall and starts no download when the free disk is too small', async () => {

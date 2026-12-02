@@ -291,9 +291,11 @@ def test_installing_part_of_the_recommendation_within_a_quota_does_not_change_it
     after = run("rtx-16gb-ram-64gb", quota_bytes=quota, stored_variant="int8", missing_bytes=missing, install_states=states)
     assert choices(after) == choices(before) and after.quota_shortfall_bytes == 0
 
-    # Once everything is installed, a quota lowered since then changes nothing: nothing is left to download.
+    # Once everything is installed, a quota lowered since then changes nothing: nothing is left to download, and the
+    # installed quantizations stay the recommended ones.
+    states = {(LTX, "Q8_0"): InstallState.INSTALLED, (Z_IMAGE, "bf16"): InstallState.INSTALLED}
     done = run("rtx-16gb-ram-64gb", quota_bytes=10 * GB, stored_variant="int8", missing_bytes=lambda files: 0, install_states=states)
-    assert choices(done) == choices(run("rtx-16gb-ram-64gb")) and done.quota_shortfall_bytes == 0
+    assert choices(done) == choices(before) and done.quota_shortfall_bytes == 0 and done.download_bytes == 0
 
 
 def test_bf16_text_encoder_only_when_the_quota_holds_it():
@@ -321,6 +323,50 @@ def test_files_already_in_the_store_need_no_space():
     assert rec.download_bytes == 0 and rec.shortfall_bytes == 0
     assert all(install.installed for install in rec.installs)
     assert rec.installs[0].size_bytes == download(registry, [(LTX, "bf16")], "int8")
+
+
+def test_an_installed_quantization_that_runs_satisfies_the_model_without_a_new_download():
+    registry = Registry.load()
+    # LTX-2.3 Q8_0 is installed (its files, the int8 text encoder included, are in the store); bf16 would also run.
+    present = {f.key for f in plan_files(registry, LTX, "Q8_0", "int8")}
+
+    def missing(files):
+        return sum(f.size_bytes for f in files if f.key not in present)
+
+    states = {(LTX, "Q8_0"): InstallState.INSTALLED}
+    rec = run("rtx-16gb-ram-64gb", stored_variant="int8", missing_bytes=missing, install_states=states)
+
+    # The installed Q8_0 serves t2v and i2v instead of another download of LTX-2.3 bf16; only Z-Image is left to install.
+    assert choices(rec)["t2v"] == (LTX, "Q8_0", True) and choices(rec)["i2v"] == (LTX, "Q8_0", True)
+    assert choices(rec)["t2i"] == (Z_IMAGE, "bf16", False)
+    assert reasons(rec)["t2v"].startswith("LTX-2 2.3 Distilled 1.0 22B Q8_0 is installed and expected to run, with offloading")
+    assert "The larger bf16 is expected to run too; install it in the Models view if you want it." in reasons(rec)["t2v"]
+    assert [(i.model_id, i.quant, i.installed) for i in rec.installs] == [(LTX, "Q8_0", True), (Z_IMAGE, "bf16", False)]
+    assert rec.download_bytes == missing(plan_files(registry, Z_IMAGE, "bf16", "int8"))
+
+    # With Z-Image installed too, nothing is left to install, so calibration is next.
+    states[(Z_IMAGE, "int8")] = InstallState.INSTALLED
+    done = run("rtx-16gb-ram-64gb", stored_variant="int8", missing_bytes=lambda files: 0, install_states=states)
+    assert choices(done)["t2i"] == (Z_IMAGE, "int8", False)
+    assert all(install.installed for install in done.installs) and done.download_bytes == 0
+
+    # An install in progress does not count: the largest quantization that runs stays recommended.
+    downloading = run("rtx-16gb-ram-64gb", install_states={(LTX, "Q8_0"): InstallState.DOWNLOADING})
+    assert choices(downloading)["t2v"] == (LTX, "bf16", True)
+
+
+def test_an_installed_quantization_that_does_not_run_leaves_the_pick_by_size():
+    # With the bf16 text encoder in RAM next to it, LTX-2.3 bf16 is not expected to run on 64 GB of RAM (see
+    # test_a_chosen_text_encoder_variant_sizes_the_download), so its installed bf16 does not count: the pick by size
+    # stays Q8_0, the largest that runs.
+    rec = run("rtx-16gb-ram-64gb", stored_variant="bf16", install_states={(LTX, "bf16"): InstallState.INSTALLED})
+    assert choices(rec)["t2v"] == (LTX, "Q8_0", True)
+    assert "is installed" not in reasons(rec)["t2v"]
+    assert [(i.model_id, i.quant, i.installed) for i in rec.installs][0] == (LTX, "Q8_0", False)
+
+    # On 8 GB of VRAM with 32 GB of RAM no LTX-2.3 quantization is expected to run, installed or not.
+    rec = run("rtx-8gb-ram-32gb", install_states={(LTX, "Q4_K_M"): InstallState.INSTALLED})
+    assert choices(rec)["t2v"] == (None, None, False) and LTX not in {i.model_id for i in rec.installs}
 
 
 # ---------------------------------------------------------------------- the core: one recommendation per host
@@ -406,6 +452,75 @@ def test_get_recommendations_serves_them(local_core):
     assert body.items[0] == local_core.recommendations().items[0]
 
 
+def test_get_recommendations_follows_the_configured_country(config: Config):
+    core = Core(
+        config,
+        registry=with_geo_exclusion(Z_IMAGE, ["EU"]),
+        detect=lambda data_dir, host_id="local": profile("rtx-16gb-ram-64gb").model_copy(update={"host_id": host_id}),
+        download_transport=httpx.MockTransport(no_network),
+        free_disk=lambda path: FREE_LOCAL,
+    )
+    try:
+        core.detect_hardware()
+        client = TestClient(create_app(core), base_url=BASE_URL)
+
+        def recommended() -> set[str | None]:
+            response = client.get(f"{API}/recommendations")
+            assert response.status_code == 200, response.text
+            local = RecommendationList.model_validate(response.json()).items[0]
+            return {c.model_id for c in local.capabilities} | {i.model_id for i in local.installs}
+
+        core.update_settings(SettingsPatch(country="DE"))
+        assert Z_IMAGE not in recommended()
+        core.update_settings(SettingsPatch(country="US"))
+        assert Z_IMAGE in recommended()
+    finally:
+        core.close()
+
+
+def test_a_stored_variant_is_the_applied_one_and_sizes_the_download(local_core):
+    # A host that kept int8 from an earlier default, with a profile whose recommendation is bf16.
+    local_core.db.execute(
+        "UPDATE hardware_profiles SET profile = ? WHERE host_id = 'local'",
+        (profile("rtx-32gb-ram-128gb").model_copy(update={"host_id": "local"}).model_dump_json(),),
+    )
+    local_core.db.execute("UPDATE hosts SET text_encoder_variant = 'int8' WHERE id = 'local'")
+
+    local = local_core.recommendations().items[0]
+
+    registry = Registry.load()
+    assert local.text_encoder_variant == "bf16" and local.text_encoder_reason.startswith("The bf16 text encoders fit")
+    assert local.applied_text_encoder_variant == "int8"
+    picked = [(i.model_id, i.quant) for i in local.installs]
+    assert local.download_bytes == download(registry, picked, "int8")
+    # With nothing chosen and nothing installing, the recommended variant applies.
+    local_core.db.execute("UPDATE hosts SET text_encoder_variant = NULL WHERE id = 'local'")
+    local = local_core.recommendations().items[0]
+    assert local.applied_text_encoder_variant == local.text_encoder_variant == "bf16"
+
+
+def test_the_other_variant_can_be_chosen_while_none_is_stored_and_bf16_is_recommended(local_core):
+    local_core.db.execute(
+        "UPDATE hardware_profiles SET profile = ? WHERE host_id = 'local'",
+        (profile("rtx-32gb-ram-128gb").model_copy(update={"host_id": "local"}).model_dump_json(),),
+    )
+    assert local_core.models.stored_variant() is None and local_core.models.text_encoder_variant() == "bf16"
+
+    local_core.models.run_switch(local_core.models.prepare_switch("int8"))
+
+    assert local_core.models.stored_variant() == "int8" and local_core.models.text_encoder_variant() == "int8"
+    assert local_core.recommendations().items[0].applied_text_encoder_variant == "int8"
+
+
+def test_the_local_recommendation_keeps_an_installed_quantization_that_runs(local_core):
+    local_core.db.execute("INSERT INTO installed_models (model_id, quant, state) VALUES (?, 'Q8_0', 'installed')", (LTX,))
+
+    local = local_core.recommendations().items[0]
+
+    assert choices(local)["t2v"] == (LTX, "Q8_0", True)
+    assert [(i.model_id, i.quant, i.installed) for i in local.installs][0] == (LTX, "Q8_0", True)
+
+
 def test_the_recommended_variant_is_the_default_while_the_host_has_none(local_core):
     assert local_core.models.stored_variant() is None
     assert local_core.models.text_encoder_variant() == "int8"  # the recommendation for 16 GB of VRAM
@@ -436,6 +551,7 @@ def test_an_install_in_progress_sizes_the_local_download_with_its_variant(local_
 
     registry = Registry.load()
     assert local.text_encoder_variant == "int8"  # the recommendation, as displayed
+    assert local.applied_text_encoder_variant == "bf16"  # what the install in progress registers, and the download's variant
     # What the store installs: with the bf16 text encoder in RAM, LTX-2.3 bf16 no longer fits the 64 GB, Q8_0 does.
     assert choices(local)["t2v"] == (LTX, "Q8_0", True)
     assert local.download_bytes == download(registry, [(LTX, "Q8_0"), (Z_IMAGE, "bf16")], "bf16")

@@ -1309,7 +1309,7 @@ export interface components {
             text_encoder_switch?: components["schemas"]["TextEncoderSwitch"] | null;
             /**
              * Text Encoder Variant
-             * @description Text encoder variant of the host's models (WanGP `text_encoder_quantization`); null = not chosen yet, the variant `GET /recommendations` recommends for the host applies
+             * @description Text encoder variant of the host's models (WanGP `text_encoder_quantization`); null = not chosen yet: the variant of the installs in progress applies (the first one stores it when it registers), else the variant `GET /recommendations` recommends for the host; that answer's `applied_text_encoder_variant` names the one that applies
              */
             text_encoder_variant?: ("bf16" | "int8") | null;
             /** @description State and VRAM use of the host's worker, as last reported by a worker registered since the core started. On the local host the core's process supervision overrides it while the worker starts or is down. null = no worker */
@@ -1341,13 +1341,19 @@ export interface components {
          */
         HostRecommendation: {
             /**
+             * Applied Text Encoder Variant
+             * @description The variant the host's installs use, which `download_bytes` and `installs[].size_bytes` are sized with: the host's `text_encoder_variant` when chosen, else the variant of the local store's installs in progress, else the recommended `text_encoder_variant`
+             * @enum {string}
+             */
+            applied_text_encoder_variant: "bf16" | "int8";
+            /**
              * Capabilities
              * @description One entry each for t2i, t2v and i2v
              */
             capabilities: components["schemas"]["CapabilityRecommendation"][];
             /**
              * Download Bytes
-             * @description What installing the recommended models still downloads in the host's text encoder variant (the recommended one while none is chosen), each shared file once; files already in the model store or downloaded count as done
+             * @description What installing the recommended models still downloads in `applied_text_encoder_variant`, each shared file once; files already in the model store or downloaded count as done
              */
             download_bytes: number;
             /**
@@ -1389,7 +1395,7 @@ export interface components {
             text_encoder_reason: string;
             /**
              * Text Encoder Variant
-             * @description Recommended text encoder variant; the host's default while its `text_encoder_variant` is not chosen
+             * @description Recommended text encoder variant (`text_encoder_reason` says why); the host's default while it has none chosen and no install is in progress. It may differ from `applied_text_encoder_variant`
              * @enum {string}
              */
             text_encoder_variant: "bf16" | "int8";
@@ -2156,7 +2162,7 @@ export interface components {
             quant: string;
             /**
              * Size Bytes
-             * @description Its files with its shared files in the host's text encoder variant, each counted once
+             * @description Its files with its shared files in the recommendation's `applied_text_encoder_variant`, each counted once
              */
             size_bytes: number;
         };

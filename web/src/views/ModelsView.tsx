@@ -208,7 +208,8 @@ function TextEncoderPanel({
   starting,
 }: {
   host: Host;
-  /** The host's recommendation; its variant applies while the host has none chosen. */
+  /** The host's recommendation; its `applied_text_encoder_variant` (the variant of installs in progress, else the
+   * recommended one) applies while the host has none chosen. */
   recommendation: HostRecommendation | null;
   switchingTo: Variant | null;
   /** The last switch, when it failed. */
@@ -218,7 +219,8 @@ function TextEncoderPanel({
   starting: boolean;
 }) {
   const recommended = recommendation?.text_encoder_variant ?? null;
-  const current = host.text_encoder_variant ?? recommended ?? DEFAULT_VARIANT;
+  const applied = recommendation?.applied_text_encoder_variant ?? recommended;
+  const current = host.text_encoder_variant ?? applied ?? DEFAULT_VARIANT;
   const [choice, setChoice] = useState<Variant>(current);
   // Follow the host once a switch is done, or when another change arrives.
   useEffect(() => setChoice(current), [current]);
@@ -275,7 +277,9 @@ function TextEncoderPanel({
       </div>
       <p className="text-caption cw-muted">
         {host.text_encoder_variant == null
-          ? `Not chosen yet, so ${current}, ${recommended ? 'the variant recommended for this computer' : "WanGP's default"}, applies. `
+          ? applied !== recommended
+            ? `Not chosen yet, so ${current} applies: the install in progress uses it, and the first install to finish keeps it. `
+            : `Not chosen yet, so ${current}, ${recommended ? 'the variant recommended for this computer' : "WanGP's default"}, applies. `
           : ''}
         One variant serves every model on this computer. int8 takes about half the disk space of bf16. A switch first checks the
         free disk space and is refused while a job runs.

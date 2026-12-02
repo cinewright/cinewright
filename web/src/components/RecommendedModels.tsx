@@ -189,8 +189,17 @@ export function RecommendedModels({
             <dd>{formatBytes(recommendation.free_disk_bytes)}</dd>
             <dt>Text encoder</dt>
             <dd>
-              <span className="cw-mono">{recommendation.text_encoder_variant}</span>
-              <p className="text-caption cw-muted">{recommendation.text_encoder_reason}</p>
+              {/* The variant the installs use and the download is sized with; the recommended one only while none is in use. */}
+              <span className="cw-mono">{recommendation.applied_text_encoder_variant}</span>
+              {recommendation.applied_text_encoder_variant === recommendation.text_encoder_variant ? (
+                <p className="text-caption cw-muted">{recommendation.text_encoder_reason}</p>
+              ) : (
+                <p className="text-caption cw-muted">
+                  Installs use {recommendation.applied_text_encoder_variant}, the variant already in use on this computer, and the download
+                  is sized with it. Recommended is {recommendation.text_encoder_variant}: {recommendation.text_encoder_reason} You can
+                  switch it in the Models view.
+                </p>
+              )}
             </dd>
           </dl>
 
