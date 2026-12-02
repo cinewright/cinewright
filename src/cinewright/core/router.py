@@ -10,7 +10,12 @@ Pure functions over snapshots the core passes in. Check order for every candidat
    for hosts whose installed quantizations the core passes in: the local model store), an online worker on
    the host that serves the engine model, calibration not `wont_run` (see "Calibration lookup")
 3. cost: local hosts cost 0 EUR; other hosts have no price yet, so their cost is unknown
-4. runtime: `seconds_per_step * steps` when calibrated, else unknown
+4. runtime: `seconds_per_step * steps` when calibrated, else unknown; a clip's runtime is scaled by its frame count
+   against the benchmark's (the registry default), which the reasons say
+
+Parameters (`effective_params`, #137): explicit `params` win; then the request's quality tier (`quality_tiers`:
+resolution and steps) and aspect ratio (`aspect_resolution`); then the registry defaults. A request that names neither
+tier nor aspect gets the balanced tier, which equals the registry defaults.
 
 The first failing check is the candidate's reason. Feasible candidates are ranked by cost, the
 model's registry `preference` (higher first), calibration status and runtime, then by registry order.
@@ -33,6 +38,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from cinewright.api.schemas import (
+    Aspect,
     CalibrationResult,
     CalibrationStatus,
     Capability,
@@ -79,6 +85,7 @@ class Plan:
     requires_approval: bool = False
     peak_vram_mb: int | None = None
     status: CalibrationStatus | None = None
+    params: JobParams | None = None
 
     @property
     def feasible(self) -> bool:
@@ -99,9 +106,45 @@ def host_accepts(host: HostInfo, data_class: DataClass) -> bool:
     return data_class in host.allowed_data_classes
 
 
+ASPECT_TOLERANCE = 0.08  # a listed resolution counts as an aspect ratio within 8 % (1280x704 and 832x480 are 16:9)
+
+
+def _ratio(resolution: str) -> float:
+    width, _, height = resolution.lower().partition("x")
+    return int(width) / int(height)
+
+
+def _matches(resolution: str, aspect: Aspect) -> bool:
+    return abs(_ratio(resolution) - aspect.ratio) / aspect.ratio <= ASPECT_TOLERANCE
+
+
+def aspect_resolution(model: ModelDescriptor, base: str, aspect: Aspect | None) -> str | None:
+    """The resolution of `aspect` for a tier resolution `base`: `base` itself when it has that shape, else the model's
+    listed resolution of that shape whose pixel count is nearest (by ratio); None when the model lists none."""
+    if aspect is None or _matches(base, aspect):
+        return base
+    size = pixels(base)
+    shaped = [r for r in model.limits.resolutions if _matches(r, aspect)]
+    if not shaped:
+        return None
+    return min(shaped, key=lambda r: (abs(math.log(pixels(r) / size)), -pixels(r), r))
+
+
+def tier_resolution(request: JobRequest, model: ModelDescriptor) -> str | None:
+    """The resolution the request's tier and aspect give on `model` (None when the aspect has no listed resolution)."""
+    base, _ = model.tier_params(request.quality)
+    return aspect_resolution(model, base, request.aspect)
+
+
 def effective_params(request: JobRequest, model: ModelDescriptor, seed: int | None = None) -> JobParams:
-    """Request parameters with the model's registry defaults filled in where the request left them open."""
+    """Request parameters with the quality tier, the aspect ratio and the model's registry defaults filled in where the
+    request left them open, in that order (see the module docstring)."""
     params = request.params.model_dump(exclude={"extra"})
+    tier_base, tier_steps = model.tier_params(request.quality)
+    if params.get("resolution") is None:
+        params["resolution"] = tier_resolution(request, model) or tier_base
+    if params.get("steps") is None and tier_steps is not None:
+        params["steps"] = tier_steps
     known = set(JobParams.model_fields) - {"extra", "seed"}
     extra: dict[str, Any] = {}
     for key, value in model.defaults.items():
@@ -170,13 +213,21 @@ class Measured:
     def peak_vram_mb(self) -> int | None:
         return self.source.peak_vram_mb if self.source is not None and self.exact else None
 
-    def eta(self, steps: int | None) -> float | None:
+    def eta(self, steps: int | None, frame_scale: float = 1.0) -> float | None:
         if self.source is None or not self.source.seconds_per_step or not steps:
             return None
-        eta = self.source.seconds_per_step * steps
+        eta = self.source.seconds_per_step * steps * frame_scale
         if not self.exact and self.resolution is not None:
             eta *= pixels(self.resolution) / pixels(self.source.resolution)
         return eta
+
+
+def frame_scale(params: JobParams, model: ModelDescriptor, capability: Capability) -> float:
+    """Runtime factor of a clip's frame count against the benchmark's, the registry default (1 for a still image)."""
+    benchmarked = model.defaults.get("frames")
+    if capability in IMAGE_CAPABILITIES or not params.frames or not isinstance(benchmarked, int) or benchmarked <= 0:
+        return 1.0
+    return params.frames / benchmarked
 
 
 def calibration_for(calibration: Sequence[CalibrationResult], host_id: str, model_id: str, quant: str, resolution: str | None) -> Measured:
@@ -211,6 +262,7 @@ class _Candidate:
     eta: float | None
     order: tuple[int, int, int]
     peak_vram_mb: int | None = None
+    params: JobParams | None = None
 
 
 def plan(
@@ -263,6 +315,10 @@ def plan(
         if not quants:
             reasons.append(f"feasibility: {model.id} has no quantization {request.quant}")
             continue
+        if request.params.resolution is None and tier_resolution(request, model) is None:
+            base, _ = model.tier_params(request.quality)
+            reasons.append(f"feasibility: {model.id} lists no {request.aspect} resolution near its {request.quality} tier's {base}")
+            continue
         params = effective_params(request, model)
         problem = _limit_problem(params, model, request.capability)
         if problem:
@@ -308,7 +364,8 @@ def plan(
                     reasons.append(f"cost: {host.id} has no price within the budget of €{request.budget_eur:.2f}")
                     continue
                 status = measured.status
-                eta = measured.eta(params.steps)
+                scale = frame_scale(params, model, request.capability)
+                eta = measured.eta(params.steps, scale)
                 route_reasons = [
                     f"policy: host {host.id} accepts {data_class} data",
                     f"policy: the licence of {model.id} allows {settings.country}",
@@ -316,11 +373,11 @@ def plan(
                     f"feasibility: a worker on {host.id} serves {binding.engine} {binding.model_type}",
                     _calibration_reason(host.id, measured),
                     f"cost: €{cost:.2f} on {host.id}" if cost is not None else f"cost: unknown on {host.id}",
-                    _runtime_reason(eta, measured),
+                    _runtime_reason(eta, measured, scale, params.frames, model.defaults.get("frames")),
                 ]
                 route = Route(model_id=model.id, quant=quant.id, host_id=host.id, engine=binding.engine, reasons=route_reasons)
                 order = (model_index, quant_index, host_index)
-                feasible.append(_Candidate(route, cost, model.preference, status, eta, order, measured.peak_vram_mb))
+                feasible.append(_Candidate(route, cost, model.preference, status, eta, order, measured.peak_vram_mb, params))
 
     if not feasible:
         return Plan(None, _unique(reasons))
@@ -336,7 +393,7 @@ def plan(
     )
     host = next(h for h in hosts if h.id == best.route.host_id)
     requires_approval = host.kind != HostKind.LOCAL and (best.cost is None or best.cost > settings.approval_threshold_eur)
-    return Plan(best.route, list(best.route.reasons), best.eta, best.cost, requires_approval, best.peak_vram_mb, best.status)
+    return Plan(best.route, list(best.route.reasons), best.eta, best.cost, requires_approval, best.peak_vram_mb, best.status, best.params)
 
 
 def _calibration_reason(host_id: str, measured: Measured) -> str:
@@ -350,12 +407,17 @@ def _calibration_reason(host_id: str, measured: Measured) -> str:
     )
 
 
-def _runtime_reason(eta: float | None, measured: Measured) -> str:
+def _runtime_reason(eta: float | None, measured: Measured, scale: float, frames: int | None, benchmarked: Any) -> str:
     if eta is None:
         return "runtime: unknown until calibrated"
-    if measured.exact or measured.source is None:
+    notes = []
+    if measured.source is not None and not measured.exact:
+        notes.append(f"estimated from the calibration at {measured.source.resolution} by pixel count")
+    if scale != 1.0:
+        notes.append(f"scaled from the benchmark's {benchmarked} frames to {frames}")
+    if not notes:
         return f"runtime: {eta:.0f} s"
-    return f"runtime: about {eta:.0f} s, estimated from the calibration at {measured.source.resolution} by pixel count"
+    return f"runtime: about {eta:.0f} s, {' and '.join(notes)}"
 
 
 def _unique(items: list[str]) -> list[str]:

@@ -104,7 +104,49 @@ def test_an_i2v_job_routes_to_the_installed_int8_and_records_what_it_ran_with(mv
         "fps": 24,
         "guidance": None,
         "extra": {"flow_shift": 5},
+        "quality": "balanced",
+        "aspect": None,
     }
+
+
+def test_a_request_with_only_prompt_capability_quality_and_aspect_runs_and_records_tier_and_resolved_params(mvp):
+    mark_installed(mvp, (LTX, "int8"))
+    worker_id = register(mvp, LTX_TYPE)
+
+    job_id = submit(mvp, capability="t2v", quality="draft", aspect="9:16")
+    job = lease(mvp, worker_id)
+    assert job.job_id == job_id and job.params.resolution == "512x960"  # the draft tier's 960x512, turned to 9:16
+    provenance = complete(mvp, worker_id, job)
+    assert provenance.params.model_dump() == {
+        "resolution": "512x960",
+        "steps": 8,
+        "frames": 241,
+        "fps": 24,
+        "guidance": None,
+        "extra": None,
+        "quality": "draft",
+        "aspect": "9:16",
+    }
+
+
+def test_explicit_params_win_over_tier_and_aspect(mvp):
+    mark_installed(mvp, (LTX, "int8"))
+    worker_id = register(mvp, LTX_TYPE)
+    submit(mvp, capability="t2v", quality="best", aspect="1:1", params={"resolution": "832x448"})
+    assert lease(mvp, worker_id).params.resolution == "832x448"
+
+
+def test_estimate_with_tiers_returns_one_estimate_per_tier_with_its_parameters(mvp):
+    mark_installed(mvp, (LTX, "int8"))
+    register(mvp, LTX_TYPE)
+    estimate = mvp.estimate(JobRequest(capability="t2v", prompt=PROMPT, aspect="16:9"), tiers=True)
+    assert estimate.params.resolution == "1280x704"
+    assert [(t.quality, t.feasible, t.params.resolution, t.params.steps) for t in estimate.tiers] == [
+        ("draft", True, "960x512", 8),
+        ("balanced", True, "1280x704", 8),
+        ("best", True, "1920x1088", 8),
+    ]
+    assert mvp.estimate(JobRequest(capability="t2v", prompt=PROMPT)).tiers == []  # only when asked
 
 
 def test_provenance_lists_the_shared_files_of_the_hosts_text_encoder_variant(mvp):

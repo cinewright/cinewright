@@ -91,6 +91,20 @@ class QualityTier(StrEnum):
     BEST = "best"
 
 
+class Aspect(StrEnum):
+    """Aspect ratio of a job's frame; the router picks the model's listed resolution of that shape nearest the tier's size."""
+
+    LANDSCAPE = "16:9"
+    PORTRAIT = "9:16"
+    SQUARE = "1:1"
+    WIDE = "21:9"
+
+    @property
+    def ratio(self) -> float:
+        width, _, height = self.value.partition(":")
+        return int(width) / int(height)
+
+
 class HostKind(StrEnum):
     LOCAL = "local"
     REMOTE_OWN = "remote_own"
@@ -648,6 +662,15 @@ class JobRequest(Contract):
     budget_eur: float | None = Field(default=None, ge=0)
     deadline: datetime | None = None
     recipe: RecipeRef | None = Field(default=None, description="Phase 2; rejected with 501 until recipes exist")
+    quality: QualityTier = Field(
+        default=QualityTier.BALANCED,
+        description="Quality tier: the router takes resolution and steps from the model's `quality_tiers`; explicit `params` win",
+    )
+    aspect: Aspect | None = Field(
+        default=None,
+        description="Aspect ratio: the model's listed resolution of this shape nearest the tier's pixel count; null keeps the "
+        "tier's own resolution; an explicit `params.resolution` wins",
+    )
 
 
 class Route(Contract):
@@ -764,6 +787,19 @@ class SystemEvent(Contract):
     created_at: datetime
 
 
+class TierEstimate(Contract):
+    """The estimate of a request at one quality tier."""
+
+    quality: QualityTier
+    feasible: bool
+    route: Route | None = None
+    eta_seconds: float | None = None
+    peak_vram_mb: int | None = None
+    status: CalibrationStatus | None = None
+    params: JobParams | None = None
+    reasons: list[str] = Field(default_factory=list)
+
+
 class Estimate(Contract):
     feasible: bool
     route: Route | None = None
@@ -773,6 +809,12 @@ class Estimate(Contract):
     )
     status: CalibrationStatus | None = Field(
         default=None, description="Calibration status of the route at the job's resolution; null when not calibrated"
+    )
+    params: JobParams | None = Field(
+        default=None, description="The parameters the job would run with on the route: request, quality tier and aspect resolved"
+    )
+    tiers: list[TierEstimate] = Field(
+        default_factory=list, description="One estimate per quality tier when asked for (`tiers=true`); empty otherwise"
     )
     cost_eur: float | None = None
     requires_approval: bool = False
@@ -810,6 +852,8 @@ class ProvenanceParams(Contract):
         default=None,
         description="The entries of `params.extra` the worker passed on to the engine as asked; null when it did not report them",
     )
+    quality: QualityTier | None = Field(default=None, description="The request's quality tier; null in records of earlier releases")
+    aspect: Aspect | None = Field(default=None, description="The request's aspect ratio; null when it named none")
 
 
 class ProvenanceLora(Contract):

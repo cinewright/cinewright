@@ -104,6 +104,7 @@ from cinewright.api.schemas import (
     SystemEventKind,
     SystemInfo,
     TextEncoderSwitch,
+    TierEstimate,
     WorkerEvents,
     WorkerEventsAck,
     WorkerHealth,
@@ -1189,14 +1190,33 @@ class Core:
         )
         return plan, data_class
 
-    def estimate(self, request: JobRequest) -> Estimate:
+    def estimate(self, request: JobRequest, tiers: bool = False) -> Estimate:
+        """The request's estimate; with `tiers`, also one per quality tier (the request at that tier, all else equal)."""
         plan, _ = self._plan(request)
+        per_tier = []
+        if tiers:
+            for tier in QualityTier:
+                tier_plan = plan if tier == request.quality else self._plan(request.model_copy(update={"quality": tier}))[0]
+                per_tier.append(
+                    TierEstimate(
+                        quality=tier,
+                        feasible=tier_plan.feasible,
+                        route=tier_plan.route,
+                        eta_seconds=tier_plan.eta_seconds,
+                        peak_vram_mb=tier_plan.peak_vram_mb,
+                        status=tier_plan.status,
+                        params=tier_plan.params,
+                        reasons=tier_plan.reasons,
+                    )
+                )
         return Estimate(
             feasible=plan.feasible,
             route=plan.route,
             eta_seconds=plan.eta_seconds,
             peak_vram_mb=plan.peak_vram_mb,
             status=plan.status,
+            params=plan.params,
+            tiers=per_tier,
             cost_eur=plan.cost_eur,
             requires_approval=plan.requires_approval,
             reasons=plan.reasons,
@@ -1788,7 +1808,7 @@ class Core:
             params = None
             if model is not None:
                 effective = router.effective_params(request, model, row["seed"])
-                params = provenance_params(effective, request.capability, completion.accepted_extra)
+                params = provenance_params(effective, request.capability, completion.accepted_extra, request.quality, request.aspect)
             worker = self._worker_record(tx.conn, worker_id)
             host = tx.conn.execute("SELECT * FROM hosts WHERE id = ?", (route.host_id,)).fetchone()
             agent = tx.conn.execute("SELECT name FROM agents WHERE id = ?", (row["agent_id"],)).fetchone() if row["agent_id"] else None

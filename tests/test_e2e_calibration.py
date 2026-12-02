@@ -134,11 +134,15 @@ def test_a_calibration_run_benchmarks_every_installed_quantization_with_the_mock
     for entry in (e for e in lights if (e["model_id"], e["quant"]) in by_quant):
         assert entry["status"] == by_quant[(entry["model_id"], entry["quant"])].status, entry
     # Estimates on LTX at its default resolution get an ETA from the measurement (the locked 8 steps), whatever the
-    # capability or clip length.
+    # capability; a shorter clip is scaled by its frames against the benchmark's 241.
     ltx = by_quant[("ltx-2.3-distilled-22b", "int8")]
-    for body in ({"capability": "t2v"}, {"capability": "t2v", "params": {"frames": 121}}, {"capability": "t2i"}):
+    for body, scale in (
+        ({"capability": "t2v"}, 1),
+        ({"capability": "t2v", "params": {"frames": 121}}, 121 / 241),
+        ({"capability": "t2i"}, 1),
+    ):
         estimate = live_core.http.post(f"{API}/estimate", json={**body, "prompt": "a bay", "model": ltx.model_id}).json()
-        assert estimate["feasible"] and estimate["eta_seconds"] == pytest.approx(ltx.seconds_per_step * 8), (body, estimate)
+        assert estimate["feasible"] and estimate["eta_seconds"] == pytest.approx(ltx.seconds_per_step * 8 * scale), (body, estimate)
     assets = live_core.http.get(f"{API}/assets").json()["items"]
     starts = {job.request.inputs[0] for job in i2v_jobs}
     assert {asset["sha256"] for asset in assets} == starts and len(assets) == 3  # benchmarks create no assets

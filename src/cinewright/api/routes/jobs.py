@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from typing import Any, get_args
+from typing import Annotated, Any, get_args
 
 from fastapi import APIRouter, Header, Query, Request
 from fastapi.openapi.utils import get_openapi
@@ -76,8 +76,12 @@ def sse_frame(event: JobEvent | SystemEvent) -> bytes:
 
 
 @router.post("/estimate", response_model=Estimate, operation_id="estimate")
-def estimate(request: JobRequest, core: Core) -> Estimate:
-    return core.estimate(request)
+def estimate(
+    request: JobRequest,
+    core: Core,
+    tiers: Annotated[bool, Query(description="Also estimate the request at each quality tier (`Estimate.tiers`)")] = False,
+) -> Estimate:
+    return core.estimate(request, tiers)
 
 
 @router.post(

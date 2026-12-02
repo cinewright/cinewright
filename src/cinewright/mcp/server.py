@@ -146,9 +146,13 @@ def _tool_functions(api: httpx.AsyncClient | None, public_url: str) -> list[Call
         """List what this installation can generate: capability, model, quantization, limits and calibration status."""
         return await call("GET", "/capabilities")
 
-    async def estimate(request: JobRequest) -> dict[str, Any]:
-        """Check a job request without starting it: feasibility, chosen model and host, runtime and cost."""
-        return await call("POST", "/estimate", body=_body(request))
+    async def estimate(
+        request: JobRequest,
+        tiers: Annotated[bool, Field(description="Also estimate the request at each quality tier (draft, balanced, best)")] = False,
+    ) -> dict[str, Any]:
+        """Check a job request without starting it: feasibility, chosen model and host, parameters, runtime, peak VRAM and cost."""
+        path = "/estimate?tiers=true" if tiers else "/estimate"
+        return await call("POST", path, body=_body(request))
 
     async def submit(request: JobRequest, ctx: Context) -> dict[str, Any]:
         """Start a job. Jobs run asynchronously; returns the job id and its state."""
