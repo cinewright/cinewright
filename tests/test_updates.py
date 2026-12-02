@@ -44,6 +44,7 @@ from cinewright.core.updates import (
     LATEST_RELEASE_URL,
     AttestationRejected,
     ReleaseFeed,
+    ReleaseIncomplete,
     ReleaseSignerPolicy,
     SigstoreVerifier,
     Updater,
@@ -175,9 +176,12 @@ def test_pre_release_versions_order_by_pep_440():
     ("release", "code"),
     [
         (release_json("0.4.0", tag="v0.4.1"), "version_mismatch"),
-        (release_json("0.4.0", digest=""), "no_digest"),
+        (
+            {**release_json("0.4.0"), "assets": [{**release_json("0.4.0")["assets"][1], "digest": "md5:0123456789abcdef"}]},
+            "no_digest",
+        ),
         (release_json("0.4.0", prerelease=True), "not_stable"),
-        ({**release_json("0.4.0"), "assets": []}, "no_installer"),
+        ({**release_json("0.4.0"), "assets": release_json("0.4.0")["assets"] * 2}, "no_installer"),
         (
             {
                 **release_json("0.4.0"),
@@ -191,6 +195,49 @@ def test_releases_that_cannot_be_verified_are_refused(release, code):
     with pytest.raises(UpdateRefused) as refused:
         parse_release(release)
     assert refused.value.code == code
+
+
+def without_installer() -> dict[str, Any]:
+    return {**release_json("0.4.0"), "assets": release_json("0.4.0")["assets"][:1]}
+
+
+def installer_with(**fields: Any) -> dict[str, Any]:
+    release = release_json("0.4.0")
+    return {**release, "assets": [{**release["assets"][1], **fields}]}
+
+
+# A release the release workflow is still publishing: created first, its installer built, attested and uploaded later.
+UNFINISHED_RELEASES = [
+    pytest.param({**release_json("0.4.0"), "assets": []}, id="no-assets"),
+    pytest.param(without_installer(), id="no-installer-yet"),
+    pytest.param(installer_with(state="starter", digest=None), id="uploading"),
+    pytest.param(installer_with(state="open"), id="upload-open"),
+    pytest.param(installer_with(digest=None), id="no-digest-yet"),
+    pytest.param(installer_with(digest=""), id="empty-digest"),
+]
+
+
+@pytest.mark.parametrize("release", UNFINISHED_RELEASES)
+def test_a_release_still_being_published_is_incomplete_not_refused(release):
+    with pytest.raises(ReleaseIncomplete):
+        parse_release(release)
+
+
+@pytest.mark.parametrize("release", UNFINISHED_RELEASES)
+def test_a_check_during_publishing_fails_retries_soon_and_keeps_a_verified_update(core: Core, release):
+    feed = FakeGitHub(release_json("0.3.5"))
+    updater, _ = make_updater(core, feed)
+    assert updater.check() is UpdateCheckResult.READY
+    feed.release = release  # 0.4.0 is being published
+    assert updater.check() is UpdateCheckResult.FAILED  # so the thread checks again after `retry_s`, not a day
+    assert updater.ready_version == "0.3.5"
+    assert (core.paths.root / "updates" / "CinewrightSetup-0.3.5.exe").is_file()
+    status = updater.status()
+    assert status.last_check_result is UpdateCheckResult.FAILED
+    assert "v0.4.0" in status.detail and "next check tries again" in status.detail
+    feed.release = release_json("0.4.0")  # published
+    assert updater.check() is UpdateCheckResult.READY
+    assert updater.ready_version == "0.4.0"
 
 
 @pytest.mark.parametrize("version", ["0.3.0", "0.2.0", "0.3.0rc1"])
@@ -244,6 +291,100 @@ def test_a_sha256_mismatch_with_the_asset_digest_refuses_the_update(core: Core):
     assert status.last_check_result is UpdateCheckResult.REFUSED
     assert status.ready_version is None
     assert "does not match the SHA-256" in status.detail
+
+
+def test_a_refusal_also_deletes_an_installer_verified_before(core: Core):
+    feed = FakeGitHub(release_json("0.3.5"))
+    updater, _ = make_updater(core, feed)
+    assert updater.check() is UpdateCheckResult.READY
+    feed.release = release_json("0.4.0", tag="v0.4.1")  # a version mismatch
+    assert updater.check() is UpdateCheckResult.REFUSED
+    assert updater.ready is None
+    assert not list((core.paths.root / "updates").glob("CinewrightSetup-*"))
+
+
+def test_a_download_lands_under_a_staging_name_until_its_attestation_passes(core: Core):
+    folder = core.paths.root / "updates"
+    seen: list[list[str]] = []
+
+    class Watching(Verdict):
+        def verify(self, sha256: str, asset_name: str, bundles: Any) -> None:
+            seen.append(sorted(p.name for p in folder.glob("CinewrightSetup-*")))
+            super().verify(sha256, asset_name, bundles)
+
+    updater, _ = make_updater(core, FakeGitHub(release_json("0.4.0")), Watching())
+    assert updater.check() is UpdateCheckResult.READY
+    assert seen == [["CinewrightSetup-0.4.0.exe.unverified"]]  # the name Install update starts does not exist yet
+    assert sorted(p.name for p in folder.glob("CinewrightSetup-*")) == ["CinewrightSetup-0.4.0.exe"]
+
+
+def test_a_replaced_asset_never_overwrites_the_ready_installer_before_it_passes(core: Core):
+    replaced = b"MZ replaced asset of the same name"
+    release = release_json("0.4.0", digest=hashlib.sha256(replaced).hexdigest())
+    release["assets"][1]["size"] = len(replaced)
+    feed = FakeGitHub(release, body=replaced)
+
+    updater, launched, installer = ready_updater(core)
+    updater.feed = feed.feed()
+    updater.verifier = Verdict(refuse="it was signed by another workflow")
+    assert updater.check() is UpdateCheckResult.REFUSED
+    assert updater.ready is None and launched == []
+    assert not list((core.paths.root / "updates").glob("CinewrightSetup-*"))
+
+    updater, launched, installer = ready_updater(core)
+    seen: list[bytes] = []
+
+    class Watching(Verdict):
+        def verify(self, sha256: str, asset_name: str, bundles: Any) -> None:
+            seen.append(installer.read_bytes())
+            super().verify(sha256, asset_name, bundles)
+
+    updater.feed = feed.feed()
+    updater.verifier = Watching()
+    assert updater.check() is UpdateCheckResult.READY
+    assert seen == [INSTALLER]  # the verified bytes kept the installer's name while the new ones were checked
+    assert installer.read_bytes() == replaced
+    updater.install()
+    assert launched == [installer]
+
+
+def test_a_full_disk_is_a_failed_check_that_settings_show(core: Core, monkeypatch: pytest.MonkeyPatch):
+    updater, launched = make_updater(core, FakeGitHub(release_json("0.4.0")))
+    real_open = Path.open
+
+    def full(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if self.name.endswith(".part") and ("w" in mode or "a" in mode):
+            raise OSError(28, "No space left on device")
+        return real_open(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", full)
+    assert updater.check() is UpdateCheckResult.FAILED
+    monkeypatch.undo()
+    status = updater.status()
+    assert status.last_check_result is UpdateCheckResult.FAILED
+    assert "could not be saved" in status.detail and "next check tries again" in status.detail
+    assert updater.ready is None and launched == []
+
+
+def test_an_unexpected_error_is_recorded_as_a_failed_check(core: Core, monkeypatch: pytest.MonkeyPatch):
+    updater, _ = make_updater(core, FakeGitHub(release_json("0.4.0")))
+    waits: list[float] = []
+
+    class Event:
+        def wait(self, delay: float) -> bool:
+            waits.append(delay)
+            return len(waits) > 1
+
+    def broken() -> UpdateCheckResult:
+        raise RuntimeError("bug")
+
+    updater._stop = Event()  # type: ignore[assignment]
+    monkeypatch.setattr(updater, "check", broken)
+    updater._run()
+    assert waits == [updater.first_delay_s, updater.retry_s]
+    status = updater.status()
+    assert status.last_check_result is UpdateCheckResult.FAILED
+    assert "RuntimeError" in status.detail
 
 
 def test_downloads_go_only_to_github_hosts(core: Core):
@@ -661,9 +802,27 @@ def test_the_api_reports_the_time_and_result_of_the_last_check(core: Core, clien
     assert update["latest_version"] == "0.4.0"
     assert update["ready_version"] == "0.4.0"
     assert update["detail"] == "Cinewright 0.4.0 is downloaded and verified; Install update starts its setup."
-    # Without a running updater (e.g. a development run) the last recorded check still shows, but no ready update.
-    assert client.get(f"{API}/system").json()["update"]["last_check_result"] == "ready"
-    assert client.get(f"{API}/system").json()["update"]["ready_version"] is None
+    # Without a running updater (e.g. a development run) the last check's time still shows, but no ready update, and
+    # no `ready` result that would promise one.
+    unheld = client.get(f"{API}/system").json()["update"]
+    assert datetime.fromisoformat(unheld["last_check_at"]) == checked_at
+    assert unheld["last_check_result"] is None
+    assert unheld["ready_version"] is None
+    assert "No update check runs" in unheld["detail"]
+
+
+def test_after_a_restart_a_recorded_ready_waits_for_the_first_check(core: Core):
+    updater, _ = make_updater(core, FakeGitHub(release_json("0.4.0")))
+    assert updater.check() is UpdateCheckResult.READY
+    feed = FakeGitHub(release_json("0.4.0"))
+    restarted, _ = make_updater(core, feed)  # a new process: nothing held yet
+    status = restarted.status()
+    assert status.last_check_result is None and status.last_check_at is not None
+    assert status.ready_version is None
+    assert "Install update appears once that check finishes" in status.detail
+    assert restarted.check() is UpdateCheckResult.READY
+    assert ASSET_HOST not in feed.urls  # the installer on disk was verified again and reused, not downloaded
+    assert restarted.status().ready_version == "0.4.0"
 
 
 INSTALL = f"{API}/system/update/install"

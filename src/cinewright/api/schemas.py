@@ -187,7 +187,11 @@ class UpdateStatus(Contract):
 
     enabled: bool = Field(description="Whether this Cinewright checks for updates: only a Windows installation started by its launcher")
     last_check_at: datetime | None = Field(default=None, description="When Cinewright last checked for a newer release; null = never")
-    last_check_result: UpdateCheckResult | None = Field(default=None, description="null = never checked")
+    last_check_result: UpdateCheckResult | None = Field(
+        default=None,
+        description="null = never checked, or the last check's `ready` before a restart, which the first check after it "
+        "verifies again (`last_check_at` then still says when it ran)",
+    )
     detail: str | None = Field(default=None, description="The last check's result in one or two sentences")
     latest_version: str | None = Field(default=None, description="The newest stable release the last check found")
     ready_version: str | None = Field(

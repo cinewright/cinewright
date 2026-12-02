@@ -24,7 +24,9 @@ const REFRESH_MS = 20_000;
 type Install = { kind: 'idle' } | { kind: 'starting' } | { kind: 'started'; version: string } | { kind: 'failed'; error: unknown };
 
 function lastCheck(update: UpdateStatus): string {
-  if (!update.last_check_at || !update.last_check_result) return update.enabled ? 'Not checked yet' : 'Never';
+  if (!update.last_check_at) return update.enabled ? 'Not checked yet' : 'Never';
+  // A ready update from before a restart: the first check verifies it again before Install update appears.
+  if (!update.last_check_result) return `${update.enabled ? 'Checking again' : 'No current result'} · ${formatTimestamp(update.last_check_at)}`;
   return `${CHECK_RESULTS[update.last_check_result]} · ${formatTimestamp(update.last_check_at)}`;
 }
 

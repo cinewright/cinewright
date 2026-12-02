@@ -2211,7 +2211,7 @@ export interface components {
              * @description When Cinewright last checked for a newer release; null = never
              */
             last_check_at?: string | null;
-            /** @description null = never checked */
+            /** @description null = never checked, or the last check's `ready` before a restart, which the first check after it verifies again (`last_check_at` then still says when it ran) */
             last_check_result?: components["schemas"]["UpdateCheckResult"] | null;
             /**
              * Latest Version

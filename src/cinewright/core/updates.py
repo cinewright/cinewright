@@ -15,7 +15,11 @@ runs an `Updater` thread, which checks shortly after the start and then daily. A
    installer as subject of a SLSA provenance predicate, by its SHA-256 and by the asset's file name, so an older attested
    installer published again under a newer version is refused.
 
-A refusal keeps nothing and is the check's result. A verified installer is the ready update, which Settings offers as
+A refusal keeps nothing and is the check's result. A latest release that does not list its installer with a SHA-256
+yet is still being published (the release workflow creates the release first and uploads the installer later): that
+check could not complete, keeps an update verified earlier and tries again an hour later. A download lands under a
+staging name (`<asset>.unverified`) and takes the installer's own name only once its attestation passed, so the path
+"Install update" starts never holds unverified bytes. A verified installer is the ready update, which Settings offers as
 "Update ready: <version>". `Updater.install` checks the file's SHA-256 again and starts it as the normal, interactive
 setup wizard, and does nothing else: setup asks the running Cinewright to quit (#106). Silent installs, health checks
 and rollbacks are #131.
@@ -23,7 +27,8 @@ and rollbacks are #131.
 Network: only HTTPS to `api.github.com`, `github.com` and `release-assets.githubusercontent.com`, redirects included;
 the `sigstore` library refreshes its trust root from `tuf-repo-cdn.sigstore.dev`. The last check's time and result live
 in `<data dir>/updates/state.json`; the ready update lives in memory only, so after a restart it reappears with the
-first check (the downloaded installer is reused when its SHA-256 still matches).
+first check (the downloaded installer is reused when its SHA-256 still matches). Until then a recorded `ready` that no
+running check holds reads as "no result" with its time, so Settings never shows an update as ready without its button.
 """
 
 from __future__ import annotations
@@ -84,7 +89,8 @@ ASSET = re.compile(r"^CinewrightSetup-(?P<version>[0-9][0-9A-Za-z.+!-]*)\.exe$")
 DIGEST = re.compile(r"^sha256:(?P<hex>[0-9a-f]{64})$")
 
 STATE_FILE = "state.json"
-INSTALLER_GLOB = "CinewrightSetup-*.exe*"  # installers and their `.part` files
+INSTALLER_GLOB = "CinewrightSetup-*.exe*"  # installers, their `.unverified` staging copies and `.part` files
+UNVERIFIED_SUFFIX = ".unverified"
 FIRST_CHECK_DELAY_S = 15.0  # after a start: lets the app settle first
 CHECK_INTERVAL_S = 24 * 3600.0
 RETRY_AFTER_FAILURE_S = 3600.0  # a check that could not complete (no connection) tries again sooner
@@ -101,6 +107,10 @@ class UpdateRefused(Exception):
 
 class UpdateCheckFailed(Exception):
     """The check could not complete (no connection, GitHub answered with an error); the next check tries again."""
+
+
+class ReleaseIncomplete(UpdateCheckFailed):
+    """The latest release does not list its installer with a SHA-256 yet: it is still being published."""
 
 
 # --------------------------------------------------------------------------- the release feed
@@ -138,6 +148,9 @@ def parse_release(data: Mapping[str, Any]) -> Release:
     tag = str(data.get("tag_name") or "")
     version = tag_version(tag)
     installers = [a for a in data.get("assets") or [] if isinstance(a, Mapping) and ASSET.match(str(a.get("name") or ""))]
+    if not installers:
+        # The release workflow creates the release first and uploads the installer once it is built and attested.
+        raise ReleaseIncomplete(f"Release {tag} does not list its installer yet; it may still be being published.")
     if len(installers) != 1:
         raise UpdateRefused("no_installer", f"Release {tag} does not carry exactly one CinewrightSetup-<version>.exe.")
     asset = installers[0]
@@ -148,7 +161,12 @@ def parse_release(data: Mapping[str, Any]) -> Release:
     url = str(asset.get("browser_download_url") or "")
     if not url.startswith(DOWNLOAD_PREFIX) or not url.endswith("/" + name):
         raise UpdateRefused("invalid_url", f"The installer of release {tag} is not offered from this repository's releases.")
-    digest = DIGEST.match(str(asset.get("digest") or ""))
+    if asset.get("state") not in (None, "uploaded"):  # GitHub lists an asset while it is still being uploaded
+        raise ReleaseIncomplete(f"The installer of release {tag} is still being uploaded.")
+    raw_digest = asset.get("digest")
+    if not raw_digest:  # GitHub names the digest once the upload is complete
+        raise ReleaseIncomplete(f"Release {tag} names no SHA-256 for its installer yet; it may still be being published.")
+    digest = DIGEST.match(str(raw_digest))
     if digest is None:
         raise UpdateRefused("no_digest", f"Release {tag} names no SHA-256 for its installer, so it cannot be verified.")
     size = asset.get("size")
@@ -232,6 +250,10 @@ class ReleaseFeed:
             ) from exc
         except DownloadError as exc:
             raise UpdateCheckFailed(f"The installer of {release.version} could not be downloaded ({exc}).") from exc
+        except OSError as exc:  # e.g. a full disk while writing the `.part` file
+            raise UpdateCheckFailed(
+                f"The installer of {release.version} could not be saved in the data folder ({type(exc).__name__}; is the disk full?)."
+            ) from exc
 
 
 # --------------------------------------------------------------------------- build provenance
@@ -387,7 +409,12 @@ def write_state(paths: DataPaths, checked_at: datetime, result: UpdateCheckResul
 
 
 def read_status(paths: DataPaths, *, enabled: bool, ready_version: str | None = None) -> UpdateStatus:
-    """The last check as `state.json` records it, and the ready update the running updater holds."""
+    """The last check as `state.json` records it, and the ready update the running updater holds.
+
+    A recorded `ready` that no running updater holds (after a restart, before the first check verified the installer
+    again, or where no check runs) reads as no result with its time, so Settings never shows a ready update without
+    "Install update".
+    """
     state = _read_json(updates_dir(paths) / STATE_FILE) or {}
     try:
         result = UpdateCheckResult(state["result"]) if state.get("result") else None
@@ -396,6 +423,13 @@ def read_status(paths: DataPaths, *, enabled: bool, ready_version: str | None = 
         result, checked = None, None
     detail = state.get("detail") if isinstance(state.get("detail"), str) else None
     latest = state.get("latest_version") if isinstance(state.get("latest_version"), str) else None
+    if result is UpdateCheckResult.READY and ready_version is None:
+        result = None
+        detail = (
+            "Cinewright checks the update it verified before the restart again; Install update appears once that check finishes."
+            if enabled
+            else "No update check runs in this Cinewright, so no update is offered."
+        )
     return UpdateStatus(
         enabled=enabled, last_check_at=checked, last_check_result=result, detail=detail, latest_version=latest, ready_version=ready_version
     )
@@ -517,9 +551,15 @@ class Updater:
         while not self._stop.wait(delay):
             try:
                 result = self.check()
-            except Exception:  # noqa: BLE001 - the update check never takes the core down
+            except Exception as exc:  # noqa: BLE001 - the update check never takes the core down
                 log.exception("The update check failed unexpectedly")
                 result = UpdateCheckResult.FAILED
+                try:
+                    with self._state_lock:
+                        detail = f"The check stopped with an unexpected error ({type(exc).__name__}). The next check tries again."
+                        self._record(result, detail, None)
+                except Exception:  # noqa: BLE001 - e.g. state.json cannot be written either
+                    log.exception("The update check's result could not be recorded")
             delay = self.retry_s if result is UpdateCheckResult.FAILED else self.interval_s
 
     # ------------------------------------------------------------------ one check
@@ -533,7 +573,10 @@ class Updater:
         """Check for a newer stable release; download and verify it. Records and returns the result.
 
         A verified installer becomes the ready update. A check that could not complete keeps an update verified earlier;
-        any other result replaces it.
+        any other result replaces it, and a refusal also deletes the installers downloaded before.
+
+        The installer is downloaded under a staging name and takes its own name only after the attestation passed, under
+        the lock `install` holds while it hashes and starts that name, so `install` never starts unverified bytes.
         """
         with self._check_lock:
             latest: str | None = None
@@ -545,27 +588,56 @@ class Updater:
                         self._ready = None
                         self._remove_installers(keep=None)
                         return self._record(UpdateCheckResult.UP_TO_DATE, f"Cinewright {self.current_version} is up to date.", latest)
-                installer = self.feed.download(release, updates_dir(self.paths) / release.asset_name)
+                installer = updates_dir(self.paths) / release.asset_name
+                staged = self._stage(release, installer)
                 try:
                     self.verifier.verify(release.sha256, release.asset_name, self.feed.attestation_bundles(release.sha256))
                 except UpdateRefused:
-                    _unlink(installer)
+                    if staged is not None:
+                        _unlink(staged)
                     raise
+                with self._state_lock:
+                    if staged is not None:
+                        try:
+                            os.replace(staged, installer)  # fails while a setup wizard still runs from the old file
+                        except OSError as exc:
+                            raise UpdateCheckFailed(
+                                f"The verified installer of {latest} could not take its place in the data folder ({type(exc).__name__})."
+                            ) from exc
+                    self._ready = Ready(release, installer)
+                    self._remove_installers(keep=installer)
+                    return self._record(
+                        UpdateCheckResult.READY,
+                        f"Cinewright {latest} is downloaded and verified; Install update starts its setup.",
+                        latest,
+                    )
             except UpdateRefused as exc:
                 with self._state_lock:
                     self._ready = None
+                    self._remove_installers(keep=None)
                     return self._record(UpdateCheckResult.REFUSED, f"{exc.message} The update is not offered.", latest)
             except UpdateCheckFailed as exc:
                 with self._state_lock:
                     return self._record(UpdateCheckResult.FAILED, f"{exc} The next check tries again.", latest)
-            with self._state_lock:
-                self._ready = Ready(release, installer)
-                self._remove_installers(keep=installer)
-                return self._record(
-                    UpdateCheckResult.READY,
-                    f"Cinewright {latest} is downloaded and verified; Install update starts its setup.",
-                    latest,
-                )
+            except OSError as exc:  # e.g. the updates folder cannot be read or written
+                with self._state_lock:
+                    return self._record(
+                        UpdateCheckResult.FAILED,
+                        f"The data folder could not be used for the update ({type(exc).__name__}). The next check tries again.",
+                        latest,
+                    )
+
+    def _stage(self, release: Release, installer: Path) -> Path | None:
+        """Download the installer under its staging name; None when `installer` already holds exactly these bytes.
+
+        An installer of the same name with other bytes (the asset was replaced) stays until the new one has passed.
+        """
+        try:
+            if installer.is_file() and file_sha256(installer) == release.sha256:
+                return None
+        except OSError:
+            pass  # unreadable: download it again
+        return self.feed.download(release, installer.with_name(installer.name + UNVERIFIED_SUFFIX))
 
     def _remove_installers(self, keep: Path | None) -> None:
         """Delete downloaded installers other than `keep`; one that is still running (a setup wizard) stays."""
@@ -580,6 +652,8 @@ class Updater:
 
         Conflict when no update is ready, or when the downloaded installer is missing or changed since it was verified;
         the latter is recorded as the check's result (`refused`), so Settings says so, and the update is no longer ready.
+        The state lock is held from the hash through the start, so a check cannot put another file in its place meanwhile;
+        a process of the same user could still swap it in that moment (see ARCHITECTURE.md).
         """
         with self._state_lock:
             ready = self._ready

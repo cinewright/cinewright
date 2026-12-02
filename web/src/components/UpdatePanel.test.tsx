@@ -48,6 +48,16 @@ describe('UpdatePanel', () => {
     expect(await screen.findByText('Update ready: 0.4.0')).toBeTruthy();
   });
 
+  it('shows a ready update from before a restart as checked again, without Install update', async () => {
+    const detail = 'Cinewright checks the update it verified before the restart again; Install update appears once that check finishes.';
+    stubApi({ 'GET /api/v1/system': () => ({ ...READY, update: { ...READY.update, last_check_result: null, detail, ready_version: null } }) });
+    render(<UpdatePanel />);
+
+    expect(await screen.findByText('Checking again · 2026-12-02T10:00:00+00:00')).toBeTruthy();
+    expect(screen.getByText(detail)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Install update' })).toBeNull();
+  });
+
   it('starts the setup with an empty JSON body', async () => {
     const calls = stubApi({ 'GET /api/v1/system': () => READY, 'POST /api/v1/system/update/install': () => ({ version: '0.4.0' }) });
     render(<UpdatePanel />);
