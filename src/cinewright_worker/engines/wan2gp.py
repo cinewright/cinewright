@@ -700,7 +700,12 @@ class Wan2GPAdapter:
         return handle.result(timeout=RESULT_TIMEOUT)
 
     def _note_load(self, record: _Job, phase: str) -> None:
-        """Follow phase `loading_model`: Wan2GP released the model it held; once the phase ends, the job's model is loaded."""
+        """Follow phase `loading_model` before the first denoising step: Wan2GP released the model it held, and once the phase
+        ends the job's model is loaded. A loading phase after the first step (a load in the middle of a pass) is neither a
+        model switch nor part of the load time. Of Wan2GP's other "Loading" statuses, which `shared.api` maps to the same
+        phase, the prompt enhancer's is off in Cinewright (`enhancer_enabled` unset) and Deepy's never runs in a task."""
+        if record.step is not None:
+            return
         if phase == LOADING_PHASE:
             if not record.loading:
                 record.loading = True

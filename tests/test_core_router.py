@@ -494,7 +494,10 @@ def test_the_same_model_in_another_quantization_is_a_switch():
     assert (result.eta_seconds, result.load_seconds) == (45.0, 30.0)
 
 
-def test_the_held_quantization_wins_an_otherwise_equal_choice():
+def test_the_model_the_worker_holds_never_changes_the_route():
+    """Ranking leaves the load out, so the same request takes the same route whatever ran before (#170)."""
     times = {("local", "test-image", "bf16"): 40.0, ("local", "test-image", "Q8_0"): 40.0}
-    assert switch_plan(("test_image_q8", "Q8_0"), times).route.quant == "Q8_0"
+    held_q8 = switch_plan(("test_image_q8", "Q8_0"), times)
+    assert (held_q8.route.quant, held_q8.eta_seconds, held_q8.load_seconds) == ("bf16", 55.0, 40.0)
     assert switch_plan(("test_image", "bf16"), times).route.quant == "bf16"
+    assert switch_plan(None, {("local", "test-image", "bf16"): 40.0}).route.quant == "bf16"  # unmeasured Q8_0 gains nothing

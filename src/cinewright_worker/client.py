@@ -107,7 +107,7 @@ class WorkerClient:
         if measurements is not None:
             body["measurements"] = measurements
         if load_seconds is not None and load_seconds > 0:
-            body["load_seconds"] = round(load_seconds, 3)
+            body["load_seconds"] = max(round(load_seconds, 3), 0.001)  # the contract wants more than 0
         self._json("POST", f"/jobs/{_quote(job_id)}/complete", body)
 
     def fail(self, job_id: str, lease_id: str, code: str, message: str, retryable: bool) -> None:

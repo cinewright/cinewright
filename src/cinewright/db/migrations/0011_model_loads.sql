@@ -1,6 +1,7 @@
 -- Cinewright core database, migration 0011: model load times (#170).
--- How long a worker on a host took to load a model in a quantization before its first denoising step, from the
--- latest job (benchmark or generation) that had to load it. The router adds it to the ETA of a job whose model the
+-- How long a worker on a host took to load a model in a quantization: from the engine's start of the job to the end
+-- of the model load (the release of the previous model included), from the latest job, benchmark or generation, that
+-- had to load it. The router adds it to the ETA of a job whose model the
 -- worker does not hold. A newer measurement replaces the row.
 
 CREATE TABLE model_loads (

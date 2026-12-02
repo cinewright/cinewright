@@ -370,7 +370,7 @@ def test_cancelling_one_benchmark_keeps_the_result_of_its_finished_sibling_in_th
     clock.advance(60)
     run = core.start_calibration()
     # The worker ran Q8_0 last, which bundling would lease first; as if it had run bf16, the run's order holds.
-    core.scheduler._loaded[worker_id] = ("test-image", "bf16")
+    core.scheduler._loaded[worker_id] = ("test_image", "bf16")
     finished = lease(core, worker_id)  # bf16 completes with a new measurement
     core.complete_job(worker_id, finished.job_id, measured(finished.lease_id, seconds_per_step=3.0))
     cancelled = lease(core, worker_id)  # Q8_0 is cancelled while it runs

@@ -525,7 +525,7 @@ class Core:
             "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (host_id, model_id, quant) DO UPDATE SET "
             "load_seconds = excluded.load_seconds, engine = excluded.engine, engine_version = excluded.engine_version, "
             "measured_at = excluded.measured_at",
-            (route.host_id, route.model_id, route.quant, round(load_seconds, 1), engine, engine_version, to_iso(tx.now)),
+            (route.host_id, route.model_id, route.quant, load_seconds, engine, engine_version, to_iso(tx.now)),
         )
 
     def _worker_record(self, conn: sqlite3.Connection, worker_id: str) -> WorkerRecord:

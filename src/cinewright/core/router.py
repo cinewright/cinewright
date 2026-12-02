@@ -14,15 +14,16 @@ Pure functions over snapshots the core passes in. Check order for every candidat
 4. runtime: `seconds_per_step * steps` when calibrated, else unknown; a clip's runtime is scaled by its frame count
    against the benchmark's (the registry default), which the reasons say. When no worker on the host that serves the
    engine model holds it in the quantization (`WorkerInfo.loaded`, from the worker's heartbeat), the worker loads it
-   first: its measured load time (`load_times`, #170) is added, or the reasons say it is not measured yet. Since the
-   runtime ranks candidates of equal cost, preference and status, a model the worker holds wins such a tie
+   first: its measured load time (`load_times`, #170) is added to the ETA, or the reasons say it is not measured yet.
+   Ranking uses the runtime without the load, so the model a worker happens to hold never changes the route
 
 Parameters (`effective_params`, #137): explicit `params` win; then the request's quality tier (`quality_tiers`:
 resolution and steps) and aspect ratio (`aspect_resolution`); then the registry defaults. A request that names neither
 tier nor aspect gets the balanced tier, which equals the registry defaults.
 
 The first failing check is the candidate's reason. Feasible candidates are ranked by cost, the
-model's registry `preference` (higher first), calibration status and runtime, then by registry order.
+model's registry `preference` (higher first), calibration status and runtime (without a model load), then by registry
+order.
 
 Calibration lookup (#136): calibration measures each quality tier's resolution of a model (`quality_tiers`), so a
 request at one of those resolutions uses its row: status, peak VRAM and `seconds_per_step * steps`. A request at another
@@ -271,6 +272,7 @@ class _Candidate:
     peak_vram_mb: int | None = None
     params: JobParams | None = None
     load_seconds: float | None = None
+    steps_eta: float | None = None  # the runtime without a model load, which ranks candidates
 
 
 def plan(
@@ -409,7 +411,9 @@ def plan(
                 route = Route(model_id=model.id, quant=quant.id, host_id=host.id, engine=binding.engine, reasons=route_reasons)
                 order = (model_index, quant_index, host_index)
                 load_part = load if steps_eta is not None else None
-                feasible.append(_Candidate(route, cost, model.preference, status, eta, order, measured.peak_vram_mb, params, load_part))
+                feasible.append(
+                    _Candidate(route, cost, model.preference, status, eta, order, measured.peak_vram_mb, params, load_part, steps_eta)
+                )
 
     if not feasible:
         return Plan(None, _unique(reasons))
@@ -419,7 +423,7 @@ def plan(
             math.inf if c.cost is None else c.cost,
             -c.preference,
             _STATUS_RANK[c.status],
-            math.inf if c.eta is None else c.eta,
+            math.inf if c.steps_eta is None else c.steps_eta,
             c.order,
         ),
     )

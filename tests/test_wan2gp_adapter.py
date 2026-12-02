@@ -873,6 +873,27 @@ def test_a_job_that_loads_its_model_reports_the_load_time_and_wan2gp_then_holds_
     assert adapter.health().loaded_model is None
 
 
+def test_a_loading_phase_after_the_first_step_is_no_model_switch(fake_api, wgp, adapter, tmp_path, monkeypatch):
+    import cinewright_worker.engines.wan2gp as module
+
+    now = [10.0]
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    (tmp_path / "job").mkdir()
+    wgp.wan_model, wgp.transformer_type, wgp.reload_needed = object(), "i2v_2_2", False
+    engine_job_id = adapter.submit(make_job(tmp_path / "job", steps=8))
+    _, handle = fake_api[0].submitted[0]
+    handle.events.put("started", {"tasks": 1})
+    handle.events.put("progress", progress("inference_stage_1", 1, 8))
+    handle.events.put("progress", progress("loading_model", 2, 40, unit="blocks"))  # a load in the middle of the pass
+    now[0] = 70.0
+    handle.events.put("progress", progress("inference_stage_1", 2, 8))
+    wait_until(lambda: adapter.status(engine_job_id).step == 2)
+    (tmp_path / "clip.mp4").write_bytes(b"mp4")
+    handle.finish(success=True, files=[str(tmp_path / "clip.mp4")])
+    assert wait_state(adapter, engine_job_id, ("succeeded",)).load_seconds is None
+    assert adapter.health().loaded_model == ("i2v_2_2", "bf16")
+
+
 def test_a_load_that_fails_leaves_no_model_held(fake_api, wgp, adapter, tmp_path):
     for folder in ("job", "job2"):
         (tmp_path / folder).mkdir()

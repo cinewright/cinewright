@@ -56,10 +56,10 @@ def test_a_job_that_loaded_its_model_records_the_load_time_and_one_that_did_not_
     core, worker = two_quants
     submit(core, "interactive", quant="bf16")
     complete(core, worker, lease(core, worker), load_seconds=41.26)
-    assert load_times(core) == {"bf16": 41.3}
+    assert load_times(core) == {"bf16": 41.26}
     submit(core, "interactive", quant="bf16")
     complete(core, worker, lease(core, worker))  # held already: no load, the measurement stays
-    assert load_times(core) == {"bf16": 41.3}
+    assert load_times(core) == {"bf16": 41.26}
     submit(core, "interactive", quant="bf16")
     complete(core, worker, lease(core, worker), load_seconds=38.0)  # a newer one replaces it
     assert load_times(core) == {"bf16": 38.0}
@@ -149,3 +149,17 @@ def test_a_lease_request_without_the_report_keeps_the_model_of_the_latest_lease(
     submit(core, "batch", quant="bf16")
     q8 = submit(core, "batch", quant="Q8_0")
     assert lease(core, worker).job_id == q8
+
+
+def test_an_interactive_job_goes_first_though_the_worker_holds_the_model_of_a_batch_job(two_quants):
+    core, worker = two_quants
+    submit(core, "batch", quant="Q8_0")
+    interactive = submit(core, "interactive", quant="bf16")
+    assert lease(core, worker, loaded_model={"engine_model": "test_image_q8", "quant": "Q8_0"}).job_id == interactive
+
+
+def test_a_tiny_load_time_is_stored_as_measured(two_quants):
+    core, worker = two_quants
+    submit(core, "interactive", quant="bf16")
+    complete(core, worker, lease(core, worker), load_seconds=0.001)
+    assert load_times(core) == {"bf16": 0.001}
