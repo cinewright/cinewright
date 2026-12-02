@@ -1,73 +1,119 @@
-// App shell: header with logo, theme, About and Quit; left navigation; hash routing (#/queue), so the
-// core needs no history fallback to serve the UI.
+// App shell of the content-first UI (#143, design/concepts/content-first/): the navigation rail on the left, a top bar
+// with the Library search, theme, About and Quit, and the view of the hash route (#/create/video), so the core needs no
+// history fallback to serve the UI. Routes of the earlier eleven-item navigation redirect to their new place.
 
-import {
-  BookOpen,
-  Boxes,
-  Clapperboard,
-  Gauge,
-  Images,
-  Info,
-  LayoutGrid,
-  ListOrdered,
-  Server,
-  Settings as SettingsIcon,
-  Users,
-  type LucideIcon,
-} from 'lucide-react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { Info, Search } from 'lucide-react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 
-import { EventsProvider } from './api/events';
+import { api } from './api/client';
+import { EventsProvider, useJobEvents } from './api/events';
 import { AboutDialog } from './components/AboutDialog';
 import { QuitControl, StoppedPage } from './components/QuitControl';
-import { hashSegments } from './lib/route';
+import { Rail } from './components/Rail';
+import { hashSegments, movedHash, replaceHash } from './lib/route';
 import { THEME_CHOICES, applyTheme, readTheme, storeTheme, type ThemeChoice } from './lib/theme';
 import { GenerateView } from './views/GenerateView';
-import { HostsView } from './views/HostsView';
+import { HomeView } from './views/HomeView';
 import { LibraryView } from './views/LibraryView';
-import { ModelsView } from './views/ModelsView';
 import { PhaseTwoView } from './views/PhaseTwoView';
 import { QueueView } from './views/QueueView';
-import { SettingsView } from './views/SettingsView';
-import { SetupView } from './views/SetupView';
+import { SYSTEM_TABS, SystemView } from './views/SystemView';
+
+type Medium = 'image' | 'video' | 'audio';
+const MEDIA: readonly Medium[] = ['image', 'video', 'audio'];
 
 interface Route {
-  id: string;
-  label: string;
-  icon: LucideIcon;
+  /** The view's key: a change remounts the view (the Create medium and the System tab count). */
+  key: string;
+  title: string;
   render: () => ReactNode;
 }
 
-const ROUTES: Route[] = [
-  { id: 'setup', label: 'Setup', icon: Gauge, render: () => <SetupView /> },
-  { id: 'generate', label: 'Generate', icon: Clapperboard, render: () => <GenerateView /> },
-  { id: 'queue', label: 'Queue', icon: ListOrdered, render: () => <QueueView /> },
-  { id: 'library', label: 'Library', icon: Images, render: () => <LibraryView /> },
-  { id: 'cast', label: 'Cast', icon: Users, render: () => <PhaseTwoView kind="cast" /> },
-  { id: 'recipes', label: 'Recipes', icon: BookOpen, render: () => <PhaseTwoView kind="recipes" /> },
-  { id: 'presets', label: 'Presets', icon: LayoutGrid, render: () => <PhaseTwoView kind="presets" /> },
-  { id: 'hosts', label: 'Hosts', icon: Server, render: () => <HostsView /> },
-  { id: 'models', label: 'Models', icon: Boxes, render: () => <ModelsView /> },
-  { id: 'settings', label: 'Settings', icon: SettingsIcon, render: () => <SettingsView /> },
-];
-const DEFAULT_ROUTE = ROUTES[0] as Route;
-
-function routeFromHash(): Route {
-  const id = hashSegments()[0];
-  return ROUTES.find((route) => route.id === id) ?? DEFAULT_ROUTE;
+/** The view of a route's segments; an unknown route opens Home. */
+export function routeOf(segments: string[]): Route {
+  const [first = '', second = ''] = segments;
+  switch (first) {
+    case 'create': {
+      const medium: Medium = MEDIA.includes(second as Medium) ? (second as Medium) : 'video';
+      const title = `Create ${medium}`;
+      if (medium === 'audio') return { key: 'create/audio', title, render: () => <PhaseTwoView kind="audio" /> };
+      return { key: `create/${medium}`, title, render: () => <GenerateView medium={medium} /> };
+    }
+    case 'presets':
+      return { key: 'presets', title: 'Presets', render: () => <PhaseTwoView kind="presets" /> };
+    case 'apps':
+      return { key: 'apps', title: 'Apps', render: () => <PhaseTwoView kind="apps" /> };
+    case 'cast':
+      return { key: 'cast', title: 'Cast', render: () => <PhaseTwoView kind="cast" /> };
+    case 'library':
+      return { key: 'library', title: 'Library', render: () => <LibraryView /> };
+    case 'queue':
+      return { key: 'queue', title: 'Queue', render: () => <QueueView /> };
+    case 'system': {
+      const tab = SYSTEM_TABS.find((item) => item.id === second) ?? SYSTEM_TABS[0];
+      return { key: `system/${tab?.id}`, title: tab?.label ?? 'System', render: () => <SystemView tab={tab?.id ?? 'setup'} /> };
+    }
+    default:
+      return { key: 'home', title: 'Home', render: () => <HomeView /> };
+  }
 }
 
-function useRoute(): Route {
-  const [route, setRoute] = useState(routeFromHash);
+/** The current route's segments; an old route is replaced by its new place first (sub-path and query kept). */
+function useSegments(): string[] {
+  const read = () => {
+    const moved = movedHash();
+    if (moved) replaceHash(moved);
+    return hashSegments();
+  };
+  const [segments, setSegments] = useState(read);
   useEffect(() => {
-    const onChange = () => setRoute(routeFromHash());
+    const onChange = () => setSegments(read());
     window.addEventListener('hashchange', onChange);
     return () => window.removeEventListener('hashchange', onChange);
   }, []);
+  return segments;
+}
+
+/**
+ * Without a route, a fresh installation lands on Setup until the engine is ready and a model is installed, as before the
+ * content-first shell (Gate 1 starts there); afterwards Cinewright opens on Home.
+ */
+function useLanding(): void {
   useEffect(() => {
-    document.title = `${route.label} · Cinewright`;
-  }, [route]);
-  return route;
+    if (window.location.hash.replace(/^#\/?/, '') !== '') return;
+    const controller = new AbortController();
+    Promise.all([api.system(controller.signal), api.models(controller.signal)])
+      .then(([system, models]) => {
+        const ready = system.engines.some((engine) => engine.state === 'ready');
+        const installed = models.items.some((model) => model.quantizations.some((quant) => quant.install_state === 'installed'));
+        if (window.location.hash.replace(/^#\/?/, '') === '') replaceHash(ready && installed ? '#/home' : '#/system/setup');
+      })
+      .catch(() => undefined); // the views report an unreachable core themselves
+    return () => controller.abort();
+  }, []);
+}
+
+/** The Library's size for the rail, reloaded shortly after jobs change state. */
+function useLibraryCount(): number | null {
+  const [count, setCount] = useState<number | null>(null);
+  const [tick, setTick] = useState(0);
+  useJobEvents((event) => {
+    if (event.kind === 'state') setTick((value) => value + 1);
+  });
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      api
+        .assets(undefined, controller.signal)
+        .then((page) => setCount(page.totals?.count ?? null))
+        .catch(() => undefined);
+    }, 300);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [tick]);
+  return count;
 }
 
 /** Exported for the component tests. */
@@ -92,46 +138,69 @@ export function ThemeSelect() {
   );
 }
 
-export function App() {
-  const route = useRoute();
-  const [aboutOpen, setAboutOpen] = useState(false);
-  const [stopped, setStopped] = useState(false);
-
-  if (stopped) return <StoppedPage />;  // no EventsProvider: nothing reconnects to the stopped core
+/** The top bar's search opens the Library with the words as its search. */
+function LibrarySearch() {
+  const [text, setText] = useState('');
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const words = text.trim();
+    window.location.hash = words ? `#/library?q=${encodeURIComponent(words)}` : '#/library';
+  };
   return (
-    <EventsProvider>
-      <div className="shell">
-        <header className="shell__header">
-          <a className="shell__brand" href="#/setup">
-            <img className="logo logo--dark" src="/logos/cinewright-logo-on-dark.svg" alt="Cinewright" height={24} />
-            <img className="logo logo--light" src="/logos/cinewright-logo-on-light.svg" alt="Cinewright" height={24} />
-          </a>
-          <div className="shell__tools">
+    <form className="topbar__search" role="search" onSubmit={submit}>
+      <Search strokeWidth={1.5} aria-hidden="true" />
+      <input
+        type="search"
+        aria-label="Search the library"
+        placeholder="Search your library"
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+      />
+    </form>
+  );
+}
+
+function Shell({ onStopped }: { onStopped: () => void }) {
+  const segments = useSegments();
+  const route = routeOf(segments);
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const libraryCount = useLibraryCount();
+  useLanding();
+  useEffect(() => {
+    document.title = `${route.title} · Cinewright`;
+  }, [route.title]);
+  return (
+    <div className="app">
+      <div className="app__rail">
+        <Rail route={segments} libraryCount={libraryCount} />
+      </div>
+      <div className="app__body">
+        <header className="topbar">
+          <LibrarySearch />
+          <div className="topbar__end">
             <ThemeSelect />
             <button type="button" className="cw-btn cw-btn--ghost" onClick={() => setAboutOpen(true)}>
               <Info strokeWidth={1.5} aria-hidden="true" />
               About
             </button>
-            <QuitControl onStopped={() => setStopped(true)} />
+            <QuitControl onStopped={onStopped} />
           </div>
         </header>
-        <nav className="shell__nav" aria-label="Main">
-          <ul className="nav">
-            {ROUTES.map(({ id, label, icon: Icon }) => (
-              <li key={id}>
-                <a href={`#/${id}`} aria-current={route.id === id ? 'page' : undefined}>
-                  <Icon strokeWidth={1.5} aria-hidden="true" />
-                  {label}
-                </a>
-              </li>
-            ))}
-          </ul>
-        </nav>
-        <main className="shell__main" key={route.id}>
+        <main className="app__main" key={route.key}>
           {route.render()}
         </main>
       </div>
       <AboutDialog open={aboutOpen} onClose={() => setAboutOpen(false)} />
+    </div>
+  );
+}
+
+export function App() {
+  const [stopped, setStopped] = useState(false);
+  if (stopped) return <StoppedPage />; // no EventsProvider: nothing reconnects to the stopped core
+  return (
+    <EventsProvider>
+      <Shell onStopped={() => setStopped(true)} />
     </EventsProvider>
   );
 }

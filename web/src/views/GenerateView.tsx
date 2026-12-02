@@ -63,7 +63,7 @@ interface InputImage {
   dataClass: DataClass;
 }
 
-/** `#/generate?remix=<sha256>` or `#/generate?animate=<sha256>`: the asset Generate starts from. */
+/** `#/create/<medium>?remix=<sha256>` or `#/create/video?animate=<sha256>`: the asset the form starts from. */
 function startFrom(hash: string = window.location.hash): { remix: string | null; animate: string | null } {
   const query = new URLSearchParams(hash.split('?')[1] ?? '');
   return { remix: query.get('remix'), animate: query.get('animate') };
@@ -86,7 +86,13 @@ function asEstimate(error: unknown): Estimate | null {
   return error instanceof ApiError && error.infeasible ? { feasible: false, reasons: error.reasons, requires_approval: false } : null;
 }
 
-export function GenerateView() {
+/** The capabilities of each medium of Create (#143); the form offers only those of its medium. */
+const MEDIUM_CAPABILITIES: Record<'image' | 'video', ReadonlySet<Capability>> = {
+  image: new Set<Capability>(['t2i', 'i2i']),
+  video: new Set<Capability>(['t2v', 'i2v', 'v2v']),
+};
+
+export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
   const capabilities = useApi((signal) => api.capabilities(signal));
   const models = useApi((signal) => api.models(signal));
 
@@ -130,9 +136,10 @@ export function GenerateView() {
 
   const capabilityOptions = useMemo(() => {
     const offered = new Set((capabilities.data?.items ?? []).map((entry) => entry.capability));
-    const list = ALL_CAPABILITIES.filter((cap) => offered.has(cap));
-    return list.length > 0 ? list : ALL_CAPABILITIES;
-  }, [capabilities.data]);
+    const allowed = medium ? ALL_CAPABILITIES.filter((cap) => MEDIUM_CAPABILITIES[medium].has(cap)) : ALL_CAPABILITIES;
+    const list = allowed.filter((cap) => offered.has(cap));
+    return list.length > 0 ? list : allowed;
+  }, [capabilities.data, medium]);
   const selectedCapability: Capability = capability || capabilityOptions[0] || 't2v';
   const stillImage = IMAGE_CAPABILITIES.has(selectedCapability);
   const needsImage = IMAGE_INPUT_CAPABILITIES.has(selectedCapability);

@@ -16,7 +16,7 @@ import { EmptyState, ErrorBanner, RetryButton } from '../components/Feedback';
 import { Hash } from '../components/Hash';
 import { ProvenancePanel } from '../components/ProvenancePanel';
 import { formatBytes, formatTimestamp, shortHash } from '../lib/format';
-import { replaceHash, useHashSegments } from '../lib/route';
+import { hashQuery, replaceHash, useHashSegments } from '../lib/route';
 import { useApi } from '../lib/useApi';
 
 const REFRESH_DELAY_MS = 1000;
@@ -85,7 +85,8 @@ export function LibraryView() {
 
   // Filters (#141): the search waits for a pause in typing. Another filter replaces the list; a reload with the same
   // filters merges into it, as before.
-  const [search, setSearch] = useState('');
+  // The top bar's search opens the Library with `?q=`.
+  const [search, setSearch] = useState(() => hashQuery().get('q') ?? '');
   const [filters, setFilters] = useState<LibraryFilters>({});
   const filterKey = JSON.stringify(filters);
   const listedKey = useRef(filterKey);
@@ -357,13 +358,16 @@ export function LibraryView() {
                     Favourite
                   </button>
                   {asset.provenance.job_id ? (
-                    <a className="cw-btn cw-btn--secondary cw-btn--sm" href={`#/generate?remix=${asset.sha256}`}>
+                    <a
+                      className="cw-btn cw-btn--secondary cw-btn--sm"
+                      href={`#/create/${asset.media_type.startsWith('image/') ? 'image' : 'video'}?remix=${asset.sha256}`}
+                    >
                       <RefreshCw strokeWidth={1.5} aria-hidden="true" />
                       Remix
                     </a>
                   ) : null}
                   {asset.media_type.startsWith('image/') ? (
-                    <a className="cw-btn cw-btn--secondary cw-btn--sm" href={`#/generate?animate=${asset.sha256}`}>
+                    <a className="cw-btn cw-btn--secondary cw-btn--sm" href={`#/create/video?animate=${asset.sha256}`}>
                       <Play strokeWidth={1.5} aria-hidden="true" />
                       Animate
                     </a>
