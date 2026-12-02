@@ -155,9 +155,13 @@ def _tool_functions(api: httpx.AsyncClient | None, public_url: str) -> list[Call
         return await call("POST", path, body=_body(request))
 
     async def submit(request: JobRequest, ctx: Context) -> dict[str, Any]:
-        """Start a job. Jobs run asynchronously; returns the job id and its state."""
+        """Start a job, or one per variation (request.count); returns the job ids, the first one's state and the generation."""
         job = await call("POST", "/jobs", body=_body(request), headers=_attribution(ctx))
-        return {"job_id": job["id"], "state": job["state"]}
+        job_ids = [job["id"]]
+        if request.count > 1:
+            path = f"/jobs?generation_id={urllib.parse.quote(job['generation_id'], safe='')}&limit={request.count}"
+            job_ids = [item["id"] for item in reversed((await call("GET", path))["items"])]
+        return {"job_id": job["id"], "state": job["state"], "generation_id": job["generation_id"], "job_ids": job_ids}
 
     async def upload_asset(
         content_base64: ContentBase64,

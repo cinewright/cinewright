@@ -1452,6 +1452,11 @@
             ],
             "title": "Finished At"
           },
+          "generation_id": {
+            "description": "The generation the job belongs to: the variations of one request share it",
+            "title": "Generation Id",
+            "type": "string"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -1507,10 +1512,18 @@
           },
           "state": {
             "$ref": "#/components/schemas/JobState"
+          },
+          "variation": {
+            "default": 0,
+            "description": "Index in its generation, from 0; its seed is the first variation's plus this",
+            "minimum": 0.0,
+            "title": "Variation",
+            "type": "integer"
           }
         },
         "required": [
           "id",
+          "generation_id",
           "state",
           "request",
           "client",
@@ -1870,6 +1883,14 @@
           },
           "capability": {
             "$ref": "#/components/schemas/Capability"
+          },
+          "count": {
+            "default": 1,
+            "description": "Variations: one job each under a shared `generation_id`, with consecutive seeds from the resolved seed",
+            "maximum": 4.0,
+            "minimum": 1.0,
+            "title": "Count",
+            "type": "integer"
           },
           "data_class": {
             "$ref": "#/components/schemas/DataClass",
@@ -5381,6 +5402,83 @@
         ]
       }
     },
+    "/api/v1/generations/{generation_id}/cancel": {
+      "post": {
+        "description": "Cancel every variation of a generation that has not ended; returns its jobs in variation order.",
+        "operationId": "cancelGeneration",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "generation_id",
+            "required": true,
+            "schema": {
+              "title": "Generation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Implemented"
+          }
+        },
+        "summary": "Cancel Generation",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
     "/api/v1/hardware": {
       "get": {
         "operationId": "getHardware",
@@ -5756,6 +5854,24 @@
               "minimum": 1,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "description": "Only the jobs of this generation (the variations of one request)",
+            "in": "query",
+            "name": "generation_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only the jobs of this generation (the variations of one request)",
+              "title": "Generation Id"
             }
           }
         ],

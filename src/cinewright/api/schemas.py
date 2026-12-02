@@ -91,6 +91,9 @@ class QualityTier(StrEnum):
     BEST = "best"
 
 
+MAX_VARIATIONS = 4  # most variations one request queues (`JobRequest.count`)
+
+
 class InputRole(StrEnum):
     """What a job input is for: `start` frame or image (phase 1); `end` frame and `reference` image arrive in phase 2."""
 
@@ -684,6 +687,12 @@ class JobRequest(Contract):
         description="Aspect ratio: the model's listed resolution of this shape nearest the tier's pixel count; null keeps the "
         "tier's own resolution; an explicit `params.resolution` wins",
     )
+    count: int = Field(
+        default=1,
+        ge=1,
+        le=MAX_VARIATIONS,
+        description="Variations: one job each under a shared `generation_id`, with consecutive seeds from the resolved seed",
+    )
 
     @field_validator("inputs", mode="before")
     @classmethod
@@ -725,6 +734,8 @@ class JobError(Contract):
 class Job(Contract):
     id: str
     kind: JobKind = Field(default=JobKind.GENERATION, description="`benchmark` for the jobs of a calibration run; they make no outputs")
+    generation_id: str = Field(description="The generation the job belongs to: the variations of one request share it")
+    variation: int = Field(default=0, ge=0, description="Index in its generation, from 0; its seed is the first variation's plus this")
     state: JobState
     request: JobRequest
     route: Route | None = None

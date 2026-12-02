@@ -164,7 +164,8 @@ export function GenerateView() {
       data_class: dataClass,
       inputs: needsImage && image ? [{ sha256: image.asset.sha256, role: 'start' }] : [],
       params,
-      quality: 'balanced', // the tier picker arrives with the Create workspace (#144)
+      quality: 'balanced', // tier picker and variations arrive with the Create workspace (#144)
+      count: 1,
     };
   }, [trimmedPrompt, seed, framesBlocker, resolution, stillImage, frames, fps, selectedCapability, pinned, priority, dataClass, needsImage, image]);
   const requestKey = request ? JSON.stringify(request) : '';

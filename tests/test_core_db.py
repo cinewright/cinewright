@@ -21,6 +21,7 @@ def test_bundled_migrations_apply_once(tmp_path):
             "0004_job_kind",
             "0005_agent_tokens",
             "0006_input_roles",
+            "0007_generations",
         ]
         assert db.migrate() == []
         assert db.query_one("PRAGMA journal_mode")[0] == "wal"
@@ -91,7 +92,7 @@ def test_migration_0006_names_every_stored_input_as_the_start_input(tmp_path):
                 "VALUES (?, 'queued', 'interactive', 'i2v', 'private', ?, 'ui', '2026-12-01T00:00:00Z')",
                 (job_id, json.dumps(request)),
             )
-        assert db.migrate() == ["0006_input_roles"]
+        assert db.migrate() == ["0006_input_roles", "0007_generations"]
         stored = {row["id"]: json.loads(row["request"]) for row in db.query("SELECT id, request FROM jobs")}
         assert stored["old"]["inputs"] == [{"sha256": "a" * 64, "role": "start"}, {"sha256": "b" * 64, "role": "start"}]
         assert stored["none"]["inputs"] == []

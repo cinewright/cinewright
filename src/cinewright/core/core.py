@@ -39,6 +39,7 @@ from pydantic import ValidationError
 from cinewright import __version__
 from cinewright.api.schemas import (
     API_PREFIX,
+    MAX_VARIATIONS,
     Agent,
     AgentCreate,
     AgentCreated,
@@ -854,8 +855,8 @@ class Core:
         router.effective_params(request, benchmark.model, seed)  # registry defaults must form valid parameters before queueing
         job_id = uuid4().hex
         tx.conn.execute(
-            "INSERT INTO jobs (id, kind, state, priority, capability, data_class, request, route, seed, client, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO jobs (id, kind, state, priority, capability, data_class, request, route, seed, client, created_at, generation_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 job_id,
                 JobKind.BENCHMARK.value,
@@ -868,6 +869,7 @@ class Core:
                 seed,
                 ClientKind.UI.value,
                 to_iso(tx.now),
+                job_id,
             ),
         )
         tx.emit(job_id, EventKind.STATE, {"state": JobState.QUEUED.value})
@@ -1229,63 +1231,89 @@ class Core:
         )
 
     def submit_job(self, request: JobRequest, client: ClientKind, agent: str | None) -> Job:
+        """Queue the request's jobs, one per variation (`count`), and return the first; the others share its generation."""
         # Store lock before the transaction: no removal or eviction takes the routed quantization away until it is queued.
         with self.models.routing():
-            job_id = self._queue_job(request, client, agent)
-        return self.get_job(job_id)
+            job_ids = self._queue_job(request, client, agent)
+        return self.get_job(job_ids[0])
 
-    def _queue_job(self, request: JobRequest, client: ClientKind, agent: str | None) -> str:
-        """Route the request and store the job; returns its id."""
+    def _queue_job(self, request: JobRequest, client: ClientKind, agent: str | None) -> list[str]:
+        """Route the request and store one job per variation under one generation id; returns the job ids in order.
+
+        Variation `i` runs with the resolved seed plus `i`; a random seed leaves room for the increments below 2**31.
+        """
         plan, data_class = self._plan(request)
         if plan.route is None:
             raise Infeasible("No model and host can run this request; the reasons list each candidate.", plan.reasons)
         model = self._require_model(plan.route.model_id)
-        seed = request.params.seed if request.params.seed is not None else secrets.randbelow(2**31)
-        router.effective_params(request, model, seed)  # registry defaults must form valid parameters before queueing
-        job_id = uuid4().hex
-        state = JobState.AWAITING_APPROVAL if plan.requires_approval else JobState.QUEUED
+        base_seed = request.params.seed if request.params.seed is not None else secrets.randbelow(2**31 - MAX_VARIATIONS)
+        router.effective_params(request, model, base_seed)  # registry defaults must form valid parameters before queueing
+        generation_id = uuid4().hex
+        job_ids = [generation_id if variation == 0 else uuid4().hex for variation in range(request.count)]
         with self._tx() as tx:
             for sha256 in dict.fromkeys(request.input_hashes):  # an input deleted since the plan checked it (`delete_asset`)
                 if tx.conn.execute("SELECT 1 FROM assets WHERE sha256 = ?", (sha256,)).fetchone() is None:
                     raise Invalid(f"Input asset {sha256} does not exist; upload it first.")
             agent_id = self._agent_id(tx, agent) if agent else None
-            if agent_id is not None:  # the token's quota and budget; refused before anything is stored
-                agents.check_limits(tx.conn, agent_id, plan.cost_eur, tx.now)
+            for variation, job_id in enumerate(job_ids):
+                seed = base_seed + variation
+                self._insert_variation(tx, job_id, generation_id, variation, request, plan, data_class, seed, client, agent_id)
+        return job_ids
+
+    def _insert_variation(
+        self,
+        tx: Tx,
+        job_id: str,
+        generation_id: str,
+        variation: int,
+        request: JobRequest,
+        plan: router.Plan,
+        data_class: DataClass,
+        seed: int,
+        client: ClientKind,
+        agent_id: str | None,
+    ) -> None:
+        """Store one variation's job; an agent's quota and budget count each one, so a refusal stores none of the request."""
+        assert plan.route is not None
+        state = JobState.AWAITING_APPROVAL if plan.requires_approval else JobState.QUEUED
+        if agent_id is not None:  # the token's quota and budget; refused before anything is stored
+            agents.check_limits(tx.conn, agent_id, plan.cost_eur, tx.now)
+        tx.conn.execute(
+            "INSERT INTO jobs (id, state, priority, capability, data_class, request, route, seed, client, agent_id, eta_seconds, "
+            "cost_eur, created_at, generation_id, variation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                job_id,
+                state.value,
+                request.priority.value,
+                request.capability.value,
+                data_class.value,
+                request.model_dump_json(),
+                plan.route.model_dump_json(),
+                seed,
+                client.value,
+                agent_id,
+                plan.eta_seconds,
+                plan.cost_eur,
+                to_iso(tx.now),
+                generation_id,
+                variation,
+            ),
+        )
+        if plan.requires_approval:
             tx.conn.execute(
-                "INSERT INTO jobs (id, state, priority, capability, data_class, request, route, seed, client, agent_id, eta_seconds, "
-                "cost_eur, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO approvals (id, job_id, reason, estimated_cost_eur, host_id, state, created_at) "
+                "VALUES (?, ?, ?, ?, ?, 'pending', ?)",
                 (
+                    uuid4().hex,
                     job_id,
-                    state.value,
-                    request.priority.value,
-                    request.capability.value,
-                    data_class.value,
-                    request.model_dump_json(),
-                    plan.route.model_dump_json(),
-                    seed,
-                    client.value,
-                    agent_id,
-                    plan.eta_seconds,
+                    f"Runs on {plan.route.host_id}, which is not local; cost above the approval threshold or unknown.",
                     plan.cost_eur,
+                    plan.route.host_id,
                     to_iso(tx.now),
                 ),
             )
-            if plan.requires_approval:
-                tx.conn.execute(
-                    "INSERT INTO approvals (id, job_id, reason, estimated_cost_eur, host_id, state, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, 'pending', ?)",
-                    (
-                        uuid4().hex,
-                        job_id,
-                        f"Runs on {plan.route.host_id}, which is not local; cost above the approval threshold or unknown.",
-                        plan.cost_eur,
-                        plan.route.host_id,
-                        to_iso(tx.now),
-                    ),
-                )
-            tx.emit(job_id, EventKind.STATE, {"state": state.value})
-            tx.wake_workers = state == JobState.QUEUED
-        return job_id
+        tx.emit(job_id, EventKind.STATE, {"state": state.value})
+        tx.wake_workers = state == JobState.QUEUED
 
     @staticmethod
     def _agent_id(tx: Tx, name: str) -> str:
@@ -1313,6 +1341,8 @@ class Core:
         return Job(
             id=row["id"],
             kind=JobKind(row["kind"]),
+            generation_id=row["generation_id"],
+            variation=row["variation"],
             state=JobState(row["state"]),
             request=JobRequest.model_validate_json(row["request"]),
             route=Route.model_validate_json(row["route"]) if row["route"] else None,
@@ -1327,12 +1357,15 @@ class Core:
             finished_at=from_iso(row["finished_at"]),
         )
 
-    def list_jobs(self, state: JobState | None, cursor: str | None, limit: int) -> JobList:
+    def list_jobs(self, state: JobState | None, cursor: str | None, limit: int, generation_id: str | None = None) -> JobList:
         where: list[str] = []
         params: list[object] = []
         if state is not None:
             where.append("jobs.state = ?")
             params.append(state.value)
+        if generation_id is not None:
+            where.append("jobs.generation_id = ?")
+            params.append(generation_id)
         if cursor:
             created_at, job_id = _decode_cursor(cursor)
             where.append("(jobs.created_at < ? OR (jobs.created_at = ? AND jobs.id < ?))")
@@ -1364,6 +1397,21 @@ class Core:
             elif state != JobState.CANCELLED:
                 raise Conflict(f"Job {job_id} already {state.value}, so it cannot be cancelled.")
         return self.get_job(job_id)
+
+    def cancel_generation(self, generation_id: str) -> JobList:
+        """Cancel every job of the generation that has not ended; the ended ones stay as they are. Its jobs in order."""
+        rows = self.db.query("SELECT id, state FROM jobs WHERE generation_id = ? ORDER BY variation", (generation_id,))
+        if not rows:
+            raise NotFound(f"Generation {generation_id} does not exist.")
+        for row in rows:
+            if row["state"] in _UNFINISHED_STATES:
+                try:
+                    self.cancel_job(row["id"])
+                except Conflict:  # it ended meanwhile
+                    pass
+        outputs = self._job_outputs([row["id"] for row in rows])
+        jobs = self.db.query(_JOB_SELECT + " WHERE jobs.generation_id = ? ORDER BY jobs.variation", (generation_id,))
+        return JobList(items=[self._job(row, outputs.get(row["id"], [])) for row in jobs])
 
     def job_preview(self, job_id: str) -> JobPreview:
         kept = self.event_log.kept_previews(job_id)
