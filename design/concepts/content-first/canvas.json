@@ -88,7 +88,7 @@
   "notes": {
     "assets": {
       "fill": "gray",
-      "text": "Vorschaubilder sind Platzhalter-Illustrationen für echte Ergebnisse.",
+      "text": "Preview images are placeholder illustrations for real results.",
       "w": 340,
       "x": -712,
       "y": 520
@@ -96,7 +96,7 @@
     "ia": {
       "fill": "purple",
       "size": 24,
-      "text": "Navigation\n\nVorher (11 Punkte, gleichrangig): Setup, Generate, Queue, Library, Cast, Recipes, Presets, Hosts, Models, Settings\n\nJetzt:\nHome\nCreate: Image, Video, Audio\nDiscover: Presets, Apps\nYours: Cast, Library\n\nQueue → Leiste unten + Feed in Create\nModels, Hosts, Setup, Settings → \"System\"\nRecipes → Unterbau von Presets und Apps\nModell-Wahl → \"Engine: Auto\"",
+      "text": "Navigation\n\nBefore (11 items, all at one level): Setup, Generate, Queue, Library, Cast, Recipes, Presets, Hosts, Models, Settings\n\nNow:\nHome\nCreate: Image, Video, Audio\nDiscover: Presets, Apps\nYours: Cast, Library\n\nQueue → bar at the bottom + feed in Create\nModels, Hosts, Setup, Settings → \"System\"\nRecipes → foundation of Presets and Apps\nModel choice → \"Engine: Auto\"",
       "w": 340,
       "x": -712,
       "y": 0
