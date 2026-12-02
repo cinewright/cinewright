@@ -353,6 +353,7 @@ All routes live under `/api/v1`. [`openapi.json`](openapi.json) is the contract,
 | --- | --- |
 | `list_capabilities` | Lists capabilities, models, quantizations, limits and calibration status |
 | `estimate` | Checks a job request without starting it: feasibility, route, parameters, runtime, peak VRAM, cost; with `tiers`, one estimate per quality tier |
+| `remix_request` | Returns the request that made an asset, with a new seed, to change or pass to `submit` (Remix) |
 | `submit` | Starts a job, or one per variation with `count` (1 to 4), and returns the job ids, the first one's state and the generation id |
 | `upload_asset` | Stores an input file sent as base64 (at most 25 MiB) and returns its SHA-256 for `inputs` in `submit` |
 | `job_status` | Reports state, progress, ETA, output hashes and error of a job, and the latest preview frame as an image while it runs |

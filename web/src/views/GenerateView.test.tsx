@@ -1,4 +1,4 @@
-import { act, fireEvent, isInaccessible, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, isInaccessible, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
 import { ApiError, type Asset, type CapabilityEntry, type Estimate, type Job, type JobRequest, type Limits, type ModelSummary } from '../api/client';
@@ -337,6 +337,50 @@ describe('GenerateView', () => {
     expect(within(panel).queryByRole('img', { name: 'Latest preview frame' })).toBeNull();
     expect(within(panel).getByRole('link', { name: 'Open in Library' }).getAttribute('href')).toBe(`#/library/${OUTPUT_SHA}`);
     expect(lookups(calls)).toStrictEqual([`/api/v1/assets/${OUTPUT_SHA}`]);
+  });
+
+  it('starts from a Library asset: Remix fills the request that made it, with a new seed; Animate takes an image as the start', async () => {
+    const remix: JobRequest = {
+      capability: 'i2v',
+      prompt: 'Harbour at night',
+      model: null,
+      inputs: [{ sha256: INPUT_SHA, role: 'start' }],
+      params: { seed: null },
+      priority: 'interactive',
+      data_class: 'private',
+      quality: 'draft',
+      aspect: '9:16',
+      count: 1,
+    };
+    window.location.hash = `#/generate?remix=${OUTPUT_SHA}`;
+    const { calls } = renderView({
+      'GET /api/v1/capabilities': () => ({ items: [entry('i2v', LTX, LTX_NAME, LTX_LIMITS)] }),
+      'GET /api/v1/models': () => ({ items: [model(LTX, LTX_NAME, ['i2v'])] }),
+      'POST /api/v1/estimate': () => feasible(LTX),
+      [`GET /api/v1/assets/${OUTPUT_SHA}/remix-request`]: () => remix,
+      [`GET /api/v1/assets/${OUTPUT_SHA}`]: () => output('video/mp4'),
+      [`GET /api/v1/assets/${INPUT_SHA}`]: () => INPUT,
+      'POST /api/v1/jobs': (body) => job(body as JobRequest),
+    });
+    expect(await screen.findByRole('img', { name: 'Start image preview' })).toBeTruthy();
+    expect((screen.getByRole('textbox', { name: /Prompt/ }) as HTMLTextAreaElement).value).toBe('Harbour at night');
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+    await screen.findByRole('region', { name: 'Job' });
+    const submitted = calls.find((call) => call.method === 'POST' && call.path === '/api/v1/jobs')?.body as JobRequest;
+    expect(submitted).toMatchObject({ capability: 'i2v', inputs: [{ sha256: INPUT_SHA, role: 'start' }], quality: 'draft', aspect: '9:16' });
+    expect(submitted.params).toStrictEqual({ seed: null });
+    cleanup();
+
+    window.location.hash = `#/generate?animate=${INPUT_SHA}`;
+    renderView({
+      'GET /api/v1/capabilities': () => ({ items: [entry('i2v', LTX, LTX_NAME, LTX_LIMITS)] }),
+      'GET /api/v1/models': () => ({ items: [model(LTX, LTX_NAME, ['i2v'])] }),
+      'POST /api/v1/estimate': () => feasible(LTX),
+      [`GET /api/v1/assets/${INPUT_SHA}`]: () => INPUT,
+    });
+    expect(await screen.findByRole('img', { name: 'Start image preview' })).toBeTruthy();
+    expect(select('Capability').value).toBe('i2v');
+    window.location.hash = '';
   });
 
   it('uploads the input image again when a stricter data class is chosen, also while its first upload runs', async () => {
