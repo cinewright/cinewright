@@ -113,6 +113,10 @@ class WebUiRoute(BaseRoute):
         candidate = self.files.get(path.lstrip("/"))
         if candidate is not None:
             return FileResponse(candidate, media_type=STATIC_MEDIA_TYPES.get(candidate.suffix.lower()))
+        if path.startswith("/.well-known/"):
+            # MCP clients look for OAuth metadata here after a 401 from /mcp. Cinewright has none, and an
+            # `index.html` answer would look like metadata that fails to parse instead of "there is none".
+            return problem_response(404, "Not found", None, PROBLEM_NOT_FOUND, path)
         return FileResponse(index, media_type=STATIC_MEDIA_TYPES[".html"], headers={"Cache-Control": "no-cache"})
 
 

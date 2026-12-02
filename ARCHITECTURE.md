@@ -37,6 +37,7 @@ Internal API routes (scaffold status in brackets; `501` answers with problem typ
 | Jobs | `POST /estimate`, `POST /jobs`, `GET /jobs`, `GET /jobs/{job_id}`, `GET /jobs/{job_id}/preview` (latest kept preview of a running job), `POST /jobs/{job_id}/cancel`, `GET /events` (SSE: job events, plus live `engine` and `model` events) |
 | Assets | `POST /assets` (upload input), `GET /assets`, `GET /assets/{sha256}`, `DELETE /assets/{sha256}`, `GET /assets/{sha256}/content`, `GET /assets/{sha256}/provenance` |
 | Hosts, approvals | `GET /hosts`, `PATCH /hosts/{host_id}`, `POST /hosts` (501), `GET /approvals`, `POST /approvals/{id}/approve` (501), `POST /approvals/{id}/decline` (501) |
+| Agents | `GET /agents`, `POST /agents` (create a token, shown once), `POST /agents/{agent_id}/revoke` |
 | Phase 2 | `GET /recipes`, `GET /cast`, `GET /presets` (empty lists) |
 | Worker protocol | `POST /worker/register`, `POST /worker/heartbeat`, `POST /worker/lease`, `GET /worker/inputs/{sha256}`, `POST /worker/jobs/{job_id}/events`, `PUT /worker/jobs/{job_id}/outputs/{name}`, `POST /worker/jobs/{job_id}/complete`, `POST /worker/jobs/{job_id}/fail` |
 

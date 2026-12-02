@@ -40,6 +40,16 @@ def test_serves_files_and_falls_back_to_index(core, web_dist):
 
 
 @pytest.mark.parametrize(
+    "path",
+    ["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server"],
+)
+def test_oauth_discovery_paths_answer_404_instead_of_the_web_ui(core, web_dist, path):
+    # An MCP client that gets a 401 from /mcp looks for OAuth metadata here; there is none.
+    with TestClient(create_app(core), base_url=BASE_URL) as client:
+        assert_problem(client.get(path), 404)
+
+
+@pytest.mark.parametrize(
     "path", ["/%5C%5Chost%5Cshare%5Cx.png", "/..%2F..", "/..%2F..%2Fsecret.txt", "/C:%5Cx.png", "/a%00.js", "/assets%5Capp.js"]
 )
 def test_unsafe_paths_are_refused_before_any_file_access(core, web_dist, monkeypatch, path):
