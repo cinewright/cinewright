@@ -40,6 +40,7 @@ class EngineJob:
     input_paths: tuple[str, ...] = ()  # local files the worker downloaded from the core
     output_dir: str = ""
     capability: str = ""  # the WorkerJob's capability, e.g. "t2i" or "i2v"
+    loras: tuple[tuple[str, float], ...] = ()  # (file name in the engine's LoRA folder, weight), as the core resolved them
 
 
 @dataclass

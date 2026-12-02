@@ -327,6 +327,7 @@ class WorkerLoop:
             input_paths=tuple(paths),
             output_dir=outputs_dir,
             capability=str(job.get("capability") or ""),
+            loras=tuple((str(lora["name"]), float(lora["weight"])) for lora in job.get("loras") or []),
         )
         prepare_started = time.monotonic()
         try:

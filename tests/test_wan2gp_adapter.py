@@ -1113,6 +1113,55 @@ def test_extra_cannot_set_the_settings_the_adapter_or_wan2gp_decides(tmp_path, c
     assert all(key in logged for key in ADAPTER_SETTINGS) and "secret" not in logged
 
 
+def lora_folder(wgp: FakeWgp, tmp_path: Path, *names: str) -> Path:
+    """Wan2GP's LoRA folder of Z-Image (`get_lora_dir`), holding `names`; the store's `loras/z_image` in a real setup."""
+    folder = tmp_path / "loras" / "z_image"
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        (folder / name).write_bytes(b"lora")
+    wgp.get_lora_dir = lambda model_type: str(folder)
+    return folder
+
+
+def test_loras_reach_wan2gp_as_bare_file_names_with_one_multiplier_each(fake_api, wgp, adapter, tmp_path):
+    lora_folder(wgp, tmp_path, "test-style.safetensors", "detail.safetensors")
+    job = make_job(tmp_path / "job", "z_image", capability="t2i")
+    job = dataclasses.replace(job, loras=(("test-style.safetensors", 0.6), ("detail.safetensors", -1.0)))
+    (tmp_path / "job").mkdir()
+
+    adapter.submit(job)
+
+    settings, _ = fake_api[0].submitted[0]
+    assert settings["activated_loras"] == ["test-style.safetensors", "detail.safetensors"]
+    assert settings["loras_multipliers"] == "0.6 -1"
+
+
+def test_a_lora_missing_from_wan2gps_lora_folder_is_refused_before_it_reaches_wan2gp(fake_api, wgp, adapter, tmp_path):
+    lora_folder(wgp, tmp_path)
+    job = dataclasses.replace(make_job(tmp_path / "job", "z_image", capability="t2i"), loras=(("test-style.safetensors", 1.0),))
+    with pytest.raises(EngineError) as failure:
+        adapter.submit(job)
+    assert failure.value.code == "model_unavailable" and "test-style.safetensors" in str(failure.value)
+    assert fake_api[0].submitted == []
+
+
+@pytest.mark.parametrize(
+    "name", ["../x.safetensors", "C:/loras/x.safetensors", "https://example.com/x.safetensors", "x.ckpt", "a/b.safetensors"]
+)
+def test_a_lora_name_that_is_a_path_or_url_never_reaches_wan2gp(tmp_path, name):
+    job = dataclasses.replace(make_job(tmp_path, "z_image", capability="t2i"), loras=((name, 1.0),))
+    with pytest.raises(EngineError) as failure:
+        build_settings(defaults_of("z_image"), job)
+    assert failure.value.code == "invalid_request"
+
+
+def test_extra_cannot_activate_loras(tmp_path):
+    extra = {"activated_loras": ["https://example.com/x.safetensors"], "loras_multipliers": "1"}
+    settings = build_settings(defaults_of("z_image"), make_job(tmp_path, "z_image", capability="t2i", extra=extra))
+    assert settings.get("activated_loras") == defaults_of("z_image").get("activated_loras")
+    assert settings.get("loras_multipliers") == defaults_of("z_image").get("loras_multipliers")
+
+
 def test_accepted_extra_lists_the_extras_wan2gp_runs_as_asked(tmp_path):
     extra = {
         "flow_shift": 7.0,

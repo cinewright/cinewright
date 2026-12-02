@@ -369,6 +369,7 @@ All routes live under `/api/v1`. [`openapi.json`](openapi.json) is the contract,
 | `fetch_asset` | Returns an asset's metadata, provenance and content URL, and an image of at most 1 MiB as an image |
 | `list_recipes` | Lists recipes (phase 2) |
 | `list_cast` | Lists cast entries (phase 2) |
+| `list_loras` | Lists the LoRAs (style and camera add-ons) and their install state; `submit` takes installed ones in `loras` by id |
 
 An image-to-video job over MCP takes four steps:
 

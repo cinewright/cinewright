@@ -40,7 +40,8 @@ StreamEvent = JobEvent | SystemEvent
 STREAM_DESCRIPTION = (
     "Server-sent events. Each message has an `event:` line with the event's kind and a `data:` line with one JSON "
     "object: a JobEvent for the job event kinds (`state`, `progress`, `preview`, `log`), a SystemEvent for the other "
-    "kinds (`engine`: engine provisioning, `model`: model install progress, installs, removals and evictions). "
+    "kinds (`engine`: engine provisioning, `model`: model install progress, installs, removals and evictions, "
+    "`lora`: LoRA install progress, installs and removals). "
     "Stored job events have an `id:` line (`<job_id>:<seq>`). A stream first replays the stored events after "
     "`Last-Event-ID`; with `job_id` and without `Last-Event-ID`, the job's whole history. Previews and system events "
     "have no id and are never replayed: after its replay a stream sends the latest preview of each running job it "

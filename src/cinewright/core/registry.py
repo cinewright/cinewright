@@ -2,6 +2,7 @@
 
 Engine files several models need (text encoders, VAEs, upscalers, tokenizer and config files) are
 `SharedComponent`s under `src/cinewright/registry/shared/`; a descriptor names them in `requires`.
+LoRAs are `LoraDescriptor`s under `src/cinewright/registry/loras/`; each fits the models of its `family`.
 
 An empty or missing directory is a valid, empty registry. An invalid descriptor stops the core,
 because the registry ships with the application and a broken entry is a bug.
@@ -15,11 +16,12 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, ValidationError
 
-from cinewright.api.schemas import EngineBinding, ModelDescriptor, SharedComponent
+from cinewright.api.schemas import LORA_DIR, EngineBinding, LoraDescriptor, ModelDescriptor, SharedComponent
 
 REGISTRY_ROOT = Path(__file__).resolve().parent.parent / "registry"
 DEFAULT_DIRECTORY = REGISTRY_ROOT / "models"
 DEFAULT_SHARED_DIRECTORY = REGISTRY_ROOT / "shared"
+DEFAULT_LORA_DIRECTORY = REGISTRY_ROOT / "loras"
 
 
 class RegistryError(ValueError):
@@ -49,6 +51,9 @@ def _check_install_paths(components: Iterable[SharedComponent], models: Iterable
     """
     entries = [(f"shared component {c.id}", f.path, f.sha256) for c in components for f in c.files]
     entries += [(f"model {m.id}", f.name, f.sha256) for m in models for q in m.quantizations for f in q.files]
+    for owner, path, _ in entries:
+        if path.casefold().startswith(f"{LORA_DIR}/"):
+            raise RegistryError(f"{owner} names {path}, inside the model store's LoRA folder {LORA_DIR}/.")
     first: dict[str, tuple[str, str, str]] = {}
     for owner, path, sha256 in entries:
         first_owner, first_path, first_sha256 = first.setdefault(path.casefold(), (owner, path, sha256))
@@ -57,7 +62,9 @@ def _check_install_paths(components: Iterable[SharedComponent], models: Iterable
 
 
 class Registry:
-    def __init__(self, models: Iterable[ModelDescriptor] = (), shared: Iterable[SharedComponent] = ()) -> None:
+    def __init__(
+        self, models: Iterable[ModelDescriptor] = (), shared: Iterable[SharedComponent] = (), loras: Iterable[LoraDescriptor] = ()
+    ) -> None:
         self._shared: dict[str, SharedComponent] = {}
         for component in shared:
             if component.id in self._shared:
@@ -74,17 +81,35 @@ class Registry:
                 raise RegistryError(f"Model {model.id} requires a shared component twice.")
             self._models[model.id] = model
         _check_install_paths(self._shared.values(), self._models.values())
+        self._loras: dict[str, LoraDescriptor] = {}
+        paths: dict[str, str] = {}
+        for lora in loras:
+            if lora.id in self._loras:
+                raise RegistryError(f"LoRA id {lora.id} appears twice in the registry.")
+            folders = {model.lora_dir for model in self._models.values() if model.family == lora.family}
+            if not folders or None in folders:
+                raise RegistryError(f"LoRA {lora.id} names family {lora.family}, which has no registry model that takes LoRAs.")
+            if len(folders) > 1:
+                raise RegistryError(f"The models of family {lora.family} name different LoRA folders ({', '.join(sorted(folders))}).")
+            self._loras[lora.id] = lora
+            path = self.lora_path(lora)
+            first = paths.setdefault(path.casefold(), lora.id)
+            if first != lora.id:
+                raise RegistryError(f"LoRAs {first} and {lora.id} name one file: {path} (paths ignore case).")
 
     @classmethod
-    def load(cls, directory: Path | None = None, shared_directory: Path | None = None) -> Registry:
-        """Load descriptors from `directory` and shared components from `shared_directory`.
+    def load(cls, directory: Path | None = None, shared_directory: Path | None = None, lora_directory: Path | None = None) -> Registry:
+        """Load descriptors from `directory`, shared components from `shared_directory` and LoRAs from `lora_directory`.
 
-        Without arguments, or with the bundled `directory`, both come from the registry bundled
+        Without arguments, or with the bundled `directory`, all three come from the registry bundled
         with the application. A custom `directory` without a `shared_directory` has no shared
-        components.
+        components, and without a `lora_directory` no LoRAs.
         """
-        if shared_directory is None and (directory is None or directory.resolve() == DEFAULT_DIRECTORY):
+        bundled = directory is None or directory.resolve() == DEFAULT_DIRECTORY
+        if shared_directory is None and bundled:
             shared_directory = DEFAULT_SHARED_DIRECTORY
+        if lora_directory is None and bundled:
+            lora_directory = DEFAULT_LORA_DIRECTORY
         directory = DEFAULT_DIRECTORY if directory is None else directory
         shared = []
         if shared_directory is not None:
@@ -93,7 +118,13 @@ class Registry:
                     raise RegistryError(f"Invalid shared component {path.name}: id {component.id} differs from the file name.")
                 shared.append(component)
         models = [model for _, model in _load_directory(directory, ModelDescriptor, "model descriptor")]
-        return cls(models, shared)
+        loras = []
+        if lora_directory is not None:
+            for path, lora in _load_directory(lora_directory, LoraDescriptor, "LoRA descriptor"):
+                if lora.id != path.stem:
+                    raise RegistryError(f"Invalid LoRA descriptor {path.name}: id {lora.id} differs from the file name.")
+                loras.append(lora)
+        return cls(models, shared, loras)
 
     def all(self) -> list[ModelDescriptor]:
         return list(self._models.values())
@@ -117,3 +148,21 @@ class Registry:
         if model is None:
             return None
         return next((b for b in model.engines if b.quant == quant and b.engine == engine), None)
+
+    def loras(self) -> list[LoraDescriptor]:
+        return list(self._loras.values())
+
+    def lora(self, lora_id: str) -> LoraDescriptor | None:
+        return self._loras.get(lora_id)
+
+    def lora_models(self, lora: LoraDescriptor) -> list[ModelDescriptor]:
+        """The registry models the LoRA fits: those of its family, in registry order."""
+        return [model for model in self._models.values() if model.family == lora.family and model.lora_dir is not None]
+
+    def lora_path(self, lora: LoraDescriptor) -> str:
+        """Where the model store keeps the LoRA's file: `loras/<Wan2GP LoRA folder of its family>/<name>`.
+
+        The store's `loras/` folder is Wan2GP's `loras_root`, so Wan2GP finds the file by name for every model of the family.
+        """
+        folder = next(model.lora_dir for model in self.lora_models(lora))
+        return f"{LORA_DIR}/{folder}/{lora.files[0].name}"

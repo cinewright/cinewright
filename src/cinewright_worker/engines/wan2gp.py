@@ -87,6 +87,9 @@ _PLAIN_SETTINGS = frozenset(
 )
 _TEXT_SETTINGS = frozenset({"negative_prompt"})
 _TOKEN = re.compile(r"[A-Za-z0-9._:-]{0,32}")  # "1280x720", "4s", "auto", "euler"; no path separators
+# A LoRA as the core names it: a bare safetensors file name in Wan2GP's LoRA folder of the model type. Wan2GP's
+# `activated_loras` also takes absolute paths and URLs, which it would read or download, so nothing else passes.
+_LORA_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?\.safetensors")
 _MAX_TEXT_CHARS = 4000
 # Image mode renders Wan2GP's minimum frame count at 1 fps and keeps the first frame, whatever these say.
 _VIDEO_SETTINGS = frozenset({"video_length", "force_fps", "duration_seconds"})
@@ -257,7 +260,7 @@ def build_settings(
     applied, ignored = _extra_settings(defaults, job, inputs, model_def or {})
     if ignored:
         log.warning("Ignored params.extra keys the Wan2GP adapter does not accept or Wan2GP resets: %r", sorted(ignored)[:20])
-    settings = {**defaults, **applied, **_job_settings(job), **inputs}
+    settings = {**defaults, **applied, **_job_settings(job), **inputs, **lora_settings(job)}
     if _image_job(job) and not defaults.get("image_mode"):
         settings["image_mode"] = 1  # exactly 1, Wan2GP's image generation (2 is inpainting)
     if job.quant in quantizations:
@@ -266,6 +269,23 @@ def build_settings(
         except ValueError as exc:
             raise EngineError("engine_failed", f"Wan2GP's default overrides of {job.engine_model} cannot be read: {exc}") from exc
     return settings
+
+
+def lora_settings(job: EngineJob) -> dict[str, Any]:
+    """Wan2GP's `activated_loras` and `loras_multipliers` for the job's LoRAs (#45); none without LoRAs.
+
+    Each name must be a bare safetensors file name: `params.extra` can never set these two settings, and the core names
+    only files its model store installed. One multiplier per LoRA applies to every denoising phase.
+    """
+    if not job.loras:
+        return {}
+    for name, _ in job.loras:
+        if not _LORA_NAME.fullmatch(name):
+            raise EngineError("invalid_request", f"{name[:80]!r} is not a LoRA file name the Wan2GP adapter accepts.")
+    return {
+        "activated_loras": [name for name, _ in job.loras],
+        "loras_multipliers": " ".join(f"{float(weight):g}" for _, weight in job.loras),
+    }
 
 
 def accepted_extra(defaults: dict[str, Any], job: EngineJob, model_def: Mapping[str, Any] | None = None) -> tuple[str, ...]:
@@ -433,6 +453,7 @@ class Wan2GPAdapter:
         if self._override is None:  # imported with the session
             raise EngineError("engine_unavailable", f"Wan2GP's {OVERRIDES_MODULE}.set_override is not loaded.")
         settings = build_settings(defaults, job, override=self._override, quantizations=self._quantizations(wgp), model_def=model_def)
+        self._check_loras(wgp, job)
         with self._lock:
             if any(record.status.state in ("queued", "running") for record in self._jobs.values()):
                 raise EngineError("engine_busy", "Wan2GP runs one job at a time and is busy.")
@@ -447,6 +468,19 @@ class Wan2GPAdapter:
             self._jobs[job.job_id] = record
         threading.Thread(target=self._consume, args=(record,), daemon=True, name=f"wan2gp-{job.job_id}").start()
         return job.job_id
+
+    def _check_loras(self, wgp: Any, job: EngineJob) -> None:
+        """Refuse a job whose LoRA file is not in Wan2GP's LoRA folder of its model type; Wan2GP would fail the task."""
+        if not job.loras:
+            return
+        with self._in_root():
+            folder = Path(wgp.get_lora_dir(job.engine_model)).resolve()
+        missing = [name for name, _ in job.loras if not (folder / name).is_file()]
+        if missing:
+            raise EngineError(
+                "model_unavailable",
+                f"The LoRA {', '.join(missing)} is not in Wan2GP's LoRA folder of {job.engine_model}; install it before running the job.",
+            )
 
     def status(self, engine_job_id: str) -> EngineStatus:
         with self._lock:

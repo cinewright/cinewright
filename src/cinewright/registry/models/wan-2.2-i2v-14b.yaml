@@ -86,3 +86,5 @@ source:
 engines:
   - {engine: wan2gp, model_type: i2v_2_2, quant: bf16}
   - {engine: wan2gp, model_type: i2v_2_2, quant: int8}
+# Wan2GP LoRA folder of these model types: the family handler's get_lora_dir at the pinned commit.
+lora_dir: wan

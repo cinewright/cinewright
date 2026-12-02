@@ -207,6 +207,7 @@ def test_installing_z_image_int8_places_its_files_merges_wgp_config_and_reports_
         **OTHER_KEYS,
         "checkpoints_paths": [str(store.root.resolve()), "ckpts", "."],
         "text_encoder_quantization": "int8",
+        "loras_root": str(store.root.resolve() / "loras"),
     }
     size = store.size("z-image-turbo", "int8")
     assert state["size_bytes"] == size
@@ -804,6 +805,7 @@ def test_switching_the_local_text_encoder_from_int8_to_bf16(store):
         **OTHER_KEYS,
         "checkpoints_paths": [str(store.root.resolve()), "ckpts", "."],
         "text_encoder_quantization": "bf16",
+        "loras_root": str(store.root.resolve() / "loras"),
     }
     assert store.local_host()["text_encoder_variant"] == "bf16" and store.local_host()["text_encoder_switch"] is None
     assert store.supervisor.restarts == 2

@@ -108,3 +108,5 @@ engines:
   - {engine: wan2gp, model_type: ltx2_22B_distilled_gguf_q4_k_m, quant: Q4_K_M}
   - {engine: wan2gp, model_type: ltx2_22B_distilled_gguf_q6_k, quant: Q6_K}
   - {engine: wan2gp, model_type: ltx2_22B_distilled_gguf_q8_0, quant: Q8_0}
+# Wan2GP LoRA folder of these model types: the family handler's get_lora_dir at the pinned commit.
+lora_dir: ltx2

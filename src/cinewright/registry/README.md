@@ -4,6 +4,7 @@ This directory holds the data the core's capability registry loads:
 
 - `models/<model-id>.yaml`: one descriptor per model, validated by `cinewright.api.schemas.ModelDescriptor`.
 - `shared/<component-id>.yaml`: engine files several models need (text encoders, VAEs, upscalers, tokenizer and config files), validated by `cinewright.api.schemas.SharedComponent`.
+- `loras/<lora-id>.yaml`: LoRAs, validated by `cinewright.api.schemas.LoraDescriptor` (see "LoRAs").
 - `engines.yaml`: the pinned engine versions (today only Wan2GP), keyed by engine id, validated by `cinewright.core.engines.EnginePin`.
 - `wan2gp/`: the hash-locked Wan2GP environment `pylock.win_amd64.toml` and its input `pyproject.toml` (see "Engine pins").
 
@@ -26,6 +27,7 @@ This directory holds the data the core's capability registry loads:
 | `preference` | Optional integer, default `0`. Among the router's candidates of equal cost, a higher value ranks first, before calibration status, runtime and registry order. It applies to every capability of the model, so give it only to a model that should win each of its capabilities; say why in a comment. |
 | `source` | Where the files come from: provider, repository and the commit the hashes were read at. |
 | `engines` | One binding per quantization: `{engine, model_type, quant}`, where `model_type` is the engine's model id for that variant. |
+| `lora_dir` | Wan2GP's LoRA folder of the model's types: what the family handler's `get_lora_dir` returns at the pinned commit (`wan`, `ltx2`, `z_image`). Every model of one family names the same folder. Omit it for a model that takes no LoRAs; then no LoRA fits it. |
 
 YAML comments record where each value comes from and what was left out.
 
@@ -64,6 +66,22 @@ For Wan2GP, the file lists come from the family handler at the pinned commit (`q
 4. Fetch the hashes and sizes as described above, and set `source.revision` to the commit you read them at.
 5. Read the licence on the original model's Hugging Face card and set `license` accordingly.
 6. Run `python -m pytest tests/test_registry_data.py tests/test_core_registry.py`.
+
+## LoRAs
+
+A LoRA descriptor (`loras/<id>.yaml`) fits every registry model of its `family`. The model store installs its file at `loras/<lora_dir>/<name>` below the store, which is Wan2GP's `loras_root`, so Wan2GP finds it by name for each model type of the family. Jobs name a LoRA by `id`, never by a path.
+
+| Field | Content |
+| --- | --- |
+| `id` | Lowercase id matching the `ModelId` pattern. Must equal the file name without `.yaml`. |
+| `name`, `vendor`, `description` | Display name, author or organisation, and an optional sentence on what it does. |
+| `family` | The `family` of the models it fits, exactly as their descriptors spell it (`Wan2.2`, `LTX-2`, `Z-Image`). Check on its card which base model it was trained for. |
+| `default_weight` | Strength when a job names none, from -4 to 4; take the value its card recommends. |
+| `license` | As for models, from the LoRA's own card (not only the base model's). |
+| `source` | `provider`, `repo` and the `revision` the hash was read at (required; a commit for Hugging Face). |
+| `files` | Exactly one file: `name` (`.safetensors` only), `url`, `sha256` and `size_bytes`, pinned as described under "Files and hashes". Pairs of high- and low-noise files for two-expert models are not supported yet. |
+
+`Registry.load` refuses a LoRA whose family has no model with a `lora_dir`, a family whose models name different folders, two LoRAs at one path (paths ignore case), and a shared file inside `loras/`. A LoRA from CivitAI also needs CivitAI's download CDN host in the model store's `DOWNLOAD_HOSTS`, observed first, as for Hugging Face.
 
 ## Engine pins
 
