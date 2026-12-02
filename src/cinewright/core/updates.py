@@ -633,11 +633,12 @@ class Updater:
         delay = self.first_delay_s
         while True:
             woken = self._wake.wait(delay)
+            if woken:
+                self._wake.clear()  # before `_stop` is read: `stop` sets `_stop` first, so its wake is never lost
             if self._stop.is_set():
                 return
             if woken:
                 # Install update refused the ready installer: download it again within `retry_s`, not after a day.
-                self._wake.clear()
                 delay = min(delay, self.retry_s)
                 continue
             try:

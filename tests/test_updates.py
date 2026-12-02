@@ -309,6 +309,9 @@ def test_the_updater_thread_waits_a_day_after_a_release_incomplete_for_over_a_da
     waits: list[float] = []
 
     class Event:
+        def clear(self) -> None:
+            pass
+
         def wait(self, delay: float) -> bool:
             waits.append(delay)
             clock.now += timedelta(hours=25)  # the time the thread sleeps, rounded up
@@ -500,6 +503,9 @@ def test_an_unexpected_error_is_recorded_as_a_failed_check(core: Core, monkeypat
     waits: list[float] = []
 
     class Event:
+        def clear(self) -> None:
+            pass
+
         def wait(self, delay: float) -> bool:
             waits.append(delay)
             return stopped(updater, len(waits) > 1)
@@ -1151,6 +1157,9 @@ def test_the_updater_checks_at_start_then_daily_and_sooner_after_a_failure(core:
     results = iter([UpdateCheckResult.FAILED, UpdateCheckResult.UP_TO_DATE, UpdateCheckResult.READY])
 
     class Event:
+        def clear(self) -> None:
+            pass
+
         def wait(self, delay: float) -> bool:
             waits.append(delay)
             return stopped(updater, len(waits) > 3)  # stopped during the fourth wait

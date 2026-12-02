@@ -82,17 +82,22 @@ describe('UpdatePanel', () => {
 
   it('offers Install update again once the core reports that the setup wizard was cancelled', async () => {
     let system = READY;
-    stubApi({
+    const calls = stubApi({
       'GET /api/v1/system': () => system,
       'POST /api/v1/system/update/install': () => {
         system = { ...READY, update: { ...READY.update, setup_running: true } };
         return { version: '0.4.0' };
       },
     });
-    render(<UpdatePanel refreshMs={20} />);
+    render(<UpdatePanel refreshMs={50} />);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Install update' }));
     expect(await screen.findByText('The setup of Cinewright 0.4.0 is starting.')).toBeTruthy();
+    // A status loaded after the start, which reports the wizard as running, is on screen.
+    await vi.waitFor(() => expect(calls.slice(calls.findIndex((call) => call.method === 'POST') + 1).some((call) => call.method === 'GET')).toBe(true));
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+    expect(screen.getByText('The setup of Cinewright 0.4.0 is starting.')).toBeTruthy(); // the core says it runs
+    expect((screen.getByRole('button', { name: 'Install update' }) as HTMLButtonElement).disabled).toBe(true);
     system = READY; // the user cancelled the wizard; the core no longer reports it as running
 
     await vi.waitFor(() => expect((screen.getByRole('button', { name: 'Install update' }) as HTMLButtonElement).disabled).toBe(false));
