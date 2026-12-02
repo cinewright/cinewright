@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.4.0](https://github.com/cinewright/cinewright/compare/v0.3.0...v0.4.0) (2026-12-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* name the role of each job input ([#159](https://github.com/cinewright/cinewright/issues/159))
+
+### Features
+
+* asset lineage with input roles, Remix and Animate ([#161](https://github.com/cinewright/cinewright/issues/161)) ([42e5b91](https://github.com/cinewright/cinewright/commit/42e5b91962ce80d8fa0fdf9a5493d1d5095f9981))
+* calibrate every quality tier and report peak VRAM and status in estimates ([#156](https://github.com/cinewright/cinewright/issues/156)) ([5a79108](https://github.com/cinewright/cinewright/commit/5a7910835adcd816af4ec463584867f5e9cacc21))
+* calibrate installed models on the local GPU ([#130](https://github.com/cinewright/cinewright/issues/130)) ([4a694d1](https://github.com/cinewright/cinewright/commit/4a694d1d0b12a445a7c6ed4f26564b83087d91d3))
+* check for verified updates and start their setup from Settings ([#169](https://github.com/cinewright/cinewright/issues/169)) ([0a5b114](https://github.com/cinewright/cinewright/commit/0a5b114ed1baede4b9dbfb40bb4fbd38e8885b97))
+* check the GPU driver against the engine pin and guide the user ([#128](https://github.com/cinewright/cinewright/issues/128)) ([93b7445](https://github.com/cinewright/cinewright/commit/93b7445971100936ed049328b2b068581f6d4412))
+* content-first web UI shell and navigation ([#165](https://github.com/cinewright/cinewright/issues/165)) ([6c4d30e](https://github.com/cinewright/cinewright/commit/6c4d30e22a13808885f0814579a847e8175002b2))
+* Create workspace with media switch, quality tiers, aspect, length and variations ([#166](https://github.com/cinewright/cinewright/issues/166)) ([2aad6b3](https://github.com/cinewright/cinewright/commit/2aad6b3220c25dd01251cdf933ce3aa0063d709d))
+* Home with prompt composer, start points and recent work ([#167](https://github.com/cinewright/cinewright/issues/167)) ([5169a81](https://github.com/cinewright/cinewright/commit/5169a810932f2fc08232ea7615bd6f0ce6d888f8))
+* Library index with search, filters, favourites, totals and poster frames ([#163](https://github.com/cinewright/cinewright/issues/163)) ([19563cb](https://github.com/cinewright/cinewright/commit/19563cbaaf238325afab137aa35b433085c05c7f))
+* name the role of each job input ([#159](https://github.com/cinewright/cinewright/issues/159)) ([8544273](https://github.com/cinewright/cinewright/commit/8544273f98fb78c017e4f989f338240fd699f6e6))
+* offer local alternatives for infeasible requests and out-of-memory failures ([#162](https://github.com/cinewright/cinewright/issues/162)) ([04cab72](https://github.com/cinewright/cinewright/commit/04cab72a91a4051bdc9f4454a9c3622a91e08720))
+* preempt batch jobs for interactive ones, bundle by model and back off retries ([#164](https://github.com/cinewright/cinewright/issues/164)) ([7356bcd](https://github.com/cinewright/cinewright/commit/7356bcd822dd84f954e9e322d830ae969548927b))
+* quality tiers and aspect ratio in the job request ([#158](https://github.com/cinewright/cinewright/issues/158)) ([eb50ff6](https://github.com/cinewright/cinewright/commit/eb50ff6c8a9ab8229e241e6091a7735c92a3860c))
+* recommend models for this PC and install them from Setup ([#168](https://github.com/cinewright/cinewright/issues/168)) ([f3beb20](https://github.com/cinewright/cinewright/commit/f3beb20858a09ce14e8d28984c0f7c7f596e3370))
+* require agent tokens on /mcp with per-agent quotas and budgets ([#129](https://github.com/cinewright/cinewright/issues/129)) ([c6c3b73](https://github.com/cinewright/cinewright/commit/c6c3b737042cf1527d6fd0857d18df09b02266ae))
+* variations as a generation group ([#160](https://github.com/cinewright/cinewright/issues/160)) ([7175326](https://github.com/cinewright/cinewright/commit/71753267d457a578c0d147a824c1bf26a08291d7))
+
+
+### Bug Fixes
+
+* raise GitPython in the engine lock to 3.2.1 ([#126](https://github.com/cinewright/cinewright/issues/126)) ([8793c9d](https://github.com/cinewright/cinewright/commit/8793c9dcba560d48606438ffbe8f29bea8aa6c37))
+
 ## [0.3.0](https://github.com/cinewright/cinewright/compare/v0.2.0...v0.3.0) (2026-12-01)
 
 
