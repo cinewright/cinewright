@@ -285,6 +285,7 @@ class Core:
             else EngineProvisioner(self.paths, load_engine_pins()[WAN2GP], uv=bundled_uv(), clock=clock)
         )
         self.provisioner.on_change = self._engine_changed
+        self.provisioner.driver = self._engine_driver
         self._ensure_local_host()
         self.models = ModelStore(
             self.db,
@@ -537,8 +538,8 @@ class Core:
     def start_provisioning(self) -> None:
         """Provision the engine in the background unless it is ready; the app's lifespan calls this at start.
 
-        A ready engine whose optional wheels could not be downloaded earlier tries them again first, unless a
-        local worker already runs on its environment.
+        A ready engine whose optional wheels could not be downloaded earlier tries them again first, or probes
+        SageAttention again when it failed on another driver, unless a local worker already runs on its environment.
         """
         if not self.provisioner.start() and self.supervisor is None:
             self.provisioner.retry_optional()
@@ -597,9 +598,29 @@ class Core:
         return profile
 
     def ensure_hardware(self) -> None:
-        """Detect the local hardware on first start."""
-        if self._stored_hardware(LOCAL_HOST_ID) is None:
+        """Detect the local hardware on first start, again if the stored profile is outdated, and on every start
+        while it found the driver too old.
+
+        Outdated means judged against another minimum driver than the current engine pin's: a profile from a version
+        before the driver check (`required_driver` null), or from before an engine-pin update. Without this, users
+        who upgrade would keep a stale "Driver supports the GPU" until they happened to click "Detect again". A
+        profile with `cuda_driver_ok` false is detected again because the guidance asks for a driver update and a
+        restart: the new driver then shows without "Detect again", and the engine's SageAttention probe, which runs
+        after this at start-up, sees it (`_engine_driver`).
+        """
+        profile = self._stored_hardware(LOCAL_HOST_ID)
+        if profile is None or profile.cuda_driver_ok is False or hardware.is_outdated(profile):
             self.detect_hardware()
+
+    def _engine_driver(self) -> str | None:
+        """The local NVIDIA driver version when the stored profile says the engine can run on it, else None.
+
+        Provisioning records it with the SageAttention probe's verdict and probes again on another usable driver.
+        """
+        profile = self._stored_hardware(LOCAL_HOST_ID)
+        if profile is None or profile.cuda_driver_ok is not True:
+            return None
+        return next((gpu.driver_version for gpu in profile.gpus if gpu.driver_version), None)
 
     # ------------------------------------------------------------------ registry and calibration
 

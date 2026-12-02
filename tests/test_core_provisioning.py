@@ -32,6 +32,7 @@ from fastapi.testclient import TestClient
 from cinewright.api.routes.jobs import sse_frame
 from cinewright.api.schemas import ClientKind, EngineInfo, JobEvent, JobRequest, SystemEvent, WorkerRegistration
 from cinewright.app import create_app
+from cinewright.core import hardware
 from cinewright.core.core import Core
 from cinewright.core.engines import DEFAULT_PATH, REGISTRY_DIR, EnginePin
 from cinewright.core.provisioning import (
@@ -656,6 +657,123 @@ def test_a_probe_that_cannot_start_keeps_sdpa(setup):
     record = read_provisioning_record(str(setup.paths.root))
     assert record["attention"] == "sdpa"
     assert record["optional_wheels"] == {"triton-windows": "installed", "sageattention": "installed"}
+
+
+SAGE_FAILS = PROBE_SENTINEL + json.dumps({"ok": False, "error": "CUDA error: the provided PTX was compiled with an unsupported toolchain"})
+
+
+def failed_probe(setup: Setup, driver: str | None) -> dict:
+    """A completed provisioning with every wheel installed whose probe failed, on `driver`; returns its record."""
+    setup.runner.probe = SAGE_FAILS
+    first = setup.provisioner()
+    first.driver = lambda: driver
+    first.start()
+    assert finish(first).state == "ready"
+    record = read_provisioning_record(str(setup.paths.root))
+    assert record["optional_wheels"] == {"triton-windows": "installed", "sageattention": "installed"}
+    assert (record["attention"], record["driver"]) == ("sdpa", driver)
+    return record
+
+
+def test_a_start_on_an_updated_driver_probes_sageattention_again(setup):
+    """A probe that failed on a too-old driver (none usable) runs again once a usable driver is there (#10)."""
+    failed_probe(setup, None)
+    server = FakeServer()
+    runner = FakeUv(probe=SAGE2_WORKS)
+    later = setup.provisioner(server=server, runner=runner)
+    later.driver = lambda: "585.10"
+    assert later.status() == ProvisioningStatus("ready", version=COMMIT)
+    assert not later.start()
+    assert later.retry_optional()
+    assert finish(later) == ProvisioningStatus("ready", version=COMMIT)
+
+    assert server.urls() == []  # the verified wheels are reused
+    assert runner.kinds() == ["optional", "probe"]  # no environment, no lock
+    record = read_provisioning_record(str(setup.paths.root))
+    assert (attention_mode(record), record["driver"]) == ("sage2", "585.10")
+    again = setup.provisioner(server=server, runner=runner)
+    again.driver = lambda: "585.10"
+    assert not again.retry_optional()  # SageAttention works now
+
+
+def test_a_failed_probe_runs_once_per_driver(setup):
+    failed_probe(setup, "580.88")
+    same = setup.provisioner()
+    same.driver = lambda: "580.88"
+    assert not same.retry_optional()  # the verdict holds for this driver
+    unknown = setup.provisioner()
+    assert not unknown.retry_optional()  # no usable driver known: nothing to gain
+
+    newer = setup.provisioner()
+    newer.driver = lambda: "591.44"
+    assert newer.retry_optional()
+    assert finish(newer).state == "ready"
+    record = read_provisioning_record(str(setup.paths.root))
+    assert (record["attention"], record["driver"]) == ("sdpa", "591.44")  # still failing, now recorded for 591.44
+    after = setup.provisioner()
+    after.driver = lambda: "591.44"
+    assert not after.retry_optional()
+
+
+def test_a_record_from_before_the_driver_was_recorded_probes_once_more(setup):
+    record = failed_probe(setup, "585.10")
+    del record["driver"]  # 0.3.0 wrote no driver
+    setup.engine_dir.joinpath("provisioning.json").write_text(json.dumps(record), encoding="utf-8")
+    later = setup.provisioner()
+    assert later.installed()
+    later.driver = lambda: "585.10"
+    assert later.retry_optional()
+    assert finish(later).state == "ready"
+    assert read_provisioning_record(str(setup.paths.root))["driver"] == "585.10"
+
+
+def test_a_driver_reading_that_fails_probes_nothing(setup):
+    failed_probe(setup, None)
+    later = setup.provisioner()
+
+    def broken():
+        raise RuntimeError("no profile")
+
+    later.driver = broken
+    assert not later.retry_optional()
+
+
+RTX_4090_575 = "0, NVIDIA GeForce RTX 4090, 24564, 575.51, 8.9, 4, 16\n"
+RTX_4090_585 = "0, NVIDIA GeForce RTX 4090, 24564, 585.10, 8.9, 4, 16\n"
+
+
+def test_updating_the_driver_and_starting_again_brings_sageattention_back(setup, config, registry_dir, clock, monkeypatch):
+    """The guidance's path: set up on a too-old driver, update it, start again without "Detect again" (#10)."""
+    monkeypatch.setattr(hardware.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(hardware, "query_nvidia_smi", lambda: RTX_4090_575)
+    setup.runner.probe = SAGE_FAILS  # SageAttention fails on a driver older than the pin's min_driver
+
+    def start() -> Core:
+        core = Core(config, registry=Registry.load(registry_dir), detect=hardware.detect, clock=clock, provisioner=setup.provisioner())
+        core.ensure_hardware()  # what the app's lifespan does at start, before provisioning
+        core.start_provisioning()
+        assert finish(core.provisioner).state == "ready"
+        return core
+
+    core = start()
+    try:
+        assert core.hardware().cuda_driver_ok is False
+        record = read_provisioning_record(str(setup.paths.root))
+        assert (record["attention"], record["driver"]) == ("sdpa", None)
+    finally:
+        core.close()
+
+    monkeypatch.setattr(hardware, "query_nvidia_smi", lambda: RTX_4090_585)  # the user updated the driver
+    setup.runner.probe = SAGE2_WORKS
+    probes = setup.runner.kinds().count("probe")
+    core = start()
+    try:
+        assert (core.hardware().cuda_driver_ok, core.hardware().gpus[0].driver_version) == (True, "585.10")
+        assert setup.runner.kinds().count("probe") == probes + 1
+        record = read_provisioning_record(str(setup.paths.root))
+        assert (attention_mode(record), record["driver"]) == ("sage2", "585.10")
+    finally:
+        core.close()
 
 
 # ---------------------------------------------------------------------- interruptions

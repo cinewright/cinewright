@@ -35,6 +35,7 @@ from cinewright.api.schemas import (
 )
 from cinewright.app import create_app
 from cinewright.config import Config
+from cinewright.core import hardware
 from cinewright.core.assets import StagedBlob
 from cinewright.core.clock import to_iso
 from cinewright.core.core import Core
@@ -136,6 +137,7 @@ def fake_detect(data_dir: Path, host_id: str = "local") -> HardwareProfile:
         disk_free_mb=100_000,
         gpus=[gpu],
         cuda_driver_ok=True,
+        required_driver=hardware.required_driver(),
         detected_at=datetime(2026, 11, 22, tzinfo=UTC),
     )
 
