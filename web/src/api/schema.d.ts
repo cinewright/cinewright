@@ -319,6 +319,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/generations/{generation_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Generation
+         * @description Cancel every variation of a generation that has not ended; returns its jobs in variation order.
+         */
+        post: operations["cancelGeneration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/hardware": {
         parameters: {
             query?: never;
@@ -1362,6 +1382,11 @@ export interface components {
             eta_seconds?: number | null;
             /** Finished At */
             finished_at?: string | null;
+            /**
+             * Generation Id
+             * @description The generation the job belongs to: the variations of one request share it
+             */
+            generation_id: string;
             /** Id */
             id: string;
             /**
@@ -1377,6 +1402,12 @@ export interface components {
             /** Started At */
             started_at?: string | null;
             state: components["schemas"]["JobState"];
+            /**
+             * Variation
+             * @description Index in its generation, from 0; its seed is the first variation's plus this
+             * @default 0
+             */
+            variation: number;
         };
         /** JobCompletion */
         JobCompletion: {
@@ -1526,6 +1557,12 @@ export interface components {
             /** Budget Eur */
             budget_eur?: number | null;
             capability: components["schemas"]["Capability"];
+            /**
+             * Count
+             * @description Variations: one job each under a shared `generation_id`, with consecutive seeds from the resolved seed
+             * @default 1
+             */
+            count: number;
             /** @default private */
             data_class: components["schemas"]["DataClass"];
             /** Deadline */
@@ -3322,6 +3359,68 @@ export interface operations {
             };
         };
     };
+    cancelGeneration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                generation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobList"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
     getHardware: {
         parameters: {
             query?: never;
@@ -3624,6 +3723,8 @@ export interface operations {
                 state?: components["schemas"]["JobState"] | null;
                 cursor?: string | null;
                 limit?: number;
+                /** @description Only the jobs of this generation (the variations of one request) */
+                generation_id?: string | null;
             };
             header?: never;
             path?: never;

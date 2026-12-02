@@ -443,3 +443,30 @@ def test_inputs_name_their_role_and_phase_1_accepts_start_only(client):
     register_worker(client)
     job = submit(client, **body, inputs=[{"sha256": sha, "role": "start"}])
     assert [(item.sha256, item.role) for item in job.request.inputs] == [(sha, "start")]
+
+
+def test_count_queues_one_job_per_variation_with_consecutive_seeds_under_one_generation(client):
+    register_worker(client)
+    first = submit(client, capability="t2i", prompt="a lighthouse", count=3, params={"seed": 41})
+    group = client.get(f"{API}/jobs", params={"generation_id": first.generation_id}).json()["items"]
+    jobs = sorted((Job.model_validate(item) for item in group), key=lambda job: job.variation)
+    assert [job.variation for job in jobs] == [0, 1, 2] and jobs[0].id == first.id == first.generation_id
+    assert {job.generation_id for job in jobs} == {first.generation_id}
+    seeds = [client.app.state.core.db.query_one("SELECT seed FROM jobs WHERE id = ?", (job.id,))["seed"] for job in jobs]
+    assert seeds == [41, 42, 43]
+    # A single request is a generation of its own.
+    single = submit(client, capability="t2i", prompt="a harbour")
+    assert single.generation_id == single.id and single.variation == 0
+
+    # Cancel one variation, then the rest of the group at once.
+    assert client.post(f"{API}/jobs/{jobs[1].id}/cancel").json()["state"] == "cancelled"
+    cancelled = client.post(f"{API}/generations/{first.generation_id}/cancel")
+    assert cancelled.status_code == 200
+    assert [(item["variation"], item["state"]) for item in cancelled.json()["items"]] == [
+        (0, "cancelled"),
+        (1, "cancelled"),
+        (2, "cancelled"),
+    ]
+    assert client.get(f"{API}/jobs/{single.id}").json()["state"] == "queued"  # another generation stays
+    assert_problem(client.post(f"{API}/generations/{'0' * 32}/cancel"), 404)
+    assert_problem(client.post(f"{API}/jobs", json={"capability": "t2i", "prompt": "x", "count": 5}), 422)
