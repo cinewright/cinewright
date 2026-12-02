@@ -35,6 +35,19 @@ describe('UpdatePanel', () => {
     expect(screen.getByRole('button', { name: 'Install update' })).toBeTruthy();
   });
 
+  it('asks again while the check runs, so an update that becomes ready shows without a click', async () => {
+    let system: Schemas['SystemInfo'] = {
+      ...READY,
+      update: { enabled: true, last_check_at: null, last_check_result: null, detail: null, latest_version: null, ready_version: null },
+    };
+    stubApi({ 'GET /api/v1/system': () => system });
+    render(<UpdatePanel refreshMs={20} />);
+
+    expect(await screen.findByText('Not checked yet')).toBeTruthy();
+    system = READY;
+    expect(await screen.findByText('Update ready: 0.4.0')).toBeTruthy();
+  });
+
   it('starts the setup with an empty JSON body', async () => {
     const calls = stubApi({ 'GET /api/v1/system': () => READY, 'POST /api/v1/system/update/install': () => ({ version: '0.4.0' }) });
     render(<UpdatePanel />);

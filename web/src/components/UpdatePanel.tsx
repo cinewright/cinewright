@@ -1,7 +1,7 @@
 // Settings' Updates panel (#9): the running version, the last check for a newer stable release, and a ready update with
 // "Install update", which starts the verified installer's normal setup wizard.
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { api, type Schemas } from '../api/client';
 import { formatTimestamp } from '../lib/format';
@@ -18,6 +18,9 @@ const CHECK_RESULTS: Record<UpdateCheckResult, string> = {
   failed: 'Check failed',
 };
 
+/** How often the panel asks again while the update check runs, so a check that finishes after Settings opened shows up. */
+const REFRESH_MS = 20_000;
+
 type Install = { kind: 'idle' } | { kind: 'starting' } | { kind: 'started'; version: string } | { kind: 'failed'; error: unknown };
 
 function lastCheck(update: UpdateStatus): string {
@@ -25,10 +28,18 @@ function lastCheck(update: UpdateStatus): string {
   return `${CHECK_RESULTS[update.last_check_result]} · ${formatTimestamp(update.last_check_at)}`;
 }
 
-export function UpdatePanel() {
+export function UpdatePanel({ refreshMs = REFRESH_MS }: { refreshMs?: number }) {
   const system = useApi((signal) => api.system(signal));
   const [install, setInstall] = useState<Install>({ kind: 'idle' });
   const update = system.data?.update;
+  const enabled = update?.enabled ?? false;
+  const { reload } = system;
+
+  useEffect(() => {
+    if (!enabled) return undefined;
+    const timer = window.setInterval(reload, refreshMs);
+    return () => window.clearInterval(timer);
+  }, [enabled, reload, refreshMs]);
 
   const startInstall = async () => {
     setInstall({ kind: 'starting' });
