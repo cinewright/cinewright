@@ -99,6 +99,7 @@ from cinewright.api.schemas import (
     ModelSummary,
     OutputUploaded,
     PresetList,
+    Priority,
     Progress,
     ProvenanceAsset,
     QualityTier,
@@ -154,7 +155,7 @@ from cinewright.core.modelstore import (
 from cinewright.core.provisioning import ENGINE_ID as WAN2GP
 from cinewright.core.provisioning import EngineProvisioner, ProvisioningStatus, bundled_uv
 from cinewright.core.registry import Registry
-from cinewright.core.scheduler import ACTIVE_STATES, LEASE_SECONDS, Scheduler, Tx, WorkerRecord, transition
+from cinewright.core.scheduler import ACTIVE_STATES, LEASE_SECONDS, PREEMPTED, Scheduler, Tx, WorkerRecord, transition
 from cinewright.core.supervisor import WorkerLaunch, WorkerSupervisor
 from cinewright.db.database import Database
 from cinewright_worker.engines.wan2gp import FFMPEG_DIR
@@ -298,6 +299,9 @@ class Core:
         self._poster_lock = threading.Lock()
         self._leasing = True
         self._retired: set[str] = set()  # workers replaced by a restart of the local worker: they get no new job
+        # Batch jobs the core asked their worker to preempt, with the lease it asked for: only those may come back as
+        # `preempted` without using up an attempt. Lost on a restart; a `preempted` failure is then an ordinary retry.
+        self._preempt_sent: dict[str, str] = {}
         self.provisioner = (
             provisioner
             if provisioner is not None
@@ -442,6 +446,8 @@ class Core:
                 yield tx
                 for job_id in tx.unsuccessful:
                     self._drop_unrecorded_outputs(conn, job_id)
+            for change in tx.after_commit:  # committed; the event log's lock still serializes them with other transactions
+                change()
             self.event_log.publish(published)
         if tx.wake_workers:
             self.scheduler.wakeup.notify()
@@ -960,7 +966,8 @@ class Core:
     def _fail_benchmark(self, worker_id: str, job_id: str, failure: JobFailure) -> None:
         """End a failed benchmark: `oom` and the time limit store `wont_run`; a cancelled one stores nothing.
 
-        A benchmark the worker stopped at its time limit ends `cancelled`, unless the user asked to cancel it.
+        A benchmark the worker stopped at its time limit ends `cancelled`, unless the user asked to cancel it. One it stopped
+        for an interactive job (`preempted`) goes back to the queue and stores nothing; its next lease measures from scratch.
         """
         vram_total_mb = self._vram_total_mb()
         with self._tx() as tx:
@@ -969,8 +976,10 @@ class Core:
             finished = {"finished_at": to_iso(tx.now), "lease_id": None, "lease_expires_at": None, "error": error.model_dump_json()}
             if row["cancel_requested"] or error.code == "cancelled":
                 transition(tx, job_id, JobState.CANCELLED, {"error": error.model_dump()}, **finished)
+            elif self._preempted(row, error):  # no result, no `wont_run`: it measures again from scratch at its next lease
+                self.scheduler.requeue_preempted(tx, row)
             elif error.retryable:
-                self.scheduler.release(tx, row, error.code, error)
+                self.scheduler.release(tx, row, error.code, error, backoff=True)
             else:
                 resolution = JobRequest.model_validate_json(row["request"]).params.resolution or ""
                 outcome = calibration.classify_failure(
@@ -1880,7 +1889,26 @@ class Core:
             rows = tx.conn.execute(
                 "SELECT id FROM jobs WHERE worker_id = ? AND state IN (?, ?) AND cancel_requested = 1", (worker_id, *ACTIVE_STATES)
             ).fetchall()
-        return HeartbeatAck(cancel=[row["id"] for row in rows])
+            preempt = self.scheduler.preemptions(tx, self._worker_record(tx.conn, worker_id))
+            self._note_preemptions(tx, preempt)
+        return HeartbeatAck(cancel=[row["id"] for row in rows], preempt=preempt)
+
+    def _note_preemptions(self, tx: Tx, job_ids: list[str]) -> None:
+        """Remember, once committed, that the core asked for these jobs' current leases to be preempted."""
+        if not job_ids:
+            return
+        rows = [tx.conn.execute("SELECT id, lease_id FROM jobs WHERE id = ?", (job_id,)).fetchone() for job_id in job_ids]
+        leases = {row["id"]: row["lease_id"] for row in rows if row is not None and row["lease_id"]}
+        tx.after_commit.append(lambda: self._preempt_sent.update(leases))
+
+    def _preempted(self, row: sqlite3.Row, error: JobError) -> bool:
+        """Whether a failure is a batch job its worker stopped because the core asked it to (`Scheduler.preemptions`).
+
+        A `preempted` failure the core never asked for this lease, or one marked not retryable, is an ordinary failure:
+        it uses up an attempt, so a worker that keeps reporting `preempted` cannot keep a job in the queue for ever.
+        """
+        asked = self._preempt_sent.pop(row["id"], None) == row["lease_id"]
+        return asked and error.code == PREEMPTED and error.retryable and row["priority"] == Priority.BATCH.value
 
     async def lease(self, worker_id: str, request: LeaseRequest, gone: Callable[[], Awaitable[bool]] | None = None) -> Lease | None:
         """Long-poll for a job. `gone` reports whether the requesting worker disconnected; a later check then takes no job.
@@ -1903,10 +1931,15 @@ class Core:
             remaining = deadline - loop.time()
             if granted is not None or remaining <= 0 or worker_id in self._retired:
                 return granted
+            # A job waiting for its retry backoff wakes nobody when the backoff ends, so the wait ends then at the latest.
+            with self.db.transaction() as conn:
+                retry_in = self.scheduler.next_ready_in(conn, self.clock())
+            timeout = remaining if retry_in is None else min(remaining, retry_in + 0.01)
             try:
-                await asyncio.wait_for(wakeup.wait(), remaining)
+                await asyncio.wait_for(wakeup.wait(), timeout)
             except TimeoutError:
-                return None
+                if timeout >= remaining:
+                    return None
         return None
 
     def _try_lease(self, worker_id: str, *, abandon: bool = True) -> Lease | None:
@@ -1991,7 +2024,10 @@ class Core:
                 else:
                     tx.emit(job_id, EventKind(event.kind), data)
             self.scheduler.extend(tx, worker_id, job_id)
-        return WorkerEventsAck(cancel_requested=bool(row["cancel_requested"]))
+            preempt = job_id in self.scheduler.preemptions(tx, self._worker_record(tx.conn, worker_id))
+            if preempt:
+                self._note_preemptions(tx, [job_id])
+        return WorkerEventsAck(cancel_requested=bool(row["cancel_requested"]), preempt_requested=preempt)
 
     def check_output(self, worker_id: str, job_id: str) -> None:
         with self.db.transaction() as conn:
@@ -2122,8 +2158,10 @@ class Core:
             finished = {"finished_at": to_iso(tx.now), "lease_id": None, "lease_expires_at": None, "error": error.model_dump_json()}
             if row["cancel_requested"] or error.code == "cancelled":
                 transition(tx, job_id, JobState.CANCELLED, {"error": error.model_dump()}, **finished)
+            elif self._preempted(row, error):
+                self.scheduler.requeue_preempted(tx, row)
             elif error.retryable:
-                self.scheduler.release(tx, row, error.code, error)
+                self.scheduler.release(tx, row, error.code, error, backoff=True)
             else:
                 transition(tx, job_id, JobState.FAILED, {"error": error.model_dump()}, **finished)
         self._restart_if_pending()
@@ -2144,9 +2182,31 @@ class Core:
     def expire_leases(self) -> int:
         with self._tx() as tx:
             expired = self.scheduler.expire(tx)
+            self._forget_ended(tx)
         if expired:
             self._restart_if_pending()
         return expired
+
+    def _forget_ended(self, tx: Tx) -> None:
+        """Prune in-memory scheduling state at a maintenance tick, so a long-running core does not keep it for ever.
+
+        Preemption requests are kept only for leases still active: a job asked to make way may instead succeed, be
+        cancelled, or lose its lease. Bundling state is kept only for workers seen within `WORKER_STALE_SECONDS` that
+        were not retired, and for any worker still holding a job; every registration (restart, crash) is a new worker id.
+        """
+        active = tx.conn.execute("SELECT id, lease_id, worker_id FROM jobs WHERE state IN (?, ?)", ACTIVE_STATES).fetchall()
+        leases = {(row["id"], row["lease_id"]) for row in active}
+        cutoff = to_iso(tx.now - timedelta(seconds=WORKER_STALE_SECONDS))
+        seen = tx.conn.execute("SELECT id FROM workers WHERE last_seen_at >= ?", (cutoff,)).fetchall()
+        keep = {row["id"] for row in seen if row["id"] not in self._retired} | {row["worker_id"] for row in active}
+
+        def forget() -> None:  # after commit, under the lock that serializes `_note_preemptions` and `Scheduler._pick`
+            for job_id, lease_id in list(self._preempt_sent.items()):
+                if (job_id, lease_id) not in leases:
+                    del self._preempt_sent[job_id]
+            self.scheduler.forget_workers(keep)
+
+        tx.after_commit.append(forget)
 
     async def run_maintenance(self, interval: float = MAINTENANCE_INTERVAL_S) -> None:
         """Background task of the app: re-queue jobs whose lease expired, and restart the worker for a model change that waited."""
