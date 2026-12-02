@@ -31,6 +31,7 @@ from cinewright.api.schemas import (
     ProvenanceAsset,
     ProvenanceClient,
     ProvenanceHost,
+    ProvenanceLora,
     ProvenanceModel,
     ProvenanceParams,
     ProvenanceParent,
@@ -218,6 +219,7 @@ def output_provenance(
     model: ModelDescriptor | None,
     file_sha256: Sequence[str],
     params: ProvenanceParams | None,
+    loras: Sequence[ProvenanceLora] = (),
     engine_version: str | None,
     seed: int | None,
     host: sqlite3.Row,
@@ -226,7 +228,8 @@ def output_provenance(
     agent: str | None,
     created_at: datetime,
 ) -> Provenance:
-    """Provenance of a job output, built from the job, its route, the files it ran with, its parameters and the host."""
+    """Provenance of a job output, built from the job, its route, the files it ran with, its parameters, its LoRAs and the
+    host."""
     return Provenance(
         asset=asset,
         model=ProvenanceModel(
@@ -242,6 +245,7 @@ def output_provenance(
         negative_prompt=request.negative_prompt,
         seed=seed,
         params=params,
+        loras=list(loras),
         host=ProvenanceHost(id=host["id"], name=host["name"], kind=HostKind(host["kind"]), gpu=gpu),
         created_at=created_at,
         parents=[ProvenanceParent(sha256=item.sha256, role=item.role) for item in request.inputs],

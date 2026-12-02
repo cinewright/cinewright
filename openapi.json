@@ -2247,6 +2247,15 @@
             "title": "Inputs",
             "type": "array"
           },
+          "loras": {
+            "description": "LoRAs to apply, each once; the router picks only models of their family on a host with every one installed",
+            "items": {
+              "$ref": "#/components/schemas/LoraRef"
+            },
+            "maxItems": 4,
+            "title": "Loras",
+            "type": "array"
+          },
           "model": {
             "anyOf": [
               {
@@ -2556,6 +2565,206 @@
           }
         },
         "title": "Limits",
+        "type": "object"
+      },
+      "LoraInstall": {
+        "additionalProperties": false,
+        "description": "A LoRA's new install state: download progress, the end of an install, or a removal.",
+        "properties": {
+          "downloaded_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "While `downloading`: bytes downloaded so far",
+            "title": "Downloaded Bytes"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SetupError"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the install failed (`failed`); null otherwise"
+          },
+          "install_state": {
+            "$ref": "#/components/schemas/InstallState"
+          },
+          "lora_id": {
+            "maxLength": 80,
+            "pattern": "^[a-z0-9]+(?:-[a-z0-9.]+)*$",
+            "title": "Lora Id",
+            "type": "string"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Progress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "While `downloading`: share of the bytes this install downloads (`phase` `download`)"
+          },
+          "total_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "While `downloading`: bytes this install downloads",
+            "title": "Total Bytes"
+          }
+        },
+        "required": [
+          "lora_id",
+          "install_state"
+        ],
+        "title": "LoraInstall",
+        "type": "object"
+      },
+      "LoraList": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/LoraSummary"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "LoraList",
+        "type": "object"
+      },
+      "LoraRef": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "A registry LoRA (`GET /loras`), installed on the host the job runs on",
+            "maxLength": 80,
+            "pattern": "^[a-z0-9]+(?:-[a-z0-9.]+)*$",
+            "title": "Id",
+            "type": "string"
+          },
+          "weight": {
+            "anyOf": [
+              {
+                "maximum": 4.0,
+                "minimum": -4.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Strength; null takes the LoRA's `default_weight`",
+            "title": "Weight"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "LoraRef",
+        "type": "object"
+      },
+      "LoraSummary": {
+        "additionalProperties": false,
+        "description": "A registry LoRA with its install state in this computer's model store.",
+        "properties": {
+          "default_weight": {
+            "title": "Default Weight",
+            "type": "number"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the last install failed (`failed`), in one sentence; null otherwise",
+            "title": "Error"
+          },
+          "family": {
+            "description": "The `family` of the models it fits; a job with it routes only to those",
+            "title": "Family",
+            "type": "string"
+          },
+          "id": {
+            "maxLength": 80,
+            "pattern": "^[a-z0-9]+(?:-[a-z0-9.]+)*$",
+            "title": "Id",
+            "type": "string"
+          },
+          "install_state": {
+            "$ref": "#/components/schemas/InstallState"
+          },
+          "license": {
+            "$ref": "#/components/schemas/License"
+          },
+          "models": {
+            "description": "The registry models of that family",
+            "items": {
+              "maxLength": 80,
+              "pattern": "^[a-z0-9]+(?:-[a-z0-9.]+)*$",
+              "type": "string"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "size_bytes": {
+            "title": "Size Bytes",
+            "type": "integer"
+          },
+          "vendor": {
+            "title": "Vendor",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "vendor",
+          "family",
+          "models",
+          "default_weight",
+          "license",
+          "size_bytes",
+          "install_state"
+        ],
+        "title": "LoraSummary",
         "type": "object"
       },
       "MediaKind": {
@@ -4075,7 +4284,7 @@
       },
       "SystemEvent": {
         "additionalProperties": false,
-        "description": "A non-job event of `GET /events`: the SSE event name is `kind`, the `data:` line is this object.\n\nOnly a stream without `job_id` carries them. They have no id, are not stored and never replayed, so a stream\ngets only those published while it is open; reload `GET /system` or `GET /models` whenever the stream opens.\n`engine`: progress or a state change of engine provisioning, with the engine as `GET /system` reports it.\n`model`: progress or a state change of a model install, also a removal or an eviction (`absent`).",
+        "description": "A non-job event of `GET /events`: the SSE event name is `kind`, the `data:` line is this object.\n\nOnly a stream without `job_id` carries them. They have no id, are not stored and never replayed, so a stream\ngets only those published while it is open; reload `GET /system` or `GET /models` whenever the stream opens.\n`engine`: progress or a state change of engine provisioning, with the engine as `GET /system` reports it.\n`model`: progress or a state change of a model install, also a removal or an eviction (`absent`).\n`lora`: progress or a state change of a LoRA install, also a removal (`absent`).",
         "properties": {
           "created_at": {
             "format": "date-time",
@@ -4095,6 +4304,17 @@
           },
           "kind": {
             "$ref": "#/components/schemas/SystemEventKind"
+          },
+          "lora": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LoraInstall"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For `lora`: the LoRA's new install state and progress"
           },
           "model": {
             "anyOf": [
@@ -4119,7 +4339,8 @@
         "description": "Kind of a non-job event, also its SSE event name and the `SystemEvent` field that carries its payload.",
         "enum": [
           "engine",
-          "model"
+          "model",
+          "lora"
         ],
         "title": "SystemEventKind",
         "type": "string"
@@ -4647,6 +4868,14 @@
             "title": "Lease Id",
             "type": "string"
           },
+          "loras": {
+            "description": "LoRAs to apply, in the request's order",
+            "items": {
+              "$ref": "#/components/schemas/WorkerLora"
+            },
+            "title": "Loras",
+            "type": "array"
+          },
           "model_id": {
             "maxLength": 80,
             "pattern": "^[a-z0-9]+(?:-[a-z0-9.]+)*$",
@@ -4709,6 +4938,37 @@
           "seed"
         ],
         "title": "WorkerJob",
+        "type": "object"
+      },
+      "WorkerLora": {
+        "additionalProperties": false,
+        "description": "A LoRA the job applies, resolved by the core to a file of its model store.",
+        "properties": {
+          "name": {
+            "description": "File name in the engine's LoRA folder of the model's family; never a path or a URL",
+            "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?\\.safetensors$",
+            "title": "Name",
+            "type": "string"
+          },
+          "sha256": {
+            "description": "Lowercase hex SHA-256",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "weight": {
+            "maximum": 4.0,
+            "minimum": -4.0,
+            "title": "Weight",
+            "type": "number"
+          }
+        },
+        "required": [
+          "name",
+          "sha256",
+          "weight"
+        ],
+        "title": "WorkerLora",
         "type": "object"
       },
       "WorkerRegistered": {
@@ -6308,7 +6568,7 @@
                 }
               }
             },
-            "description": "Server-sent events. Each message has an `event:` line with the event's kind and a `data:` line with one JSON object: a JobEvent for the job event kinds (`state`, `progress`, `preview`, `log`), a SystemEvent for the other kinds (`engine`: engine provisioning, `model`: model install progress, installs, removals and evictions). Stored job events have an `id:` line (`<job_id>:<seq>`). A stream first replays the stored events after `Last-Event-ID`; with `job_id` and without `Last-Event-ID`, the job's whole history. Previews and system events have no id and are never replayed: after its replay a stream sends the latest preview of each running job it covers once, and system events only while it is open. With `job_id` the stream carries only that job's events and ends after its final state; only a stream without `job_id` carries system events. A comment line (`: keepalive`) follows after 15 s without an event."
+            "description": "Server-sent events. Each message has an `event:` line with the event's kind and a `data:` line with one JSON object: a JobEvent for the job event kinds (`state`, `progress`, `preview`, `log`), a SystemEvent for the other kinds (`engine`: engine provisioning, `model`: model install progress, installs, removals and evictions, `lora`: LoRA install progress, installs and removals). Stored job events have an `id:` line (`<job_id>:<seq>`). A stream first replays the stored events after `Last-Event-ID`; with `job_id` and without `Last-Event-ID`, the job's whole history. Previews and system events have no id and are never replayed: after its replay a stream sends the latest preview of each running job it covers once, and system events only while it is open. With `job_id` the stream carries only that job's events and ends after its final state; only a stream without `job_id` carries system events. A comment line (`: keepalive`) follows after 15 s without an event."
           },
           "404": {
             "content": {
@@ -7300,6 +7560,210 @@
         "summary": "Get Licenses",
         "tags": [
           "system"
+        ]
+      }
+    },
+    "/api/v1/loras": {
+      "get": {
+        "description": "The registry's LoRAs with their install state on this computer, without those whose licence excludes `settings.country`.\n\nA job names installed LoRAs in `loras` by id; the router then picks only models of their family.",
+        "operationId": "listLoras",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoraList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Implemented"
+          }
+        },
+        "summary": "List Loras",
+        "tags": [
+          "registry"
+        ]
+      }
+    },
+    "/api/v1/loras/{lora_id}": {
+      "delete": {
+        "description": "Remove an installed LoRA, or the leftovers of its failed install, with its file.\n\nRefused with 409 while it is being installed or a queued or running job uses it.",
+        "operationId": "removeLora",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lora_id",
+            "required": true,
+            "schema": {
+              "maxLength": 80,
+              "pattern": "^[a-z0-9]+(?:-[a-z0-9.]+)*$",
+              "title": "Lora Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Implemented"
+          }
+        },
+        "summary": "Remove Lora",
+        "tags": [
+          "registry"
+        ]
+      }
+    },
+    "/api/v1/loras/{lora_id}/install": {
+      "post": {
+        "description": "Install a LoRA's hash-pinned file in the model store, in the background.\n\nChecks first and refuses with 409 when it cannot be installed now: free disk space, the storage quota (a LoRA install\nremoves no model for it), an install of it in progress, the licence's country exclusions. Progress and the result\nfollow as `lora` events on `GET /events`; `GET /loras` holds the state.",
+        "operationId": "installLora",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lora_id",
+            "required": true,
+            "schema": {
+              "maxLength": 80,
+              "pattern": "^[a-z0-9]+(?:-[a-z0-9.]+)*$",
+              "title": "Lora Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Implemented"
+          }
+        },
+        "summary": "Install Lora",
+        "tags": [
+          "registry"
         ]
       }
     },

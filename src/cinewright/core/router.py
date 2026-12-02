@@ -6,9 +6,10 @@ Pure functions over snapshots the core passes in. Check order for every candidat
 1. policy: the host accepts the job's data class (biometric data never leaves local hosts), and
    the model licence has no geo exclusion for the configured country (`EU` covers EU members)
 2. feasibility: capability, pinned quantization, model limits (resolution; for a clip also frames, on the
-   model's grid, fps and duration, which a still image skips), the quantization installed on the host (only
-   for hosts whose installed quantizations the core passes in: the local model store), an online worker on
-   the host that serves the engine model, calibration not `wont_run` (see "Calibration lookup")
+   model's grid, fps and duration, which a still image skips), every LoRA of the request fits the model (its family,
+   #45), the quantization and every LoRA installed on the host (only for hosts whose installs the core passes in: the
+   local model store), an online worker on the host that serves the engine model, calibration not `wont_run`
+   (see "Calibration lookup")
 3. cost: local hosts cost 0 EUR; other hosts have no price yet, so their cost is unknown
 4. runtime: `seconds_per_step * steps` when calibrated, else unknown; a clip's runtime is scaled by its frame count
    against the benchmark's (the registry default), which the reasons say
@@ -46,6 +47,7 @@ from cinewright.api.schemas import (
     HostKind,
     JobParams,
     JobRequest,
+    LoraDescriptor,
     ModelDescriptor,
     Route,
     Settings,
@@ -275,12 +277,17 @@ def plan(
     settings: Settings,
     *,
     installed: Mapping[str, Set[tuple[str, str]]],
+    loras: Sequence[LoraDescriptor] = (),
+    installed_loras: Mapping[str, Set[str]] | None = None,
 ) -> Plan:
     """Choose a route for `request`; `data_class` is the strictest class of the request and its inputs.
 
     `installed` maps a host id to the (model id, quantization) pairs installed on it. A host it does not name is
-    not checked: the core knows only the local model store (remote hosts follow with #17 and #18).
+    not checked: the core knows only the local model store (remote hosts follow with #17 and #18). `loras` are the
+    registry entries of the request's LoRAs, which the core resolved, and `installed_loras` maps a host id to the LoRA
+    ids installed on it, again checked only for the hosts it names.
     """
+    installed_loras = installed_loras or {}
     if request.model is not None:
         candidates_models = [m for m in models if m.id == request.model]
         if not candidates_models:
@@ -311,6 +318,10 @@ def plan(
         if request.capability not in model.capabilities:
             reasons.append(f"feasibility: {model.id} does not offer {request.capability}")
             continue
+        unfit = [lora for lora in loras if model.lora_dir is None or lora.family != model.family]
+        if unfit:
+            reasons += [f"feasibility: LoRA {lora.id} is made for {lora.family} models, not for {model.id}" for lora in unfit]
+            continue
         quants = [q for q in model.quantizations if request.quant is None or q.id == request.quant]
         if not quants:
             reasons.append(f"feasibility: {model.id} has no quantization {request.quant}")
@@ -336,6 +347,12 @@ def plan(
                 if host_installed is not None and (model.id, quant.id) not in host_installed:
                     reasons.append(f"feasibility: {model.id} {quant.id} is not installed on {host.id}")
                     continue
+                host_loras = installed_loras.get(host.id)
+                absent = [lora.id for lora in loras if host_loras is not None and lora.id not in host_loras]
+                if absent:
+                    reasons += [f"feasibility: LoRA {lora_id} is not installed on {host.id}" for lora_id in absent]
+                    continue
+                installed_on = f" and is installed on {host.id}" if host_loras is not None else ""
                 binding = next(
                     (
                         b
@@ -370,6 +387,7 @@ def plan(
                     f"policy: host {host.id} accepts {data_class} data",
                     f"policy: the licence of {model.id} allows {settings.country}",
                     *([f"feasibility: {model.id} {quant.id} is installed on {host.id}"] if host_installed is not None else []),
+                    *(f"feasibility: LoRA {lora.id} fits {model.id}{installed_on}" for lora in loras),
                     f"feasibility: a worker on {host.id} serves {binding.engine} {binding.model_type}",
                     _calibration_reason(host.id, measured),
                     f"cost: €{cost:.2f} on {host.id}" if cost is not None else f"cost: unknown on {host.id}",

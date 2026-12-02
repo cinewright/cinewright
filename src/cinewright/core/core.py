@@ -89,6 +89,10 @@ from cinewright.api.schemas import (
     LeaseRequest,
     LibraryTotals,
     LicenseNotices,
+    LoraDescriptor,
+    LoraInstall,
+    LoraList,
+    LoraSummary,
     MediaKind,
     ModelDescriptor,
     ModelDetail,
@@ -103,6 +107,7 @@ from cinewright.api.schemas import (
     Priority,
     Progress,
     ProvenanceAsset,
+    ProvenanceLora,
     QualityTier,
     QuotaEviction,
     RecipeList,
@@ -122,6 +127,7 @@ from cinewright.api.schemas import (
     WorkerHealth,
     WorkerInput,
     WorkerJob,
+    WorkerLora,
     WorkerRegistered,
     WorkerRegistration,
 )
@@ -148,6 +154,8 @@ from cinewright.core.modelstore import (
     EvictionNeeded,
     Install,
     InstallProgress,
+    LoraProgress,
+    LoraStoreInstall,
     ModelStore,
     ModelStoreError,
     StoreUsage,
@@ -177,7 +185,7 @@ UPLOAD_RECORD_KEY = "output"
 MODEL_PROGRESS_INTERVAL_S = 0.5  # at most two `model` progress events per second per install
 BACKGROUND_JOIN_S = 30.0  # how long closing waits for installs and switches to stop
 # Model store refusals by HTTP answer; every other code is a conflict with the current state (409).
-_STORE_NOT_FOUND = frozenset({"unknown_model", "not_installed"})
+_STORE_NOT_FOUND = frozenset({"unknown_model", "unknown_lora", "not_installed"})
 _STORE_INVALID = frozenset({"unknown_quant", "unknown_variant"})
 _STORE_RETRY = frozenset({"download_failed", "io_error", "install_failed"})  # installing again may help
 # Jobs that have not ended, as the model store counts the jobs that need a model: their inputs cannot be deleted.
@@ -822,6 +830,134 @@ class Core:
         if any(key[1] in installed for key in removed):
             self._restart_for_models()
 
+    # ------------------------------------------------------------------ LoRAs
+
+    def _require_lora(self, lora_id: str) -> LoraDescriptor:
+        lora = self.registry.lora(lora_id)
+        if lora is None:
+            raise NotFound(f"LoRA {lora_id} is not in the registry.", code="unknown_lora")
+        return lora
+
+    def list_loras(self) -> LoraList:
+        """The registry's LoRAs with their install state, without those whose licence excludes the configured country."""
+        country = self.get_settings().country
+        rows = self.models.lora_rows()
+        items = []
+        for lora in self.registry.loras():
+            if router.geo_excluded(lora.license.geo_exclusions, country):
+                continue
+            row = rows.get(lora.id)
+            state = InstallState(row["state"]) if row is not None else InstallState.ABSENT
+            items.append(
+                LoraSummary(
+                    id=lora.id,
+                    name=lora.name,
+                    vendor=lora.vendor,
+                    family=lora.family,
+                    models=[model.id for model in self.registry.lora_models(lora)],
+                    description=lora.description,
+                    default_weight=lora.default_weight,
+                    license=lora.license,
+                    size_bytes=lora.files[0].size_bytes,
+                    install_state=state,
+                    error=row["error"] if row is not None and state == InstallState.FAILED else None,
+                )
+            )
+        return LoraList(items=items)
+
+    def install_lora(self, lora_id: str) -> None:
+        """Check and prepare the LoRA install (refusals raise here), then download and register it in the background."""
+        lora = self._require_lora(lora_id)
+        country = self.get_settings().country
+        if router.geo_excluded(lora.license.geo_exclusions, country):
+            raise Conflict(f"The licence of {lora.name} ({lora.license.name}) excludes {country}, so it was not installed.", code="licence")
+        try:
+            install = self.models.prepare_lora_install(lora_id)
+        except ModelStoreError as exc:
+            raise _store_refusal(exc) from None
+        self._in_background(f"install LoRA {lora_id}", lambda: self._run_lora_install(install))
+
+    def remove_lora(self, lora_id: str) -> None:
+        self._require_lora(lora_id)
+        try:
+            self.models.remove_lora(lora_id)
+        except ModelStoreError as exc:
+            raise _store_refusal(exc) from None
+        self._publish_lora(lora_id, InstallState.ABSENT)
+
+    def _publish_lora(
+        self,
+        lora_id: str,
+        state: InstallState,
+        *,
+        downloaded: int | None = None,
+        total: int | None = None,
+        error: SetupError | None = None,
+    ) -> None:
+        """Send a LoRA's new install state as a live `lora` system event (unfiltered streams only)."""
+        if self._closed:
+            return
+        progress = None
+        if state == InstallState.DOWNLOADING and total is not None and downloaded is not None:
+            progress = Progress(phase="download", percent=round(100.0 * downloaded / total, 1) if total else 100.0)
+        install = LoraInstall(
+            lora_id=lora_id, install_state=state, progress=progress, downloaded_bytes=downloaded, total_bytes=total, error=error
+        )
+        self.event_log.publish_system(SystemEvent(kind=SystemEventKind.LORA, lora=install, created_at=self.clock()))
+
+    def _run_lora_install(self, install: LoraStoreInstall) -> None:
+        throttle = _Throttle()
+
+        def progress(update: LoraProgress) -> None:
+            if throttle.due(update.done_bytes, update.total_bytes):
+                self._publish_lora(update.lora_id, InstallState.DOWNLOADING, downloaded=update.done_bytes, total=update.total_bytes)
+
+        try:
+            merged = self.models.run_lora_install(install, progress=progress, cancelled=lambda: self._closed)
+        except ModelStoreError as exc:
+            if exc.code != "config_invalid":
+                log.warning("%s", exc.message)
+                error = SetupError(code=exc.code, message=exc.message, action="retry" if exc.code in _STORE_RETRY else None)
+                self._publish_lora(install.lora_id, InstallState.FAILED, error=error)
+                return
+            log.error("%s", exc.message)  # registered, but WanGP does not see the LoRA folder until its config is fixed
+            merged = "unchanged"
+        except Exception as exc:  # noqa: BLE001 - only the config merge raises anything else, after the file was registered
+            log.error("Installed %s, but writing WanGP's configuration failed (%s), so WanGP does not see it yet.", install.label, exc)
+            merged = "unchanged"
+        else:
+            log.info("Installed the LoRA %s.", install.label)
+        self._publish_lora(install.lora_id, InstallState.INSTALLED)
+        if merged == "updated":  # WanGP reads `loras_root` only at import
+            self._restart_for_models()
+
+    def _request_loras(self, request: JobRequest) -> list[LoraDescriptor]:
+        """The registry entries of the request's LoRAs; an unknown one is refused (422)."""
+        loras = []
+        for ref in request.loras:
+            lora = self.registry.lora(ref.id)
+            if lora is None:
+                raise Invalid(f"LoRA {ref.id} is not in the registry; GET /loras lists the LoRAs.", code="unknown_lora")
+            loras.append(lora)
+        return loras
+
+    def _job_loras(self, request: JobRequest) -> list[tuple[LoraDescriptor, WorkerLora]]:
+        """Each LoRA a job applies with its file and effective weight (the request's, else the LoRA's default).
+
+        The one place the lease (`WorkerJob.loras`) and provenance (`loras`) take them from. A LoRA a later release removed
+        from the registry is left out with a warning: no file of it can be resolved any more.
+        """
+        resolved = []
+        for ref in request.loras:
+            lora = self.registry.lora(ref.id)
+            if lora is None:
+                log.warning("LoRA %s is no longer in the registry, so the job runs without it.", ref.id)
+                continue
+            file = lora.files[0]
+            weight = ref.weight if ref.weight is not None else lora.default_weight
+            resolved.append((lora, WorkerLora(name=file.name, sha256=file.sha256, weight=weight)))
+        return resolved
+
     def recommendations(self) -> RecommendationList:
         """The model recommendation (#44) of every host that is not revoked and has a stored hardware profile.
 
@@ -1288,6 +1424,7 @@ class Core:
             raise NotImplementedFeature(f"Inputs with the role {' and '.join(later)}", "phase 2")
         if sum(item.role == InputRole.START for item in request.inputs) > 1:
             raise Invalid("A job takes at most one start input; name one asset with the role start.")
+        loras = self._request_loras(request)
         data_class = self._data_class(request)
         plan = router.plan(
             request,
@@ -1298,6 +1435,8 @@ class Core:
             self._calibration_rows(),
             self.get_settings(),
             installed={LOCAL_HOST_ID: self.models.installed()},
+            loras=loras,
+            installed_loras={LOCAL_HOST_ID: self.models.installed_loras()},
         )
         return plan, data_class
 
@@ -2062,6 +2201,7 @@ class Core:
             negative_prompt=request.negative_prompt,
             inputs=inputs,
             params=router.effective_params(request, model, row["seed"]),
+            loras=[worker_lora for _, worker_lora in self._job_loras(request)],
             seed=row["seed"],
             kind=JobKind(row["kind"]),
             time_limit_s=calibration.BENCHMARK_TIME_LIMIT_S if row["kind"] == JobKind.BENCHMARK.value else None,
@@ -2169,6 +2309,7 @@ class Core:
             route = Route.model_validate_json(row["route"])
             model = self.registry.get(route.model_id)
             files = self._model_files(model, route, variant)
+            loras = [ProvenanceLora(name=lora.name, sha256=item.sha256, weight=item.weight) for lora, item in self._job_loras(request)]
             params = None
             if model is not None:
                 effective = router.effective_params(request, model, row["seed"])
@@ -2198,6 +2339,7 @@ class Core:
                     model=model,
                     file_sha256=files,
                     params=params,
+                    loras=loras,
                     engine_version=completion.engine_version or worker.engine_version,
                     seed=row["seed"],
                     host=host,

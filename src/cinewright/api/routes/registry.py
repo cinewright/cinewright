@@ -15,6 +15,7 @@ from cinewright.api.schemas import (
     CapabilityList,
     HardwareProfile,
     InstallRefusal,
+    LoraList,
     ModelDetail,
     ModelList,
     RecommendationList,
@@ -23,6 +24,7 @@ from cinewright.api.schemas import (
 router = APIRouter(responses={404: PROBLEM_RESPONSE, 422: PROBLEM_RESPONSE, 501: PROBLEM_RESPONSE})
 
 ModelIdPath = Path(pattern=r"^[a-z0-9]+(?:-[a-z0-9.]+)*$", max_length=80)
+LoraIdPath = Path(pattern=r"^[a-z0-9]+(?:-[a-z0-9.]+)*$", max_length=80)  # a parameter's own: FastAPI binds it to one name
 # `<model id>:<quantization>`, split at the first colon: model ids have none, quantization ids have no pattern. Only the
 # colon is checked, so every quantization an `eviction_needed` refusal lists can be sent back.
 EvictValue = Annotated[str, Field(pattern=r"^[^:]*:.*$")]
@@ -90,6 +92,37 @@ def remove_model(
     Refused with 409 while the quantization is being installed or a queued or running job needs it.
     """
     core.remove_model(model_id, quant)
+    return Response(status_code=204)
+
+
+@router.get("/loras", response_model=LoraList, tags=["registry"], operation_id="listLoras")
+def list_loras(core: Core) -> LoraList:
+    """The registry's LoRAs with their install state on this computer, without those whose licence excludes `settings.country`.
+
+    A job names installed LoRAs in `loras` by id; the router then picks only models of their family.
+    """
+    return core.list_loras()
+
+
+@router.post("/loras/{lora_id}/install", status_code=202, tags=["registry"], operation_id="installLora", responses={409: PROBLEM_RESPONSE})
+def install_lora(core: Core, lora_id: str = LoraIdPath) -> Response:
+    """Install a LoRA's hash-pinned file in the model store, in the background.
+
+    Checks first and refuses with 409 when it cannot be installed now: free disk space, the storage quota (a LoRA install
+    removes no model for it), an install of it in progress, the licence's country exclusions. Progress and the result
+    follow as `lora` events on `GET /events`; `GET /loras` holds the state.
+    """
+    core.install_lora(lora_id)
+    return Response(status_code=202)
+
+
+@router.delete("/loras/{lora_id}", status_code=204, tags=["registry"], operation_id="removeLora", responses={409: PROBLEM_RESPONSE})
+def remove_lora(core: Core, lora_id: str = LoraIdPath) -> Response:
+    """Remove an installed LoRA, or the leftovers of its failed install, with its file.
+
+    Refused with 409 while it is being installed or a queued or running job uses it.
+    """
+    core.remove_lora(lora_id)
     return Response(status_code=204)
 
 

@@ -329,6 +329,15 @@ def test_the_completion_names_the_extras_passed_on_to_the_engine(core, tmp_path)
     assert [(job.capability, job.quant) for job in adapter.jobs] == [("t2i", "bf16")]  # from the WorkerJob
 
 
+def test_the_jobs_loras_reach_the_engine_as_the_core_resolved_them(core, tmp_path):
+    adapter = ReportingAdapter(())
+    lora = schemas.WorkerLora(name="test-style.safetensors", sha256="d" * 64, weight=0.6)
+    core.queue.append(make_job(params={"steps": 2}).model_copy(update={"loras": [lora]}))
+    _, thread, _ = start_loop(core, tmp_path, adapter=adapter, once=True)
+    wait_closed(core, thread)
+    assert [job.loras for job in adapter.jobs] == [(("test-style.safetensors", 0.6),)]
+
+
 def test_an_adapter_that_reports_no_extras_completes_without_them(core, tmp_path):
     core.queue.append(make_job(params={"steps": 2, "extra": {"flow_shift": 3.0}}))
     _, thread, _ = start_loop(core, tmp_path, once=True)

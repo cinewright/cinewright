@@ -43,6 +43,14 @@ variant in one transaction, and rewrites `text_encoder_quantization`. The caller
 collects the previous variant's files (`collect_garbage`); until then the files a waiting or running job needs
 stay in both variants. Installs, removals and a switch exclude each other; an install ends for a switch only once
 its quota step ran.
+
+LoRAs (#45) live in `loras/<Wan2GP LoRA folder>/<name>` below the store, which `wgp_config.json` names as Wan2GP's
+`loras_root`, so Wan2GP finds a LoRA by its file name for every model type of its family. A LoRA is one hash-pinned
+safetensors file in `store_files`, kept while `installed_loras` holds it as installed (`_kept`); a LoRA install
+(`prepare_lora_install`, then `run_lora_install`) checks, downloads, verifies and registers it like a quantization's
+files, but neither removes anything for the quota nor is removed by a quota step: over the quota it is refused. Wan2GP
+looks for LoRA files at each generation, so a LoRA install or removal needs no worker restart; only a change of the
+config does, as before.
 """
 
 from __future__ import annotations
@@ -65,7 +73,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from cinewright.api.schemas import ModelDescriptor
+from cinewright.api.schemas import LORA_DIR, LoraDescriptor, ModelDescriptor
 from cinewright.core.clock import Clock, to_iso, utcnow
 from cinewright.core.provisioning import ENGINE_ID, Cancelled, Downloader, DownloadError, HashMismatch
 from cinewright.core.registry import Registry
@@ -190,6 +198,24 @@ class Install:
 
 
 @dataclass(frozen=True)
+class LoraStoreInstall:
+    """A prepared LoRA install: checked; `run_lora_install` downloads and registers it."""
+
+    lora_id: str
+    label: str  # the LoRA's name, for messages
+    file: PlannedFile
+    missing: tuple[PlannedFile, ...]  # the file, unless the store holds it already
+    download_bytes: int  # what remains to download, partial downloads deducted
+
+
+@dataclass(frozen=True)
+class LoraProgress:
+    lora_id: str
+    done_bytes: int
+    total_bytes: int
+
+
+@dataclass(frozen=True)
 class VariantSwitch:
     """A prepared text encoder variant switch: checked; `run_switch` downloads and registers it."""
 
@@ -290,6 +316,22 @@ def plan_files(registry: Registry, model_id: str, quant: str, variant: str) -> l
     return list(planned.values())
 
 
+def plan_lora(registry: Registry, lora_id: str) -> PlannedFile:
+    """The one file of a registry LoRA, at its path below the store. Refuses an unknown LoRA and a file outside the rules."""
+    lora = registry.lora(lora_id)
+    if lora is None:
+        raise ModelStoreError("unknown_lora", f"LoRA {lora_id} is not in the registry.")
+    return _lora_file(registry, lora)
+
+
+def _lora_file(registry: Registry, lora: LoraDescriptor) -> PlannedFile:
+    file = lora.files[0]
+    path = registry.lora_path(lora)
+    if PurePosixPath(path).suffix.lower() != ".safetensors":
+        raise ModelStoreError("file_type", f"{path} is not a safetensors file, so {lora.name} was not installed.")
+    return PlannedFile(path, file.url, file.sha256, file.size_bytes, lora.source.provider, False)
+
+
 def format_size(size: int) -> str:
     """Binary units with one decimal, as the UI shows sizes."""
     if size < 1024:
@@ -305,7 +347,8 @@ def format_size(size: int) -> str:
 
 
 def merge_wgp_config(path: Path, store_root: Path, variant: str) -> WgpConfigResult:
-    """Register the store in Wan2GP's config: `checkpoints_paths` with the store first, and `text_encoder_quantization`.
+    """Register the store in Wan2GP's config: `checkpoints_paths` with the store first, `text_encoder_quantization`, and
+    `loras_root`, the store's `loras/` folder (#45).
 
     Every other key keeps its value. A missing file stays missing (`missing`): Wan2GP writes its full defaults
     only when the file does not exist and reads some of them without a fallback at import, so a file with only
@@ -330,10 +373,12 @@ def merge_wgp_config(path: Path, store_root: Path, variant: str) -> WgpConfigRes
         else []
     )
     paths = [store, *kept]
-    if current == paths and config.get("text_encoder_quantization") == variant:
+    loras_root = str(store_root.resolve() / LORA_DIR)
+    if current == paths and config.get("text_encoder_quantization") == variant and config.get("loras_root") == loras_root:
         return "unchanged"
     config["checkpoints_paths"] = paths
     config["text_encoder_quantization"] = variant
+    config["loras_root"] = loras_root
     _write_json(path, config)
     return "updated"
 
@@ -487,16 +532,24 @@ class ModelStore:
         self._switching: str | None = None  # the text encoder variant a switch in progress installs
         self._previous_variant: str | None = None  # the variant a switch replaced, until the worker no longer uses it
         self._reserved: Counter[str] = Counter()  # path keys of the files active installs and a switch need
+        self._active_loras: dict[str, LoraStoreInstall] = {}  # LoRA installs prepared and not yet ended
         # An install the last core start did not finish (Cinewright closed) left its row `downloading`.
         self.db.execute(
             "UPDATE installed_models SET state = 'failed', error = ? WHERE state = 'downloading'",
             ("The install stopped when Cinewright closed; install the model again to continue its downloads.",),
         )
+        self.db.execute(
+            "UPDATE installed_loras SET state = 'failed', error = ? WHERE state = 'downloading'",
+            ("The install stopped when Cinewright closed; install the LoRA again to continue its download.",),
+        )
         # Path keys a collection could not delete (a worker held them open). A file nothing references any more is one
         # that the last core start left, so the first worker of this start registered while it was there.
         self._undeletable: set[str] = {
             row["path"].casefold()
-            for row in self.db.query("SELECT path FROM store_files WHERE path NOT IN (SELECT path FROM installed_model_files)")
+            for row in self.db.query(
+                "SELECT path FROM store_files WHERE path NOT IN (SELECT path FROM installed_model_files) "
+                "AND path NOT IN (SELECT path FROM installed_loras WHERE state = 'installed' AND path IS NOT NULL)"
+            )
         }
 
     # ------------------------------------------------------------------ queries
@@ -925,6 +978,153 @@ class ModelStore:
                 "UPDATE installed_models SET state = 'failed', error = ? WHERE model_id = ? AND quant = ?", (message, *install.key)
             )
 
+    # ------------------------------------------------------------------ LoRAs
+
+    def installed_loras(self) -> set[str]:
+        """The LoRAs installed and complete; the router routes a job with LoRAs only to a host that has all of them."""
+        return {row["lora_id"] for row in self.db.query("SELECT lora_id FROM installed_loras WHERE state = 'installed'")}
+
+    def lora_rows(self) -> dict[str, sqlite3.Row]:
+        """Every LoRA the store knows, installed, downloading or failed, by id."""
+        return {row["lora_id"]: row for row in self.db.query("SELECT * FROM installed_loras")}
+
+    def loras_needed_by_jobs(self) -> set[str]:
+        """The LoRAs of the jobs waiting or running on this host."""
+        rows = self.db.query(
+            "SELECT DISTINCT json_extract(lora.value, '$.id') AS lora_id FROM jobs, json_each(jobs.request, '$.loras') AS lora "
+            "WHERE jobs.route IS NOT NULL AND json_extract(jobs.route, '$.host_id') = ? "
+            "AND jobs.state IN ('awaiting_approval', 'queued', 'leased', 'running')",
+            (self.host_id,),
+        )
+        return {row["lora_id"] for row in rows if row["lora_id"]}
+
+    def prepare_lora_install(self, lora_id: str) -> LoraStoreInstall:
+        """Plan and check a LoRA install; refuses before any byte is downloaded.
+
+        Refuses an unknown LoRA, one being installed, and one that would take the store above its quota or does not fit
+        on its drive, counting what the installs in progress still add and download. Removes nothing for the quota:
+        LoRAs are small, and the user chose each one. Marks the LoRA `downloading` (unless it is installed and its file
+        is in place) and reserves its file until `run_lora_install` ends.
+        """
+        with self._lock:
+            file = plan_lora(self.registry, lora_id)
+            lora = self.registry.lora(lora_id)
+            assert lora is not None  # plan_lora checked it
+            label = lora.name
+            store_path(self.root, file.path)
+            if lora_id in self._active_loras:
+                raise ModelStoreError("installing", f"{label} is being installed already.")
+            stored = self._stored()
+            missing = [] if self._present(file, stored) else [file]
+            others = [*(f for install in self._active.values() for f in install.missing)]
+            others += [f for install in self._active_loras.values() for f in install.missing]
+            pending = {f.key: f for f in others if stored.get(f.key) != (f.sha256, f.size_bytes)}
+            own = [f for f in missing if f.key not in pending]
+            download = sum(f.size_bytes - self._staged_bytes(f) for f in own)
+            growth = sum(self._growth(f, stored) for f in own)
+            pending_download = sum(f.size_bytes - self._staged_bytes(f) for f in pending.values())
+            pending_growth = sum(self._growth(f, stored) for f in pending.values())
+            quota = self._quota_bytes()
+            total = sum(size for _, size in stored.values()) + pending_growth
+            if quota is not None and growth and total + growth > quota:
+                raise ModelStoreError(
+                    "quota_exceeded",
+                    f"Installing {label} needs {format_size(total + growth - quota)} more room within the model store quota of "
+                    f"{format_size(quota)}; remove a model or raise the quota in Settings, then install it again.",
+                )
+            available = self._free_bytes(self.root) - pending_download
+            if download > available:
+                raise ModelStoreError(
+                    "not_enough_space",
+                    f"Installing {label} needs {format_size(download - available)} more free space on the drive of the model store: "
+                    f"it downloads {format_size(download)}, and only {format_size(max(available, 0))} are free.",
+                )
+            row = self.db.query_one("SELECT state FROM installed_loras WHERE lora_id = ?", (lora_id,))
+            if missing or row is None or row["state"] != "installed":
+                self.db.execute(
+                    "INSERT INTO installed_loras (lora_id, state) VALUES (?, 'downloading') "
+                    "ON CONFLICT (lora_id) DO UPDATE SET state = 'downloading', error = NULL",
+                    (lora_id,),
+                )
+            install = LoraStoreInstall(lora_id, label, file, tuple(missing), download)
+            self._active_loras[lora_id] = install
+            self._reserved[file.key] += 1
+            return install
+
+    def run_lora_install(
+        self,
+        install: LoraStoreInstall,
+        *,
+        progress: Callable[[LoraProgress], None] | None = None,
+        cancelled: Callable[[], bool] = lambda: False,
+    ) -> WgpConfigResult:
+        """Download, verify, place and register a prepared LoRA install, then register the store in Wan2GP.
+
+        On any failure, a cancellation included, the file is not registered, the LoRA is `failed` with the message, and
+        `ModelStoreError` is raised; a verified or partial download stays in `.downloads/` for the next try. A config that
+        cannot be merged raises after the registration.
+        """
+        report = progress or (lambda _: None)
+        try:
+            with self._download_lock:
+                ready = self._download(
+                    install.label,
+                    install.missing,
+                    lambda done, total, _path: report(LoraProgress(install.lora_id, done, total)),
+                    cancelled,
+                )
+                now = to_iso(self._clock())
+                with self._lock, self.db.transaction() as conn:
+                    self._place(conn, install.missing, ready, now)
+                    conn.execute(
+                        "UPDATE installed_loras SET state = 'installed', path = ?, size_bytes = ?, installed_at = ?, error = NULL "
+                        "WHERE lora_id = ?",
+                        (install.file.path, install.file.size_bytes, now, install.lora_id),
+                    )
+        except ModelStoreError as exc:
+            self._fail_lora(install, exc.message)
+            raise
+        except OSError as exc:
+            log.exception("Installing %s failed", install.label)
+            message = f"Writing the file of {install.label} failed ({exc.strerror or exc}), so it is not installed."
+            self._fail_lora(install, message)
+            raise ModelStoreError("io_error", message) from exc
+        except Exception as exc:  # noqa: BLE001 - whatever stopped it, the install must end as failed
+            log.exception("Installing %s failed", install.label)
+            message = (
+                f"The install of {install.label} stopped with an unexpected error (details in logs/cinewright.log), so it is not installed."
+            )
+            self._fail_lora(install, message)
+            raise ModelStoreError("install_failed", message) from exc
+        finally:
+            with self._lock:
+                self._active_loras.pop(install.lora_id, None)
+                self._release([install.file])
+        return self.register_in_wan2gp()
+
+    def _fail_lora(self, install: LoraStoreInstall, message: str) -> None:
+        self.db.execute("UPDATE installed_loras SET state = 'failed', error = ? WHERE lora_id = ?", (message, install.lora_id))
+
+    def remove_lora(self, lora_id: str) -> None:
+        """Remove a LoRA, or the leftovers of its failed install, with its file and downloads.
+
+        Refuses while it is being installed or a waiting or running job on this host names it.
+        """
+        lora = self.registry.lora(lora_id)
+        name = lora.name if lora is not None else lora_id
+        with self._lock:
+            row = self.db.query_one("SELECT state FROM installed_loras WHERE lora_id = ?", (lora_id,))
+            if row is None:
+                raise ModelStoreError("not_installed", f"{name} is not installed.")
+            if lora_id in self._active_loras:
+                raise ModelStoreError("installing", f"{name} is being installed, so it was not removed.")
+            if row["state"] == "installed" and lora_id in self.loras_needed_by_jobs():
+                raise ModelStoreError("in_use", f"A queued or running job uses {name}, so it was not removed.")
+            self.db.execute("DELETE FROM installed_loras WHERE lora_id = ?", (lora_id,))
+            self._collect_garbage()
+            if lora is not None:
+                self._discard_downloads([_lora_file(self.registry, lora)])
+
     # ------------------------------------------------------------------ remove
 
     def remove(self, model_id: str, quant: str | None = None) -> list[InstallKey]:
@@ -1130,12 +1330,17 @@ class ModelStore:
     def _kept(self, extra: Iterable[PlannedFile] = ()) -> set[str]:
         """Path keys that must stay although no installed quantization references them.
 
-        The files of active installs and a switch, `extra`, and the files of the quantization of every waiting or running
-        job, with the host's text encoder variant (both while none is stored, as the default can change) and, until the
-        worker restarted after a switch, the previous one.
+        The files of active installs (LoRA installs included) and a switch, `extra`, the files of installed LoRAs, and the
+        files of the quantization of every waiting or running job, with the host's text encoder variant (both while none is
+        stored, as the default can change) and, until the worker restarted after a switch, the previous one.
         """
         keep = {key for key, count in self._reserved.items() if count > 0}
         keep.update(file.key for file in extra)
+        # Installed LoRAs: no quantization references their files, and no quota step or collection removes them.
+        keep.update(
+            row["path"].casefold()
+            for row in self.db.query("SELECT path FROM installed_loras WHERE state = 'installed' AND path IS NOT NULL")
+        )
         stored = self.stored_variant()
         current = {stored} if stored in TEXT_ENCODER_VARIANTS else set(TEXT_ENCODER_VARIANTS)
         variants = {*current, *([self._previous_variant] if self._previous_variant else [])}

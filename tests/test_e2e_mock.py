@@ -55,6 +55,7 @@ TOOLS = [
     "job_status",
     "list_capabilities",
     "list_cast",
+    "list_loras",
     "list_recipes",
     "remix_request",
     "search_library",

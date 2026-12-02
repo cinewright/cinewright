@@ -24,6 +24,7 @@ TOOLS = [
     "job_status",
     "list_capabilities",
     "list_cast",
+    "list_loras",
     "list_recipes",
     "remix_request",
     "search_library",
@@ -123,6 +124,8 @@ class FakeAPI:
             return httpx.Response(200, json={"items": [item], "next_cursor": None, "totals": {"count": 7, "size_bytes": 99}})
         if route == ("GET", "/api/v1/cast"):
             return httpx.Response(200, json=schemas.CastList(items=[]).model_dump(mode="json"))
+        if route == ("GET", "/api/v1/loras"):
+            return httpx.Response(200, json=schemas.LoraList(items=[]).model_dump(mode="json"))
         return httpx.Response(404, json={"title": "Not found", "status": 404})
 
 
@@ -181,6 +184,7 @@ async def test_each_tool_calls_its_api_route(api):
     assert fetched["content_url"] == f"http://127.0.0.1:8737/api/v1/assets/{SHA}/content"
     assert fetched["provenance"]["schema"] == "cinewright.provenance/1"
     assert await call(app, "list_cast") == {"items": []}
+    assert await call(app, "list_loras") == {"items": []}
     assert [(r.method, r.url.path) for r in api.requests] == [
         ("GET", "/api/v1/capabilities"),
         ("POST", "/api/v1/estimate"),
@@ -190,6 +194,7 @@ async def test_each_tool_calls_its_api_route(api):
         ("GET", f"/api/v1/assets/{SHA}"),
         ("GET", f"/api/v1/assets/{SHA}/content"),
         ("GET", "/api/v1/cast"),
+        ("GET", "/api/v1/loras"),
     ]
     submitted = api.requests[2]
     assert submitted.headers[CLIENT_HEADER] == "mcp"
@@ -200,6 +205,7 @@ async def test_each_tool_calls_its_api_route(api):
         "priority": "interactive",
         "data_class": "private",
         "quality": "balanced",
+        "loras": [],
         "count": 1,
     } | {"params": {**REQUEST["params"], "extra": {}}}
     assert CLIENT_HEADER not in api.requests[1].headers  # only submit creates jobs

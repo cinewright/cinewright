@@ -573,6 +573,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/loras": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Loras
+         * @description The registry's LoRAs with their install state on this computer, without those whose licence excludes `settings.country`.
+         *
+         *     A job names installed LoRAs in `loras` by id; the router then picks only models of their family.
+         */
+        get: operations["listLoras"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/loras/{lora_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove Lora
+         * @description Remove an installed LoRA, or the leftovers of its failed install, with its file.
+         *
+         *     Refused with 409 while it is being installed or a queued or running job uses it.
+         */
+        delete: operations["removeLora"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/loras/{lora_id}/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Install Lora
+         * @description Install a LoRA's hash-pinned file in the model store, in the background.
+         *
+         *     Checks first and refuses with 409 when it cannot be installed now: free disk space, the storage quota (a LoRA install
+         *     removes no model for it), an install of it in progress, the licence's country exclusions. Progress and the result
+         *     follow as `lora` events on `GET /events`; `GET /loras` holds the state.
+         */
+        post: operations["installLora"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/models": {
         parameters: {
             query?: never;
@@ -1832,6 +1900,11 @@ export interface components {
              */
             inputs?: components["schemas"]["JobInput"][];
             /**
+             * Loras
+             * @description LoRAs to apply, each once; the router picks only models of their family on a host with every one installed
+             */
+            loras?: components["schemas"]["LoraRef"][];
+            /**
              * Model
              * @description Pin a registry model; null lets the router choose
              */
@@ -1937,6 +2010,82 @@ export interface components {
              * @description `WIDTHxHEIGHT` values the model supports
              */
             resolutions?: string[];
+        };
+        /**
+         * LoraInstall
+         * @description A LoRA's new install state: download progress, the end of an install, or a removal.
+         */
+        LoraInstall: {
+            /**
+             * Downloaded Bytes
+             * @description While `downloading`: bytes downloaded so far
+             */
+            downloaded_bytes?: number | null;
+            /** @description Why the install failed (`failed`); null otherwise */
+            error?: components["schemas"]["SetupError"] | null;
+            install_state: components["schemas"]["InstallState"];
+            /** Lora Id */
+            lora_id: string;
+            /** @description While `downloading`: share of the bytes this install downloads (`phase` `download`) */
+            progress?: components["schemas"]["Progress"] | null;
+            /**
+             * Total Bytes
+             * @description While `downloading`: bytes this install downloads
+             */
+            total_bytes?: number | null;
+        };
+        /** LoraList */
+        LoraList: {
+            /** Items */
+            items: components["schemas"]["LoraSummary"][];
+        };
+        /** LoraRef */
+        LoraRef: {
+            /**
+             * Id
+             * @description A registry LoRA (`GET /loras`), installed on the host the job runs on
+             */
+            id: string;
+            /**
+             * Weight
+             * @description Strength; null takes the LoRA's `default_weight`
+             */
+            weight?: number | null;
+        };
+        /**
+         * LoraSummary
+         * @description A registry LoRA with its install state in this computer's model store.
+         */
+        LoraSummary: {
+            /** Default Weight */
+            default_weight: number;
+            /** Description */
+            description?: string | null;
+            /**
+             * Error
+             * @description Why the last install failed (`failed`), in one sentence; null otherwise
+             */
+            error?: string | null;
+            /**
+             * Family
+             * @description The `family` of the models it fits; a job with it routes only to those
+             */
+            family: string;
+            /** Id */
+            id: string;
+            install_state: components["schemas"]["InstallState"];
+            license: components["schemas"]["License"];
+            /**
+             * Models
+             * @description The registry models of that family
+             */
+            models: string[];
+            /** Name */
+            name: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Vendor */
+            vendor: string;
         };
         /**
          * MediaKind
@@ -2523,6 +2672,7 @@ export interface components {
          *     gets only those published while it is open; reload `GET /system` or `GET /models` whenever the stream opens.
          *     `engine`: progress or a state change of engine provisioning, with the engine as `GET /system` reports it.
          *     `model`: progress or a state change of a model install, also a removal or an eviction (`absent`).
+         *     `lora`: progress or a state change of a LoRA install, also a removal (`absent`).
          */
         SystemEvent: {
             /**
@@ -2533,6 +2683,8 @@ export interface components {
             /** @description For `engine`: the engine's new state, progress and error */
             engine?: components["schemas"]["EngineInfo"] | null;
             kind: components["schemas"]["SystemEventKind"];
+            /** @description For `lora`: the LoRA's new install state and progress */
+            lora?: components["schemas"]["LoraInstall"] | null;
             /** @description For `model`: the quantization's new install state and progress */
             model?: components["schemas"]["ModelInstall"] | null;
         };
@@ -2541,7 +2693,7 @@ export interface components {
          * @description Kind of a non-job event, also its SSE event name and the `SystemEvent` field that carries its payload.
          * @enum {string}
          */
-        SystemEventKind: "engine" | "model";
+        SystemEventKind: "engine" | "model" | "lora";
         /** SystemInfo */
         SystemInfo: {
             /**
@@ -2781,6 +2933,11 @@ export interface components {
             lease_expires_at: string;
             /** Lease Id */
             lease_id: string;
+            /**
+             * Loras
+             * @description LoRAs to apply, in the request's order
+             */
+            loras?: components["schemas"]["WorkerLora"][];
             /** Model Id */
             model_id: string;
             /** Negative Prompt */
@@ -2803,6 +2960,24 @@ export interface components {
              * @description Benchmarks only: the worker stops the job this many seconds after it started it and fails it with code `time_limit`
              */
             time_limit_s?: number | null;
+        };
+        /**
+         * WorkerLora
+         * @description A LoRA the job applies, resolved by the core to a file of its model store.
+         */
+        WorkerLora: {
+            /**
+             * Name
+             * @description File name in the engine's LoRA folder of the model's family; never a path or a URL
+             */
+            name: string;
+            /**
+             * Sha256
+             * @description Lowercase hex SHA-256
+             */
+            sha256: string;
+            /** Weight */
+            weight: number;
         };
         /** WorkerRegistered */
         WorkerRegistered: {
@@ -3886,7 +4061,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Server-sent events. Each message has an `event:` line with the event's kind and a `data:` line with one JSON object: a JobEvent for the job event kinds (`state`, `progress`, `preview`, `log`), a SystemEvent for the other kinds (`engine`: engine provisioning, `model`: model install progress, installs, removals and evictions). Stored job events have an `id:` line (`<job_id>:<seq>`). A stream first replays the stored events after `Last-Event-ID`; with `job_id` and without `Last-Event-ID`, the job's whole history. Previews and system events have no id and are never replayed: after its replay a stream sends the latest preview of each running job it covers once, and system events only while it is open. With `job_id` the stream carries only that job's events and ends after its final state; only a stream without `job_id` carries system events. A comment line (`: keepalive`) follows after 15 s without an event. */
+            /** @description Server-sent events. Each message has an `event:` line with the event's kind and a `data:` line with one JSON object: a JobEvent for the job event kinds (`state`, `progress`, `preview`, `log`), a SystemEvent for the other kinds (`engine`: engine provisioning, `model`: model install progress, installs, removals and evictions, `lora`: LoRA install progress, installs and removals). Stored job events have an `id:` line (`<job_id>:<seq>`). A stream first replays the stored events after `Last-Event-ID`; with `job_id` and without `Last-Event-ID`, the job's whole history. Previews and system events have no id and are never replayed: after its replay a stream sends the latest preview of each running job it covers once, and system events only while it is open. With `job_id` the stream carries only that job's events and ends after its final state; only a stream without `job_id` carries system events. A comment line (`: keepalive`) follows after 15 s without an event. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -4658,6 +4833,178 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    listLoras: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoraList"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    removeLora: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                lora_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    installLora: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                lora_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Not Implemented */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };

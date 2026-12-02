@@ -437,6 +437,11 @@ class ModelDescriptor(Contract):
     )
     source: ModelSource
     engines: list[EngineBinding] = Field(min_length=1)
+    lora_dir: str | None = Field(
+        default=None,
+        pattern=r"^[a-z0-9][a-z0-9_.]*$",
+        description="Wan2GP's LoRA folder of the model's types (its family handler's `get_lora_dir`); null when it takes no LoRAs",
+    )
 
     @model_validator(mode="after")
     def _tiers(self) -> Self:
@@ -545,6 +550,62 @@ class SharedComponent(Contract):
         return [file for file in self.files if variant is None or file.variant in (None, variant)]
 
 
+LORA_DIR = "loras"  # below the model store: Wan2GP's `loras_root`, with one folder per Wan2GP LoRA key below it
+MAX_LORA_WEIGHT = 4.0
+
+
+class LoraFile(Contract):
+    """The weights of a LoRA: one safetensors file, pinned like a shared file."""
+
+    name: str = Field(pattern=rf"^{_PATH_PART}$", description="File name in Wan2GP's LoRA folder of the family")
+    url: str
+    sha256: Sha256
+    size_bytes: int = Field(gt=0)
+
+    @field_validator("name")
+    @classmethod
+    def _safetensors_only(cls, name: str) -> str:
+        _check_path_parts(name)
+        if PurePosixPath(name).suffix.lower() != ".safetensors":
+            raise ValueError(f"{name}: LoRA weights are .safetensors files")
+        return name
+
+
+class LoraDescriptor(Contract):
+    """One LoRA in the registry, stored as YAML under `src/cinewright/registry/loras/`.
+
+    It fits every registry model of its `family`; jobs name it by `id`, never by a path.
+    """
+
+    id: ModelId = Field(description="Equals the file name without `.yaml`")
+    name: str
+    vendor: str
+    family: str = Field(description="The `family` of the registry models it fits, e.g. `Wan2.2`")
+    description: str | None = None
+    default_weight: float = Field(default=1.0, ge=-MAX_LORA_WEIGHT, le=MAX_LORA_WEIGHT, description="Weight when a job names none")
+    license: License
+    source: ModelSource
+    files: list[LoraFile] = Field(
+        min_length=1,
+        max_length=1,
+        description="The weights: one file (high/low-noise pairs of two-expert models are not supported yet)",
+    )
+
+    @model_validator(mode="after")
+    def _pinned_downloads(self) -> Self:
+        revision = self.source.revision
+        if revision is None:
+            raise ValueError("source.revision is required: hashes are read at a fixed revision")
+        if self.source.provider == "huggingface" and not re.fullmatch(r"[0-9a-f]{40}", revision):
+            raise ValueError(f"source.revision {revision!r} is not a commit")
+        for file in self.files:
+            _check_download_url(file.url, self.source.provider)
+            expected = f"https://{REGISTRY_FILE_HOSTS[self.source.provider]}/{self.source.repo}/resolve/{revision}/{file.name}"
+            if self.source.provider == "huggingface" and file.url != expected:
+                raise ValueError(f"{file.url}: expected {expected}")
+        return self
+
+
 class CalibrationResult(Contract):
     host_id: str
     model_id: ModelId
@@ -649,6 +710,26 @@ class ModelList(Contract):
     store: ModelStoreUsage | None = Field(default=None, description="Size, quota and free disk space of the model store")
 
 
+class LoraSummary(Contract):
+    """A registry LoRA with its install state in this computer's model store."""
+
+    id: ModelId
+    name: str
+    vendor: str
+    family: str = Field(description="The `family` of the models it fits; a job with it routes only to those")
+    models: list[ModelId] = Field(description="The registry models of that family")
+    description: str | None = None
+    default_weight: float
+    license: License
+    size_bytes: int
+    install_state: InstallState
+    error: str | None = Field(default=None, description="Why the last install failed (`failed`), in one sentence; null otherwise")
+
+
+class LoraList(Contract):
+    items: list[LoraSummary]
+
+
 class InstallRefusal(Problem):
     """An install refused before any byte was downloaded or removed (409); `detail` gives cause and consequence."""
 
@@ -702,6 +783,16 @@ class RecipeRef(Contract):
     version: int = Field(ge=1)
 
 
+class LoraRef(Contract):
+    id: ModelId = Field(description="A registry LoRA (`GET /loras`), installed on the host the job runs on")
+    weight: float | None = Field(
+        default=None, ge=-MAX_LORA_WEIGHT, le=MAX_LORA_WEIGHT, description="Strength; null takes the LoRA's `default_weight`"
+    )
+
+
+MAX_JOB_LORAS = 4
+
+
 class JobInput(Contract):
     sha256: Sha256 = Field(description="The input asset (uploaded with POST /assets)")
     role: InputRole = Field(description="What the input is for; phase 1 accepts `start` only")
@@ -729,6 +820,11 @@ class JobRequest(Contract):
         description="Aspect ratio: the model's listed resolution of this shape nearest the tier's pixel count; null keeps the "
         "tier's own resolution; an explicit `params.resolution` wins",
     )
+    loras: list[LoraRef] = Field(
+        default_factory=list,
+        max_length=MAX_JOB_LORAS,
+        description="LoRAs to apply, each once; the router picks only models of their family on a host with every one installed",
+    )
     count: int = Field(
         default=1,
         ge=1,
@@ -744,6 +840,15 @@ class JobRequest(Contract):
                 'each input is an object with the asset and its role, e.g. {"sha256": "<sha256>", "role": "start"}; '
                 "a bare sha256 is the shape of earlier releases"
             )
+        return value
+
+    @field_validator("loras")
+    @classmethod
+    def _loras_once(cls, value: list[LoraRef]) -> list[LoraRef]:
+        ids = [lora.id for lora in value]
+        twice = sorted({lora_id for lora_id in ids if ids.count(lora_id) > 1})
+        if twice:
+            raise ValueError(f"name each LoRA once ({', '.join(twice)} appears more than once)")
         return value
 
     @property
@@ -854,6 +959,7 @@ class SystemEventKind(StrEnum):
 
     ENGINE = "engine"
     MODEL = "model"
+    LORA = "lora"
 
 
 class ModelInstall(Contract):
@@ -870,6 +976,19 @@ class ModelInstall(Contract):
     error: SetupError | None = Field(default=None, description="Why the install failed (`failed`); null otherwise")
 
 
+class LoraInstall(Contract):
+    """A LoRA's new install state: download progress, the end of an install, or a removal."""
+
+    lora_id: ModelId
+    install_state: InstallState
+    progress: Progress | None = Field(
+        default=None, description="While `downloading`: share of the bytes this install downloads (`phase` `download`)"
+    )
+    downloaded_bytes: int | None = Field(default=None, description="While `downloading`: bytes downloaded so far")
+    total_bytes: int | None = Field(default=None, description="While `downloading`: bytes this install downloads")
+    error: SetupError | None = Field(default=None, description="Why the install failed (`failed`); null otherwise")
+
+
 class SystemEvent(Contract):
     """A non-job event of `GET /events`: the SSE event name is `kind`, the `data:` line is this object.
 
@@ -877,11 +996,13 @@ class SystemEvent(Contract):
     gets only those published while it is open; reload `GET /system` or `GET /models` whenever the stream opens.
     `engine`: progress or a state change of engine provisioning, with the engine as `GET /system` reports it.
     `model`: progress or a state change of a model install, also a removal or an eviction (`absent`).
+    `lora`: progress or a state change of a LoRA install, also a removal (`absent`).
     """
 
     kind: SystemEventKind
     engine: EngineInfo | None = Field(default=None, description="For `engine`: the engine's new state, progress and error")
     model: ModelInstall | None = Field(default=None, description="For `model`: the quantization's new install state and progress")
+    lora: LoraInstall | None = Field(default=None, description="For `lora`: the LoRA's new install state and progress")
     created_at: datetime
 
 
@@ -1379,6 +1500,17 @@ class WorkerInput(Contract):
     url: str = Field(description="Path on the core, e.g. `/api/v1/worker/inputs/<sha256>`, resolved against the worker's core URL")
 
 
+class WorkerLora(Contract):
+    """A LoRA the job applies, resolved by the core to a file of its model store."""
+
+    name: str = Field(
+        pattern=rf"^{_PATH_PART}\.safetensors$",
+        description="File name in the engine's LoRA folder of the model's family; never a path or a URL",
+    )
+    sha256: Sha256
+    weight: float = Field(ge=-MAX_LORA_WEIGHT, le=MAX_LORA_WEIGHT)
+
+
 class WorkerJob(Contract):
     job_id: str
     lease_id: str
@@ -1391,6 +1523,7 @@ class WorkerJob(Contract):
     negative_prompt: str | None = None
     inputs: list[WorkerInput] = Field(default_factory=list)
     params: JobParams
+    loras: list[WorkerLora] = Field(default_factory=list, description="LoRAs to apply, in the request's order")
     seed: int = Field(ge=0, description="Resolved seed; recorded in provenance")
     kind: JobKind = Field(
         default=JobKind.GENERATION, description="A `benchmark` completes with `measurements` instead of outputs and uploads none"

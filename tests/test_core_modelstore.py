@@ -236,6 +236,7 @@ def test_installs_z_image_int8_where_wan2gp_looks_and_merges_wgp_config(env):
         "checkpoints_paths": [str(env.root.resolve()), "ckpts", "."],
         "text_encoder_quantization": "int8",
         "save_path": "outputs",
+        "loras_root": str(env.root.resolve() / "loras"),
     }
     [row] = env.rows("SELECT * FROM installed_models")
     assert (row["model_id"], row["quant"], row["state"], row["error"]) == ("z-image-turbo", "int8", "installed", None)
@@ -1146,7 +1147,13 @@ def test_merging_wgp_config_keeps_every_other_key(tmp_path):
     )
     assert merge_wgp_config(config, store, "int8") == "updated"
     merged = json.loads(config.read_text(encoding="utf-8"))
-    assert merged == {"checkpoints_paths": [str(store.resolve()), "ckpts", "."], "profile": 4, "text_encoder_quantization": "int8"}
+    loras = str(store.resolve() / "loras")
+    assert merged == {
+        "checkpoints_paths": [str(store.resolve()), "ckpts", "."],
+        "profile": 4,
+        "text_encoder_quantization": "int8",
+        "loras_root": loras,
+    }
     assert merge_wgp_config(config, store, "int8") == "unchanged"
     assert b"\r\n" not in config.read_bytes()
 
@@ -1156,6 +1163,7 @@ def test_merging_wgp_config_keeps_every_other_key(tmp_path):
         "profile": 4,
         "checkpoints_paths": [str(store.resolve())],
         "text_encoder_quantization": "bf16",
+        "loras_root": loras,
     }
 
     for invalid in (b"[1, 2]", b'{"profile": "\xff"}'):  # not an object; not UTF-8

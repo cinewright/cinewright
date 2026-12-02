@@ -449,3 +449,15 @@ def test_no_resolve_main_url_in_registry():
     files = [path for path in sorted(REGISTRY_DIR.rglob("*")) if path.is_file()]
     assert files
     assert [path.relative_to(REGISTRY_DIR).as_posix() for path in files if "resolve/main" in path.read_text(encoding="utf-8")] == []
+
+
+# Wan2GP's LoRA folder of each MVP model type: the family handler's `get_lora_dir` at the pinned commit (wan_handler,
+# ltx2_handler, z_image_handler). Wan 2.2 I2V shares the T2V folder (`test_i2v_2_2` excludes it from `wan_i2v`).
+LORA_DIRS = {"wan-2.2-t2v-14b": "wan", "wan-2.2-i2v-14b": "wan", "ltx-2.3-distilled-22b": "ltx2", "z-image-turbo": "z_image"}
+
+
+def test_every_model_names_wan2gps_lora_folder_of_its_types():
+    registry = Registry.load()
+    assert {model.id: model.lora_dir for model in registry.all()} == LORA_DIRS
+    for lora in registry.loras():  # every bundled LoRA lands in that folder
+        assert registry.lora_path(lora).split("/")[1] in set(LORA_DIRS.values())

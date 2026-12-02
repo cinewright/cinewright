@@ -73,3 +73,5 @@ source:
 engines:
   - {engine: wan2gp, model_type: z_image, quant: bf16}
   - {engine: wan2gp, model_type: z_image, quant: int8}
+# Wan2GP LoRA folder of these model types: the family handler's get_lora_dir at the pinned commit.
+lora_dir: z_image

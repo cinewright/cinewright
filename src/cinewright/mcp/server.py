@@ -240,6 +240,10 @@ def _tool_functions(api: httpx.AsyncClient | None, public_url: str) -> list[Call
         """List the available cast entries (recurring characters)."""
         return await call("GET", "/cast")
 
+    async def list_loras() -> dict[str, Any]:
+        """List the LoRAs (style and camera add-ons) and their install state; pass installed ones to `submit` in `loras`."""
+        return await call("GET", "/loras")
+
     return [
         list_capabilities,
         estimate,
@@ -251,6 +255,7 @@ def _tool_functions(api: httpx.AsyncClient | None, public_url: str) -> list[Call
         remix_request,
         list_recipes,
         list_cast,
+        list_loras,
     ]
 
 
