@@ -1,4 +1,4 @@
-import { act, fireEvent, isInaccessible, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, isInaccessible, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
 import { ApiError, type Asset, type CapabilityEntry, type Estimate, type Job, type JobRequest, type Limits, type ModelSummary } from '../api/client';
@@ -135,6 +135,8 @@ const INPUT: Asset = {
   data_class: 'private',
   job_id: null,
   created_at: CREATED,
+  favourite: false,
+  poster: false,
   provenance: { schema: 'cinewright.provenance/1', asset: { sha256: INPUT_SHA, media_type: 'image/png', size_bytes: 2048 }, created_at: CREATED },
 };
 
@@ -147,6 +149,8 @@ function output(mediaType: string): Asset {
     data_class: 'private',
     job_id: JOB_ID,
     created_at: CREATED,
+    favourite: false,
+    poster: false,
     provenance: { schema: 'cinewright.provenance/1', asset: { sha256: OUTPUT_SHA, media_type: mediaType, size_bytes: 4096 }, created_at: CREATED },
   };
 }
@@ -339,6 +343,50 @@ describe('GenerateView', () => {
     expect(lookups(calls)).toStrictEqual([`/api/v1/assets/${OUTPUT_SHA}`]);
   });
 
+  it('starts from a Library asset: Remix fills the request that made it, with a new seed; Animate takes an image as the start', async () => {
+    const remix: JobRequest = {
+      capability: 'i2v',
+      prompt: 'Harbour at night',
+      model: null,
+      inputs: [{ sha256: INPUT_SHA, role: 'start' }],
+      params: { seed: null },
+      priority: 'interactive',
+      data_class: 'private',
+      quality: 'draft',
+      aspect: '9:16',
+      count: 1,
+    };
+    window.location.hash = `#/generate?remix=${OUTPUT_SHA}`;
+    const { calls } = renderView({
+      'GET /api/v1/capabilities': () => ({ items: [entry('i2v', LTX, LTX_NAME, LTX_LIMITS)] }),
+      'GET /api/v1/models': () => ({ items: [model(LTX, LTX_NAME, ['i2v'])] }),
+      'POST /api/v1/estimate': () => feasible(LTX),
+      [`GET /api/v1/assets/${OUTPUT_SHA}/remix-request`]: () => remix,
+      [`GET /api/v1/assets/${OUTPUT_SHA}`]: () => output('video/mp4'),
+      [`GET /api/v1/assets/${INPUT_SHA}`]: () => INPUT,
+      'POST /api/v1/jobs': (body) => job(body as JobRequest),
+    });
+    expect(await screen.findByRole('img', { name: 'Start image preview' })).toBeTruthy();
+    expect((screen.getByRole('textbox', { name: /Prompt/ }) as HTMLTextAreaElement).value).toBe('Harbour at night');
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+    await screen.findByRole('region', { name: 'Job' });
+    const submitted = calls.find((call) => call.method === 'POST' && call.path === '/api/v1/jobs')?.body as JobRequest;
+    expect(submitted).toMatchObject({ capability: 'i2v', inputs: [{ sha256: INPUT_SHA, role: 'start' }], quality: 'draft', aspect: '9:16' });
+    expect(submitted.params).toStrictEqual({ seed: null });
+    cleanup();
+
+    window.location.hash = `#/generate?animate=${INPUT_SHA}`;
+    renderView({
+      'GET /api/v1/capabilities': () => ({ items: [entry('i2v', LTX, LTX_NAME, LTX_LIMITS)] }),
+      'GET /api/v1/models': () => ({ items: [model(LTX, LTX_NAME, ['i2v'])] }),
+      'POST /api/v1/estimate': () => feasible(LTX),
+      [`GET /api/v1/assets/${INPUT_SHA}`]: () => INPUT,
+    });
+    expect(await screen.findByRole('img', { name: 'Start image preview' })).toBeTruthy();
+    expect(select('Capability').value).toBe('i2v');
+    window.location.hash = '';
+  });
+
   it('uploads the input image again when a stricter data class is chosen, also while its first upload runs', async () => {
     // The core answers with the weakest class: the view must go by the class it sent, or it would upload forever.
     const PUBLIC_INPUT: Asset = { ...INPUT, data_class: 'public' };
@@ -448,6 +496,33 @@ describe('GenerateView', () => {
     expect(within(panel).getByRole('img', { name: 'Latest preview frame' }).getAttribute('src')).toBe('data:image/jpeg;base64,/9j/4AAQ');
     expect(within(panel).queryByRole('img', { name: outputLabel('image/png') })).toBeNull();
     expect(calls.some((call) => call.path.startsWith('/api/v1/assets/'))).toBe(false);
+  });
+
+  it('offers the local alternatives of a job that ran out of memory and runs one with a click', async () => {
+    const { calls, source } = renderView({
+      'GET /api/v1/capabilities': () => ({ items: [entry('t2v', LTX, LTX_NAME, LTX_LIMITS)] }),
+      'GET /api/v1/models': () => ({ items: [model(LTX, LTX_NAME, ['t2v'])] }),
+      'POST /api/v1/estimate': () => feasible(LTX),
+      'POST /api/v1/jobs': (body) => job(body as JobRequest),
+    });
+    await screen.findByRole('option', { name: LTX_NAME });
+    enterPrompt();
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+    const panel = await screen.findByRole('region', { name: 'Job' });
+    const route = { model_id: LTX, quant: 'int8', host_id: 'local', engine: 'wan2gp', reasons: [] };
+    const alternatives = [
+      { label: 'Retry as Balanced', patch: { quality: 'balanced' }, route, eta_seconds: 110 },
+      { label: 'Shorter clip: 113 frames', patch: { params: { frames: 113 } }, route, eta_seconds: 50 },
+    ];
+    const error = { code: 'oom', message: 'Out of memory at step 3 of 8.', retryable: false, alternatives };
+    act(() => source().emit('state', event('state', 2, { state: 'failed', error })));
+
+    const retry = within(panel).getByRole('button', { name: /Retry as Balanced/ });
+    expect(retry.textContent).toBe('Retry as Balanced · 01:50');
+    fireEvent.click(within(panel).getByRole('button', { name: /Shorter clip/ }));
+    await waitFor(() => expect(calls.filter((call) => call.method === 'POST' && call.path === '/api/v1/jobs')).toHaveLength(2));
+    const [first, second] = calls.filter((call) => call.method === 'POST' && call.path === '/api/v1/jobs').map((call) => call.body as JobRequest);
+    expect(second).toStrictEqual({ ...first, params: { ...first?.params, frames: 113 } });
   });
 
   /** Submit a t2v job that runs and sends a preview frame; `routes` join the routes the form needs. */

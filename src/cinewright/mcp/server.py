@@ -42,7 +42,7 @@ from pydantic import Field
 
 from cinewright import __version__
 from cinewright.api.deps import UPLOAD_MEDIA_TYPES
-from cinewright.api.schemas import API_PREFIX, DEFAULT_PORT, DataClass, JobRequest, JobState, Sha256
+from cinewright.api.schemas import API_PREFIX, DEFAULT_PORT, DataClass, JobRequest, JobState, MediaKind, Sha256
 
 DEFAULT_PUBLIC_URL = f"http://127.0.0.1:{DEFAULT_PORT}"
 CLIENT_HEADER = "X-Cinewright-Client"
@@ -180,6 +180,31 @@ def _tool_functions(api: httpx.AsyncClient | None, public_url: str) -> list[Call
         asset = response.json()
         return {key: asset.get(key) for key in ("sha256", "media_type", "size_bytes", "data_class")}
 
+    async def search_library(
+        q: Annotated[str | None, Field(max_length=200, description="Words of the prompt; each matches as a prefix")] = None,
+        media: Annotated[MediaKind | None, Field(description="Only images, videos or audio")] = None,
+        made_by: Annotated[str | None, Field(max_length=80, description="`human` (web UI), or an agent's name")] = None,
+        favourite: Annotated[bool, Field(description="Only favourites")] = False,
+        limit: Annotated[int, Field(ge=1, le=50, description="Most results, newest first")] = 20,
+    ) -> dict[str, Any]:
+        """Search the Library by prompt words and filters, newest first: hash, media type, prompt, date and favourite."""
+        params: dict[str, Any] = {"limit": limit}
+        for key, value in (("q", q), ("media", media), ("made_by", made_by)):
+            if value:
+                params[key] = str(value)
+        if favourite:
+            params["favourite"] = "true"
+        page = await send("GET", "/assets", params=params)
+        assert page is not None
+        body = page.json()
+        keys = ("sha256", "media_type", "created_at", "favourite")
+        items = [{**{key: item.get(key) for key in keys}, "prompt": (item.get("provenance") or {}).get("prompt")} for item in body["items"]]
+        return {"items": items, "totals": body.get("totals")}
+
+    async def remix_request(sha256: Sha256) -> dict[str, Any]:
+        """The request that made an asset, with a new seed: change it if you like, then pass it to submit (Remix)."""
+        return await call("GET", f"/assets/{sha256}/remix-request")
+
     async def job_status(job_id: JobId) -> Annotated[CallToolResult, dict[str, Any]]:
         """State, progress, ETA in seconds, output hashes and error of a job; while it runs, its latest preview frame."""
         if job_id in (".", ".."):
@@ -215,7 +240,18 @@ def _tool_functions(api: httpx.AsyncClient | None, public_url: str) -> list[Call
         """List the available cast entries (recurring characters)."""
         return await call("GET", "/cast")
 
-    return [list_capabilities, estimate, submit, upload_asset, job_status, fetch_asset, list_recipes, list_cast]
+    return [
+        list_capabilities,
+        estimate,
+        submit,
+        upload_asset,
+        job_status,
+        fetch_asset,
+        search_library,
+        remix_request,
+        list_recipes,
+        list_cast,
+    ]
 
 
 def _attribution(ctx: Context | None) -> dict[str, str]:
