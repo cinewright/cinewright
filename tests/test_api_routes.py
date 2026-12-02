@@ -171,9 +171,9 @@ def test_every_route_returns_its_declared_model_or_a_problem(client):
 
 def test_not_implemented_routes_name_feature_and_phase(client):
     for method, path, feature, phase in [
-        ("POST", "/hosts", "Adding hosts", "phase 3"),
-        ("POST", "/approvals/x/approve", "Approval decisions", "phase 3"),
-        ("POST", "/approvals/x/decline", "Approval decisions", "phase 3"),
+        ("POST", "/hosts", "Adding hosts", "phase 4"),
+        ("POST", "/approvals/x/approve", "Approval decisions", "phase 4"),
+        ("POST", "/approvals/x/decline", "Approval decisions", "phase 4"),
     ]:
         problem = assert_problem(client.request(method, API + path), 501, NOT_IMPLEMENTED)
         assert (problem.model_extra["feature"], problem.model_extra["phase"]) == (feature, phase)

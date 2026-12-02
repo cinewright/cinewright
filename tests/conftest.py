@@ -75,6 +75,11 @@ TEST_IMAGE: dict[str, Any] = {
         },
     ],
     "defaults": {"steps": 4, "resolution": "512x512"},
+    "quality_tiers": {
+        "draft": {"resolution": "512x512", "steps": 2},
+        "balanced": {"resolution": "512x512"},
+        "best": {"resolution": "512x512"},
+    },
     "source": {"provider": "huggingface", "repo": "test/test-image"},
     "engines": [
         {"engine": "wan2gp", "model_type": "test_image", "quant": "bf16"},
@@ -98,6 +103,11 @@ TEST_VIDEO: dict[str, Any] = {
         }
     ],
     "defaults": {"steps": 10, "frames": 81, "fps": 16, "resolution": "832x480"},
+    "quality_tiers": {
+        "draft": {"resolution": "832x480", "steps": 5},
+        "balanced": {"resolution": "832x480"},
+        "best": {"resolution": "832x480"},
+    },
     "source": {"provider": "huggingface", "repo": "test/test-video"},
     "engines": [{"engine": "wan2gp", "model_type": "test_video", "quant": "bf16"}],
 }

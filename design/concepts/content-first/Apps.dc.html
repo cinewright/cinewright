@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Apps · Cinewright</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./content-first.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&amp;family=Geist+Mono:wght@400..600&amp;display=swap">
+<style>
+body{margin:0;background:#0f0b1a}
+a{color:#b9a0ff}a:hover{color:#f4f0fb}
+</style>
+</helmet>
+<div class="app" style="font-family: Geist, 'Segoe UI', system-ui, sans-serif; color: #ddd6ea">
+<div class="app__rail"><dc-import name="Rail" active="apps" hint-size="232px,900px"></dc-import></div>
+<main class="app__main">
+<div class="topbar">
+<label class="search"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3a8 8 0 1 0 0 16a8 8 0 1 0 0-16 M21 21l-4.3-4.3"></path></svg><input type="search" placeholder="Search apps" aria-label="Search"></label>
+<div class="topbar__end">
+<span class="t-caption">New work is</span><span class="cw-tag" data-class="private"><svg class="i i--12" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11h14v10H5z M8 11V7a4 4 0 0 1 8 0v4"></path></svg>Private</span>
+<a class="cw-btn cw-btn--ghost" href="#help"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>Help</a>
+</div>
+</div>
+<div class="view-head">
+<div><h1 class="t-title">Apps</h1><p>Ready-made workflows. Drop in your material and get a finished piece.</p></div>
+<button type="button" class="cw-btn cw-btn--secondary"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M17 8l-5-5-5 5 M12 3v12"></path></svg>Import app</button>
+</div>
+<nav class="tabs" aria-label="App groups"><a href="#" aria-current="page">All <span class="count">10</span></a><a href="#">Marketing</a><a href="#">Social</a><a href="#">Film</a><a href="#">Audio</a></nav>
+<section class="panel" style="flex-direction: row; flex-wrap: wrap; gap: 24px; align-items: center">
+<div style="flex: 1 1 480px; min-width: 0"><div class="frame frame--wide"><img src="/_blob/62d79ae067c7fb177668a6d9f8f6d8e0" alt=""><span class="frame__tl"><span class="mini">Featured</span></span><span class="frame__tc">00:15</span><div class="frame__play"><span><svg class="i i--20" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z"></path></svg></span></div></div></div>
+<div style="flex: 1 1 360px; min-width: 0; display: flex; flex-direction: column; gap: 14px">
+<h2 class="t-title">Product ad</h2>
+<p style="margin: 0">One product photo and a line of copy become a 15-second ad: three shots, music and your brand line at the end.</p>
+<dl class="kv"><dt>You bring</dt><dd>Product photo, brand line, music mood</dd><dt>You get</dt><dd>15 s video, 9:16 or 16:9</dd><dt>On this PC</dt><dd><span class="cw-status" data-state="ok"><svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="5" fill="currentColor"></circle></svg>Runs <span class="cw-status__detail">06:30</span></span></dd></dl>
+<div style="display: flex; gap: 8px"><button type="button" class="cw-btn cw-btn--primary cw-btn--lg"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z M19 3v4 M21 5h-4 M5 17v4 M7 19H3"></path></svg>Start</button><button type="button" class="cw-btn cw-btn--ghost cw-btn--lg">See the steps</button></div>
+</div>
+</section>
+<div class="grid g4">
+<a class="card" href="#"><div class="frame "><img src="/_blob/12db297da7238dce5cb5f67c6ba08e69" alt=""></div><span class="card__body" style="gap: 6px"><span class="card__name">Talking portrait</span><span class="t-caption">A photo and a script become a speaking clip.</span><span class="gen__chips"><span class="mini">Photo</span><span class="mini">Script</span></span><span class="card__row"><span class="cw-status" data-state="slow"><svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"></circle><path d="M6 1.5a4.5 4.5 0 0 1 0 9z" fill="currentColor"></path></svg>Needs a model</span><button type="button" class="cw-btn cw-btn--sm cw-btn--secondary">Install · 24 GB</button></span></span></a>
+<a class="card" href="#"><div class="frame "><img src="/_blob/8b9e65e6aa017ed7c449ad4c8b2fa88c" alt=""></div><span class="card__body" style="gap: 6px"><span class="card__name">Photo to clip</span><span class="t-caption">Any photo becomes a 5 s shot with camera motion.</span><span class="gen__chips"><span class="mini">Photo</span></span><span class="card__row"><span class="cw-status" data-state="ok"><svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="5" fill="currentColor"></circle></svg>Runs <span class="cw-status__detail">01:50</span></span></span></span></a>
+<a class="card" href="#"><div class="frame "><img src="/_blob/4304aea7e8548ab1a4e4c79a2225d363" alt=""></div><span class="card__body" style="gap: 6px"><span class="card__name">Upscale and restore</span><span class="t-caption">Sharper, cleaner, up to 4K.</span><span class="gen__chips"><span class="mini">Image or clip</span></span><span class="card__row"><span class="cw-status" data-state="ok"><svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="5" fill="currentColor"></circle></svg>Runs <span class="cw-status__detail">00:30</span></span></span></span></a>
+<a class="card" href="#"><div class="frame "><img src="/_blob/51e72f6b1ee0083156447ecd2a48e6ff" alt=""></div><span class="card__body" style="gap: 6px"><span class="card__name">Music video</span><span class="t-caption">A song becomes cuts that follow the beat.</span><span class="gen__chips"><span class="mini">Song</span><span class="mini">Mood</span></span><span class="card__row"><span class="cw-status" data-state="ok"><svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="5" fill="currentColor"></circle></svg>Runs <span class="cw-status__detail">08:10</span></span></span></span></a>
+<a class="card" href="#"><div class="frame "><img src="/_blob/9433e7793dd732b850112e85784b3312" alt=""></div><span class="card__body" style="gap: 6px"><span class="card__name">Storyboard to shots</span><span class="t-caption">A shot list or sketches become a sequence.</span><span class="gen__chips"><span class="mini">Shot list</span></span><span class="card__row"><span class="cw-status" data-state="ok"><svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="5" fill="currentColor"></circle></svg>Runs <span class="cw-status__detail">12:00</span></span></span></span></a>
+<a class="card" href="#"><div class="frame "><img src="/_blob/cec9beb951f54bbe3031c7307991b79b" alt="" style="object-position: 50% 30%"></div><span class="card__body" style="gap: 6px"><span class="card__name">Character sheet</span><span class="t-caption">One reference becomes front, side and expressions.</span><span class="gen__chips"><span class="mini">Photo</span></span><span class="card__row"><span class="cw-status" data-state="ok"><svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="5" fill="currentColor"></circle></svg>Runs <span class="cw-status__detail">02:20</span></span></span></span></a>
+<a class="card" href="#"><div class="frame "><img src="/_blob/12db297da7238dce5cb5f67c6ba08e69" alt="" style="object-position: 70% 40%"></div><span class="card__body" style="gap: 6px"><span class="card__name">Relight</span><span class="t-caption">Change the light in a photo or clip.</span><span class="gen__chips"><span class="mini">Image or clip</span></span><span class="card__row"><span class="cw-status" data-state="fail"><svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"></circle><path d="M4.2 4.2l3.6 3.6M7.8 4.2l-3.6 3.6" stroke="currentColor" stroke-width="1.5"></path></svg>Not on this PC <span class="cw-status__detail">24 GB</span></span><button type="button" class="cw-btn cw-btn--sm cw-btn--ghost">Use a host</button></span></span></a>
+<a class="card" href="#"><div class="frame "><img src="/_blob/9ff5a7f42c65b0cd868c03ae84f77162" alt=""></div><span class="card__body" style="gap: 6px"><span class="card__name">Loop for socials</span><span class="t-caption">A seamless loop, cut for 9:16.</span><span class="gen__chips"><span class="mini">Clip</span></span><span class="card__row"><span class="cw-status" data-state="ok"><svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="5" fill="currentColor"></circle></svg>Runs <span class="cw-status__detail">01:10</span></span></span></span></a>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview": {"width": 1440, "height": 1300}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

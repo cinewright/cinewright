@@ -12,7 +12,7 @@ import { DASH, formatBytes } from '../lib/format';
 import type { ApiState } from '../lib/useApi';
 import { CapabilityChip } from './DataClassTag';
 import { ErrorBanner, RetryButton } from './Feedback';
-import { bestResult } from './ModelCard';
+import { lightResult } from './ModelCard';
 import { Light, PendingLight, StatusLight } from './StatusLight';
 
 type Install = HostRecommendation['installs'][number];
@@ -148,7 +148,7 @@ export function RecommendedModels({
               <tbody>
                 {recommendation.capabilities.map((choice) => {
                   const install = recommendation.installs.find((item) => item.model_id === choice.model_id);
-                  const measured = bestResult(
+                  const measured = lightResult(
                     results.filter((r) => r.host_id === hostId && r.model_id === choice.model_id && r.quant === choice.quant),
                   );
                   return (

@@ -143,6 +143,28 @@ describe('ModelsView', () => {
     expect(storeValue('Free disk')).toBe('812.5 GB');
   });
 
+  it("lights a quantization with its balanced tier's measurement, not its best one", async () => {
+    const row = (resolution: string, status: Schemas['CalibrationStatus'], tiers: Schemas['QualityTier'][]) => ({
+      host_id: 'local',
+      model_id: 'z-image-turbo',
+      quant: 'int8',
+      resolution,
+      status,
+      engine: 'wan2gp',
+      measured_at: '2026-12-02T08:00:00Z',
+      tiers,
+    });
+    const base = zImage('installed');
+    const [quant] = base.quantizations;
+    const model: ModelSummary = {
+      ...base,
+      quantizations: [{ ...quant!, calibration: [row('720x720', 'runs', ['draft']), row('1024x1024', 'wont_run', ['balanced'])] }],
+    };
+    renderView({ models: [model], store: STORE, variant: 'int8' });
+    const light = await screen.findByRole('article', { name: 'Z-Image Turbo 6B int8' });
+    expect(within(light).getByText("Won't run")).toBeTruthy();
+  });
+
   it('says so when no quota is set and nothing is installed', async () => {
     renderView({ models: [zImage('absent')], store: { total_bytes: 0, quota_bytes: null, free_bytes: 96 * GiB }, variant: null });
 

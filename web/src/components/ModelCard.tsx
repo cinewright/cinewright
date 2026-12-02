@@ -8,9 +8,14 @@ import { Light, PendingLight, StatusLight } from './StatusLight';
 
 const RANK: Record<CalibrationStatus, number> = { runs: 0, slow: 1, wont_run: 2 };
 
-/** The best measured result of a model/quant, or undefined when it was never calibrated. */
-export function bestResult(results: CalibrationResult[] | undefined): CalibrationResult | undefined {
-  return [...(results ?? [])].sort((a, b) => RANK[a.status] - RANK[b.status])[0];
+/**
+ * The result a model/quant's light shows: the measurement of its balanced quality tier (the default jobs' resolution),
+ * else the best of its other results; undefined when it was never calibrated. The core's capability lights pick the same.
+ */
+export function lightResult(results: CalibrationResult[] | undefined): CalibrationResult | undefined {
+  const all = results ?? [];
+  const balanced = all.filter((r) => (r.tiers ?? []).includes('balanced'));
+  return [...(balanced.length > 0 ? balanced : all)].sort((a, b) => RANK[a.status] - RANK[b.status])[0];
 }
 
 function commercial(license: Schemas['License']): string {
@@ -126,7 +131,7 @@ export function ModelCard({
   controls?: InstallControls;
   recommended?: boolean;
 }) {
-  const result = bestResult(quant.calibration);
+  const result = lightResult(quant.calibration);
   const license = model.license;
   const label = `${model.name} ${quant.quant}`;
   const state = live?.install_state ?? quant.install_state;
