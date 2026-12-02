@@ -580,6 +580,8 @@ class Updater:
         self.retry_s = retry_s
         self._ready: Ready | None = None
         self._stop = threading.Event()
+        # Set by `stop` and by an install that refused the ready installer, so the thread does not sleep out a whole day.
+        self._wake = threading.Event()
         self._thread: threading.Thread | None = None
         self._check_lock = threading.Lock()  # one check at a time; `install` does not wait for it
         self._state_lock = threading.Lock()  # the ready update, the started setup and state.json
@@ -623,12 +625,21 @@ class Updater:
 
     def stop(self) -> None:
         self._stop.set()
+        self._wake.set()
         if self._thread is not None:
             self._thread.join(timeout=5)
 
     def _run(self) -> None:
         delay = self.first_delay_s
-        while not self._stop.wait(delay):
+        while True:
+            woken = self._wake.wait(delay)
+            if self._stop.is_set():
+                return
+            if woken:
+                # Install update refused the ready installer: download it again within `retry_s`, not after a day.
+                self._wake.clear()
+                delay = min(delay, self.retry_s)
+                continue
             try:
                 result = self.check()
             except Exception as exc:  # noqa: BLE001 - the update check never takes the core down
@@ -783,12 +794,14 @@ class Updater:
                 self._ready = None
                 _unlink(ready.installer)
                 detail = (
-                    f"The downloaded installer of Cinewright {version} {reason}, so it was not started. The next check downloads it again."
+                    f"The downloaded installer of Cinewright {version} {reason}, so it was not started. "
+                    "The next check, within an hour, downloads it again."
                 )
                 try:
                     self._record(UpdateCheckResult.REFUSED, detail, version)
                 except OSError:  # state.json stayed locked: the refusal still answers 409
                     log.exception("The refused installer could not be recorded in state.json")
+                self._wake.set()  # the next check comes sooner and downloads it again
                 raise Conflict(detail, code="installer_changed")
             launch = self._launch or start_installer  # resolved now, so tests can replace the module's default
             try:

@@ -1,7 +1,7 @@
 // Settings' Updates panel (#9): the running version, the last check for a newer stable release, and a ready update with
 // "Install update", which starts the verified installer's normal setup wizard.
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { api, type Schemas } from '../api/client';
 import { formatTimestamp } from '../lib/format';
@@ -21,7 +21,14 @@ const CHECK_RESULTS: Record<UpdateCheckResult, string> = {
 /** How often the panel asks again while the update check runs, so a check that finishes after Settings opened shows up. */
 const REFRESH_MS = 20_000;
 
-type Install = { kind: 'idle' } | { kind: 'starting' } | { kind: 'started'; version: string } | { kind: 'failed'; error: unknown };
+type SystemInfo = Schemas['SystemInfo'];
+
+/** `before` is the status loaded before the start; any later one carries the core's own `setup_running`. */
+type Install =
+  | { kind: 'idle' }
+  | { kind: 'starting' }
+  | { kind: 'started'; version: string; before: SystemInfo | undefined }
+  | { kind: 'failed'; error: unknown };
 
 function lastCheck(update: UpdateStatus): string {
   if (!update.last_check_at) return update.enabled ? 'Not checked yet' : 'Never';
@@ -36,6 +43,9 @@ export function UpdatePanel({ refreshMs = REFRESH_MS }: { refreshMs?: number }) 
   const update = system.data?.update;
   const enabled = update?.enabled ?? false;
   const { reload } = system;
+  // The latest loaded status, so a start compares against what was on screen when the core answered.
+  const latest = useRef(system.data);
+  latest.current = system.data;
 
   useEffect(() => {
     if (!enabled) return undefined;
@@ -47,7 +57,7 @@ export function UpdatePanel({ refreshMs = REFRESH_MS }: { refreshMs?: number }) 
     setInstall({ kind: 'starting' });
     try {
       const started = await api.installUpdate();
-      setInstall({ kind: 'started', version: started.version });
+      setInstall({ kind: 'started', version: started.version, before: latest.current });
       system.reload(); // `setup_running` keeps the button disabled, also after a reload of Settings
     } catch (error) {
       setInstall({ kind: 'failed', error });
@@ -56,6 +66,12 @@ export function UpdatePanel({ refreshMs = REFRESH_MS }: { refreshMs?: number }) 
   };
   // The core knows whether the wizard it started still runs; this survives a reload or a second tab.
   const setupRunning = update?.setup_running ?? false;
+  // Once a status loaded after the start says the wizard has ended (finished or cancelled), the core accepts another
+  // install, so the panel offers it again instead of holding on to "is starting".
+  const startedAndEnded = install.kind === 'started' && system.data !== undefined && system.data !== install.before && !setupRunning;
+  useEffect(() => {
+    if (startedAndEnded) setInstall({ kind: 'idle' });
+  }, [startedAndEnded]);
 
   return (
     <section className="panel stack" aria-labelledby="updates-title">

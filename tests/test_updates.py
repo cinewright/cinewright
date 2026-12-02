@@ -136,6 +136,13 @@ def make_updater(core: Core, github: FakeGitHub, verifier: Any = None, **kwargs:
     return updater, launched
 
 
+def stopped(updater: Updater, stop: bool) -> bool:
+    """What a fake wake event's `wait` returns: True after `stop` was called (here: when `stop` is true)."""
+    if stop:
+        updater._stop.set()
+    return stop
+
+
 # --------------------------------------------------------------------------- versions
 
 
@@ -305,9 +312,9 @@ def test_the_updater_thread_waits_a_day_after_a_release_incomplete_for_over_a_da
         def wait(self, delay: float) -> bool:
             waits.append(delay)
             clock.now += timedelta(hours=25)  # the time the thread sleeps, rounded up
-            return len(waits) > 2  # stopped during the third wait
+            return stopped(updater, len(waits) > 2)  # stopped during the third wait
 
-    updater._stop = Event()  # type: ignore[assignment]
+    updater._wake = Event()  # type: ignore[assignment]
     updater._run()
     assert waits == [15.0, 3600.0, 86400.0]  # first sight: an hour; 25 h later still incomplete: a day
 
@@ -495,12 +502,12 @@ def test_an_unexpected_error_is_recorded_as_a_failed_check(core: Core, monkeypat
     class Event:
         def wait(self, delay: float) -> bool:
             waits.append(delay)
-            return len(waits) > 1
+            return stopped(updater, len(waits) > 1)
 
     def broken() -> UpdateCheckResult:
         raise RuntimeError("bug")
 
-    updater._stop = Event()  # type: ignore[assignment]
+    updater._wake = Event()  # type: ignore[assignment]
     monkeypatch.setattr(updater, "check", broken)
     updater._run()
     assert waits == [updater.first_delay_s, updater.retry_s]
@@ -878,6 +885,44 @@ def test_install_update_refuses_a_changed_or_missing_installer(core: Core, chang
     assert reason in status.detail and "was not started" in status.detail
 
 
+def test_a_refused_installer_brings_the_next_check_forward(core: Core, monkeypatch: pytest.MonkeyPatch):
+    updater, launched, installer = ready_updater(core, first_delay_s=15.0, interval_s=86400.0, retry_s=3600.0)
+    waits: list[float] = []
+    results = iter([UpdateCheckResult.READY] * 3)
+
+    class Event:
+        flag = False
+
+        def set(self) -> None:
+            self.flag = True
+
+        def clear(self) -> None:
+            self.flag = False
+
+        def wait(self, delay: float) -> bool:
+            waits.append(delay)
+            if len(waits) == 2:  # the thread sleeps a day after the ready check; the user clicks Install update
+                installer.write_bytes(b"MZ quarantined and replaced")
+                with pytest.raises(Conflict):
+                    updater.install()
+                return self.flag
+            return stopped(updater, len(waits) > 4)
+
+    updater._wake = Event()  # type: ignore[assignment]
+    monkeypatch.setattr(updater, "check", lambda: next(results))
+    updater._run()
+    assert launched == []
+    assert waits == [15.0, 86400.0, 3600.0, 86400.0, 86400.0]  # woken: the next check runs within an hour, not a day later
+    assert "within an hour" in updater.status().detail
+
+
+def test_stop_wakes_the_updater_thread_at_once(core: Core):
+    updater, _ = make_updater(core, FakeGitHub(release_json("0.3.0")), first_delay_s=3600.0)
+    updater.start()
+    updater.stop()
+    assert updater._thread is not None and not updater._thread.is_alive()
+
+
 def test_install_update_refuses_a_changed_installer_even_when_state_json_is_locked(core: Core, monkeypatch: pytest.MonkeyPatch):
     updater, launched, installer = ready_updater(core)
     installer.write_bytes(b"MZ replaced after the check")
@@ -1108,9 +1153,9 @@ def test_the_updater_checks_at_start_then_daily_and_sooner_after_a_failure(core:
     class Event:
         def wait(self, delay: float) -> bool:
             waits.append(delay)
-            return len(waits) > 3  # stopped during the fourth wait
+            return stopped(updater, len(waits) > 3)  # stopped during the fourth wait
 
-    updater._stop = Event()  # type: ignore[assignment]
+    updater._wake = Event()  # type: ignore[assignment]
     monkeypatch.setattr(updater, "check", lambda: next(results))
     updater._run()
     assert waits == [15.0, 3600.0, 86400.0, 86400.0]

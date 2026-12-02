@@ -23,7 +23,7 @@ const READY: Schemas['SystemInfo'] = {
   },
 };
 
-const REFUSED_DETAIL = 'The downloaded installer of Cinewright 0.4.0 has changed since it was verified, so it was not started. The next check downloads it again.';
+const REFUSED_DETAIL = 'The downloaded installer of Cinewright 0.4.0 has changed since it was verified, so it was not started. The next check, within an hour, downloads it again.';
 
 describe('UpdatePanel', () => {
   it('shows the version, the last check and the ready update', async () => {
@@ -60,7 +60,14 @@ describe('UpdatePanel', () => {
   });
 
   it('starts the setup with an empty JSON body', async () => {
-    const calls = stubApi({ 'GET /api/v1/system': () => READY, 'POST /api/v1/system/update/install': () => ({ version: '0.4.0' }) });
+    let system = READY;
+    const calls = stubApi({
+      'GET /api/v1/system': () => system,
+      'POST /api/v1/system/update/install': () => {
+        system = { ...READY, update: { ...READY.update, setup_running: true } };
+        return { version: '0.4.0' };
+      },
+    });
     render(<UpdatePanel />);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Install update' }));
@@ -68,7 +75,28 @@ describe('UpdatePanel', () => {
     expect(await screen.findByText('The setup of Cinewright 0.4.0 is starting.')).toBeTruthy();
     const posts = calls.filter((call) => call.method === 'POST');
     expect(posts.map((call) => [call.path, call.body])).toStrictEqual([['/api/v1/system/update/install', {}]]);
+    await vi.waitFor(() => expect(calls.filter((call) => call.method === 'GET').length).toBe(2));
+    expect(screen.getByText('The setup of Cinewright 0.4.0 is starting.')).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Install update' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('offers Install update again once the core reports that the setup wizard was cancelled', async () => {
+    let system = READY;
+    stubApi({
+      'GET /api/v1/system': () => system,
+      'POST /api/v1/system/update/install': () => {
+        system = { ...READY, update: { ...READY.update, setup_running: true } };
+        return { version: '0.4.0' };
+      },
+    });
+    render(<UpdatePanel refreshMs={20} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Install update' }));
+    expect(await screen.findByText('The setup of Cinewright 0.4.0 is starting.')).toBeTruthy();
+    system = READY; // the user cancelled the wizard; the core no longer reports it as running
+
+    await vi.waitFor(() => expect((screen.getByRole('button', { name: 'Install update' }) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByText('The setup of Cinewright 0.4.0 is starting.')).toBeNull();
   });
 
   it('keeps Install update disabled after a reload while the setup wizard it started runs', async () => {
