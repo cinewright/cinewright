@@ -128,8 +128,9 @@ def get_asset_content(core: Core, sha256: str = ShaPath) -> FileResponse:
     responses={409: PROBLEM_RESPONSE},
 )
 def get_asset_remix_request(core: Core, sha256: str = ShaPath) -> JobRequest:
-    """The request that made the asset with a new seed and one variation, to submit as is or change first (Remix).
-    409 `not_generated` for an asset no job here made, such as an upload."""
+    """The request that made the asset with a new seed and one variation, to submit as is or change first (Remix). It names
+    the model and quantization that made the asset while both are still installed. 409 `not_generated` for an asset no
+    job here made, such as an upload."""
     return core.remix_request(sha256)
 
 

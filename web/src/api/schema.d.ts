@@ -220,8 +220,9 @@ export interface paths {
         };
         /**
          * Get Asset Remix Request
-         * @description The request that made the asset with a new seed and one variation, to submit as is or change first (Remix).
-         *     409 `not_generated` for an asset no job here made, such as an upload.
+         * @description The request that made the asset with a new seed and one variation, to submit as is or change first (Remix). It names
+         *     the model and quantization that made the asset while both are still installed. 409 `not_generated` for an asset no
+         *     job here made, such as an upload.
          */
         get: operations["getAssetRemixRequest"];
         put?: never;

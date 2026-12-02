@@ -1892,7 +1892,11 @@ class Core:
 
     def remix_request(self, sha256: str) -> JobRequest:
         """The request that made the asset, ready to submit again: same prompt, inputs with their roles, tier, aspect and
-        parameters, one variation and a new seed (the seed left open). Refused for an asset no job of this core made."""
+        parameters, one variation and a new seed (the seed left open). Refused for an asset no job of this core made.
+
+        It names the model and quantization that made the asset while both are still in the registry and installed on
+        the local host, so a remix does not move to another model or quantization because another one is loaded now
+        (#170); otherwise it keeps the request's own choice and the router picks again."""
         asset = self.get_asset(sha256)
         row = self.db.query_one("SELECT request FROM jobs WHERE id = ?", (asset.provenance.job_id,)) if asset.provenance.job_id else None
         if row is None:
@@ -1903,7 +1907,17 @@ class Core:
             )
         request = JobRequest.model_validate_json(row["request"])
         params = request.params.model_copy(update={"seed": None})
-        return request.model_copy(update={"params": params, "count": 1})
+        update: dict[str, Any] = {"params": params, "count": 1}
+        made = asset.provenance.model
+        model = self.registry.get(made.id) if made is not None else None
+        if (
+            made is not None
+            and model is not None
+            and any(q.id == made.quant for q in model.quantizations)
+            and (made.id, made.quant) in self.models.installed()
+        ):
+            update |= {"model": made.id, "quant": made.quant}
+        return request.model_copy(update=update)
 
     def asset_path(self, sha256: str) -> Path:
         if not self.blobs.exists(sha256):

@@ -6147,7 +6147,7 @@
     },
     "/api/v1/assets/{sha256}/remix-request": {
       "get": {
-        "description": "The request that made the asset with a new seed and one variation, to submit as is or change first (Remix).\n409 `not_generated` for an asset no job here made, such as an upload.",
+        "description": "The request that made the asset with a new seed and one variation, to submit as is or change first (Remix). It names\nthe model and quantization that made the asset while both are still installed. 409 `not_generated` for an asset no\njob here made, such as an upload.",
         "operationId": "getAssetRemixRequest",
         "parameters": [
           {

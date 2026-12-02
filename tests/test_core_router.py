@@ -494,10 +494,17 @@ def test_the_same_model_in_another_quantization_is_a_switch():
     assert (result.eta_seconds, result.load_seconds) == (45.0, 30.0)
 
 
-def test_the_model_the_worker_holds_never_changes_the_route():
-    """Ranking leaves the load out, so the same request takes the same route whatever ran before (#170)."""
-    times = {("local", "test-image", "bf16"): 40.0, ("local", "test-image", "Q8_0"): 40.0}
+def test_the_held_model_wins_an_otherwise_equal_choice():
+    """Owner decision (#170): of equal candidates the one a worker holds goes first, with or without a measured load."""
+    times = {("local", "test-image", "bf16"): 40.0}
     held_q8 = switch_plan(("test_image_q8", "Q8_0"), times)
-    assert (held_q8.route.quant, held_q8.eta_seconds, held_q8.load_seconds) == ("bf16", 55.0, 40.0)
+    assert (held_q8.route.quant, held_q8.eta_seconds, held_q8.load_seconds) == ("Q8_0", 15.0, None)
     assert switch_plan(("test_image", "bf16"), times).route.quant == "bf16"
-    assert switch_plan(None, {("local", "test-image", "bf16"): 40.0}).route.quant == "bf16"  # unmeasured Q8_0 gains nothing
+    assert switch_plan(None, times).route.quant == "bf16"  # nothing held: registry order; an unmeasured Q8_0 gains nothing
+
+
+def test_the_held_model_does_not_beat_a_better_calibration_status():
+    req = request(params={"steps": 6})
+    calib = [calibration(CalibrationStatus.RUNS, seconds_per_step=2.5), calibration(CalibrationStatus.SLOW, "Q8_0", seconds_per_step=2.5)]
+    args = (req, req.data_class, TEST_MODELS, [LOCAL], [holding(("test_image_q8", "Q8_0"))], calib, Settings())
+    assert plan(*args, installed={"local": EVERY_QUANT}).route.quant == "bf16"

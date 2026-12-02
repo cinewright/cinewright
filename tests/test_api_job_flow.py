@@ -503,6 +503,8 @@ def test_remix_request_rebuilds_the_request_with_a_new_seed_and_the_inputs_roles
     )
     assert body["inputs"] == [{"sha256": upload, "role": "start"}]
     assert (body["params"]["seed"], body["params"]["steps"]) == (None, 3)  # a new seed; the explicit steps stay
+    made = client.get(f"{API}/assets/{output}").json()["provenance"]["model"]
+    assert (body["model"], body["quant"]) == (made["id"], made["quant"])  # the model and quantization that made it (#170)
     assert client.post(f"{API}/estimate", json=body).status_code == 200  # ready to send as is
 
     problem = assert_problem(client.get(f"{API}/assets/{upload}/remix-request"), 409)

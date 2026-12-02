@@ -163,3 +163,32 @@ def test_a_tiny_load_time_is_stored_as_measured(two_quants):
     submit(core, "interactive", quant="bf16")
     complete(core, worker, lease(core, worker), load_seconds=0.001)
     assert load_times(core) == {"bf16": 0.001}
+
+
+# ---------------------------------------------------------------- remix keeps the model that made the asset
+
+
+def remix_of(core, worker, quant: str):
+    job_id = submit(core, "interactive", quant=quant)
+    complete(core, worker, lease(core, worker))
+    return core.remix_request(core.get_job(job_id).outputs[0])
+
+
+def test_a_remix_names_the_model_and_quantization_that_made_the_asset(two_quants):
+    """Owner decision (#170): the router prefers a loaded model, so a remix names the original's model and quantization."""
+    core, worker = two_quants
+    remix = remix_of(core, worker, "Q8_0")
+    assert (remix.model, remix.quant) == ("test-image", "Q8_0")
+    # Another model loaded now does not move the remix.
+    holds(core, worker, "test_image", "bf16")
+    assert core.estimate(remix).route.quant == "Q8_0"
+
+
+def test_a_remix_whose_quantization_is_no_longer_installed_lets_the_router_choose(two_quants):
+    core, worker = two_quants
+    job_id = submit(core, "interactive")  # the request names no quantization
+    complete(core, worker, lease(core, worker))
+    made = core.get_job(job_id)
+    core.db.execute("DELETE FROM installed_models WHERE model_id = ? AND quant = ?", ("test-image", made.route.quant))
+    remix = core.remix_request(made.outputs[0])
+    assert (remix.model, remix.quant) == (None, None)

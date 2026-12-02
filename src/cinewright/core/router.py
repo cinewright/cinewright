@@ -15,15 +15,17 @@ Pure functions over snapshots the core passes in. Check order for every candidat
    against the benchmark's (the registry default), which the reasons say. When no worker on the host that serves the
    engine model holds it in the quantization (`WorkerInfo.loaded`, from the worker's heartbeat), the worker loads it
    first: its measured load time (`load_times`, #170) is added to the ETA, or the reasons say it is not measured yet.
-   Ranking uses the runtime without the load, so the model a worker happens to hold never changes the route
+   Among candidates of equal cost, preference and calibration status, one whose model a worker holds goes first (owner
+   decision, 2026-12-02); the rest rank by the runtime without the load, so a measured load does not count against a
+   model whose load was never measured
 
 Parameters (`effective_params`, #137): explicit `params` win; then the request's quality tier (`quality_tiers`:
 resolution and steps) and aspect ratio (`aspect_resolution`); then the registry defaults. A request that names neither
 tier nor aspect gets the balanced tier, which equals the registry defaults.
 
 The first failing check is the candidate's reason. Feasible candidates are ranked by cost, the
-model's registry `preference` (higher first), calibration status and runtime (without a model load), then by registry
-order.
+model's registry `preference` (higher first), calibration status, whether a worker holds the model, and runtime (without
+a model load), then by registry order.
 
 Calibration lookup (#136): calibration measures each quality tier's resolution of a model (`quality_tiers`), so a
 request at one of those resolutions uses its row: status, peak VRAM and `seconds_per_step * steps`. A request at another
@@ -273,6 +275,7 @@ class _Candidate:
     params: JobParams | None = None
     load_seconds: float | None = None
     steps_eta: float | None = None  # the runtime without a model load, which ranks candidates
+    held: bool = False  # a serving worker holds the model in this quantization
 
 
 def plan(
@@ -395,6 +398,7 @@ def plan(
                 scale = frame_scale(params, model, request.capability)
                 steps_eta = measured.eta(params.steps, scale)
                 serving = [w for w in workers if w.host_id == host.id and w.engine == binding.engine and binding.model_type in w.models]
+                held = any(worker.loaded == (binding.model_type, quant.id) for worker in serving)
                 load, switch_reason = _model_load(serving, binding.model_type, model.id, quant.id, host.id, load_times, steps_eta)
                 eta = steps_eta + load if steps_eta is not None and load is not None else steps_eta
                 route_reasons = [
@@ -412,7 +416,7 @@ def plan(
                 order = (model_index, quant_index, host_index)
                 load_part = load if steps_eta is not None else None
                 feasible.append(
-                    _Candidate(route, cost, model.preference, status, eta, order, measured.peak_vram_mb, params, load_part, steps_eta)
+                    _Candidate(route, cost, model.preference, status, eta, order, measured.peak_vram_mb, params, load_part, steps_eta, held)
                 )
 
     if not feasible:
@@ -423,6 +427,7 @@ def plan(
             math.inf if c.cost is None else c.cost,
             -c.preference,
             _STATUS_RANK[c.status],
+            not c.held,
             math.inf if c.steps_eta is None else c.steps_eta,
             c.order,
         ),
