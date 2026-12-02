@@ -233,7 +233,16 @@ def test_t2i_job_runs_end_to_end_with_the_mock_worker(live_core: LiveCore, mock_
     assert record["model"]["file_sha256"] == [file.sha256 for file in planned]
     assert [file.shared for file in planned].count(False) == 1 and len(planned) > 1
     # Registry defaults fill what the request left open; an image records no frames or fps. The mock reports no extras.
-    assert record["params"] == {"resolution": "1024x1024", "steps": 8, "frames": None, "fps": None, "guidance": 0, "extra": None}
+    assert record["params"] == {
+        "resolution": "1024x1024",
+        "steps": 8,
+        "frames": None,
+        "fps": None,
+        "guidance": 0,
+        "extra": None,
+        "quality": "balanced",
+        "aspect": None,
+    }
     assert (record["host"]["id"], record["host"]["kind"]) == ("local", "local")
     assert record["client"]["kind"] == "ui"
 

@@ -168,10 +168,27 @@ async def test_each_tool_calls_its_api_route(api):
     submitted = api.requests[2]
     assert submitted.headers[CLIENT_HEADER] == "mcp"
     assert "authorization" not in submitted.headers and "x-cinewright-agent" not in submitted.headers  # no HTTP request here
-    assert json.loads(submitted.content) == {**REQUEST, "inputs": [], "priority": "interactive", "data_class": "private"} | {
-        "params": {**REQUEST["params"], "extra": {}}
-    }
+    assert json.loads(submitted.content) == {
+        **REQUEST,
+        "inputs": [],
+        "priority": "interactive",
+        "data_class": "private",
+        "quality": "balanced",
+    } | {"params": {**REQUEST["params"], "extra": {}}}
     assert CLIENT_HEADER not in api.requests[1].headers  # only submit creates jobs
+
+
+@pytest.mark.anyio
+async def test_estimate_asks_for_one_estimate_per_quality_tier_when_told_to(api):
+    app = make_app(api)
+    request = {**REQUEST, "quality": "draft", "aspect": "9:16"}
+    await call(app, "estimate", {"request": request, "tiers": True})
+    sent = api.requests[-1]
+    assert (sent.url.path, sent.url.params.get("tiers")) == ("/api/v1/estimate", "true")
+    body = json.loads(sent.content)
+    assert (body["quality"], body["aspect"]) == ("draft", "9:16")
+    await call(app, "estimate", {"request": REQUEST})
+    assert "tiers" not in api.requests[-1].url.params
 
 
 @pytest.mark.anyio

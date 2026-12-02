@@ -4,11 +4,22 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import pytest
 from conftest import TEST_MODELS
 
-from cinewright.api.schemas import CalibrationResult, CalibrationStatus, DataClass, HostKind, JobRequest, Limits, QualityTier, Settings
+from cinewright.api.schemas import (
+    Aspect,
+    CalibrationResult,
+    CalibrationStatus,
+    DataClass,
+    HostKind,
+    JobRequest,
+    Limits,
+    QualityTier,
+    Settings,
+)
 from cinewright.core.registry import Registry
-from cinewright.core.router import HostInfo, WorkerInfo, effective_params, geo_excluded, plan
+from cinewright.core.router import HostInfo, WorkerInfo, aspect_resolution, effective_params, geo_excluded, plan
 
 ALL = frozenset(DataClass)
 EVERY_QUANT = frozenset((m.id, q.id) for m in TEST_MODELS for q in m.quantizations)
@@ -257,8 +268,12 @@ def test_a_benchmark_row_applies_to_every_job_of_its_quantization_at_its_resolut
     # One row per host, model, quantization and resolution (#4): a measured LTX row gives every capability and clip
     # length at 1280x704 an ETA (the locked 8 steps).
     runs = ltx_benchmark_row(CalibrationStatus.RUNS, seconds_per_step=12.5)
-    for capability, params in (("t2v", {}), ("t2v", {"frames": 241}), ("t2v", {"frames": 121}), ("t2i", {}), ("i2v", {})):
+    for capability, params in (("t2v", {}), ("t2v", {"frames": 241}), ("t2i", {}), ("i2v", {})):
         assert ltx_plan(runs, capability, **params).eta_seconds == 12.5 * 8, (capability, params)
+    # A shorter clip is scaled by its frames against the benchmark's 241 (#137), and the reasons say so.
+    short = ltx_plan(runs, "t2v", frames=121)
+    assert short.eta_seconds == pytest.approx(12.5 * 8 * 121 / 241)
+    assert short.reasons[-1] == "runtime: about 50 s, scaled from the benchmark's 241 frames to 121"
 
     # The known limit of one benchmark per quantization: a `wont_run` row blocks every job at that resolution.
     oom = ltx_benchmark_row(CalibrationStatus.WONT_RUN, detail="ran out of the GPU's memory of 15.9 GB at 1280x704")
@@ -326,6 +341,42 @@ def test_a_request_without_tier_or_resolution_resolves_to_today_s_defaults_on_ev
         params = effective_params(request(capability=capability), model)
         assert (params.resolution, params.steps) == model.tier_params(QualityTier.BALANCED), model.id
         assert (params.resolution, params.steps) == (model.defaults["resolution"], model.defaults["steps"]), model.id
+
+
+@pytest.mark.parametrize("model", Registry.load().all(), ids=lambda m: m.id)
+def test_every_tier_and_aspect_resolves_to_a_listed_resolution_and_the_native_aspect_keeps_the_tier_s_own(model):
+    for tier in QualityTier:
+        base, _ = model.tier_params(tier)
+        for aspect in Aspect:
+            resolved = aspect_resolution(model, base, aspect)
+            assert resolved in model.limits.resolutions, (tier, aspect, resolved)
+            width, height = (int(n) for n in resolved.split("x"))
+            assert abs(width / height - aspect.ratio) / aspect.ratio <= 0.08, (tier, aspect, resolved)
+        assert aspect_resolution(model, base, None) == base
+    native = Aspect.SQUARE if model.id == "z-image-turbo" else Aspect.LANDSCAPE
+    assert [aspect_resolution(model, model.tier_params(t)[0], native) for t in QualityTier] == [
+        model.tier_params(t)[0] for t in QualityTier
+    ]
+
+
+def test_effective_params_take_explicit_params_then_tier_and_aspect_then_defaults():
+    wan = Registry.load().get("wan-2.2-t2v-14b")
+    draft = effective_params(request(capability="t2v", quality="draft"), wan)
+    assert (draft.resolution, draft.steps, draft.frames) == ("672x384", 20, 81)
+    portrait = effective_params(request(capability="t2v", quality="best", aspect="9:16"), wan)
+    assert (portrait.resolution, portrait.steps) == ("720x1280", 30)
+    explicit = effective_params(
+        request(capability="t2v", quality="draft", aspect="9:16", params={"resolution": "832x480", "steps": 12}), wan
+    )
+    assert (explicit.resolution, explicit.steps) == ("832x480", 12)
+
+
+def test_an_aspect_a_model_does_not_list_is_refused_with_a_reason():
+    # The test image model lists 512x512 and 1024x1024 only: no 16:9 resolution.
+    result = run(request(aspect="16:9"), workers=[worker()])
+    assert not result.feasible
+    assert "feasibility: test-image lists no 16:9 resolution near its balanced tier's 512x512" in result.reasons
+    assert run(request(aspect="1:1"), workers=[worker()]).feasible
 
 
 def test_ranking_prefers_measured_runs_over_uncalibrated():

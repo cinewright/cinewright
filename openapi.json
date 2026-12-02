@@ -248,6 +248,17 @@
         "title": "ApprovalList",
         "type": "object"
       },
+      "Aspect": {
+        "description": "Aspect ratio of a job's frame; the router picks the model's listed resolution of that shape nearest the tier's size.",
+        "enum": [
+          "16:9",
+          "9:16",
+          "1:1",
+          "21:9"
+        ],
+        "title": "Aspect",
+        "type": "string"
+      },
       "Asset": {
         "additionalProperties": false,
         "properties": {
@@ -850,6 +861,17 @@
             "title": "Feasible",
             "type": "boolean"
           },
+          "params": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobParams"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The parameters the job would run with on the route: request, quality tier and aspect resolved"
+          },
           "peak_vram_mb": {
             "anyOf": [
               {
@@ -894,6 +916,14 @@
               }
             ],
             "description": "Calibration status of the route at the job's resolution; null when not calibrated"
+          },
+          "tiers": {
+            "description": "One estimate per quality tier when asked for (`tiers=true`); empty otherwise",
+            "items": {
+              "$ref": "#/components/schemas/TierEstimate"
+            },
+            "title": "Tiers",
+            "type": "array"
           }
         },
         "required": [
@@ -1784,6 +1814,17 @@
       "JobRequest": {
         "additionalProperties": false,
         "properties": {
+          "aspect": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Aspect"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Aspect ratio: the model's listed resolution of this shape nearest the tier's pixel count; null keeps the tier's own resolution; an explicit `params.resolution` wins"
+          },
           "budget_eur": {
             "anyOf": [
               {
@@ -1863,6 +1904,11 @@
             "minLength": 1,
             "title": "Prompt",
             "type": "string"
+          },
+          "quality": {
+            "$ref": "#/components/schemas/QualityTier",
+            "default": "balanced",
+            "description": "Quality tier: the router takes resolution and steps from the model's `quality_tiers`; explicit `params` win"
           },
           "quant": {
             "anyOf": [
@@ -3044,6 +3090,17 @@
         "additionalProperties": false,
         "description": "The requested generation parameters, with the model's registry defaults filled in. The engine may still adjust\nthem, for example to a distilled model's fixed steps; a clip's frame count lies on the model's frame grid.",
         "properties": {
+          "aspect": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Aspect"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request's aspect ratio; null when it named none"
+          },
           "extra": {
             "anyOf": [
               {
@@ -3091,6 +3148,17 @@
               }
             ],
             "title": "Guidance"
+          },
+          "quality": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/QualityTier"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request's quality tier; null in records of earlier releases"
           },
           "resolution": {
             "anyOf": [
@@ -3584,6 +3652,84 @@
           "variant"
         ],
         "title": "TextEncoderSwitch",
+        "type": "object"
+      },
+      "TierEstimate": {
+        "additionalProperties": false,
+        "description": "The estimate of a request at one quality tier.",
+        "properties": {
+          "eta_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eta Seconds"
+          },
+          "feasible": {
+            "title": "Feasible",
+            "type": "boolean"
+          },
+          "params": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobParams"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "peak_vram_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peak Vram Mb"
+          },
+          "quality": {
+            "$ref": "#/components/schemas/QualityTier"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Route"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalibrationStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "quality",
+          "feasible"
+        ],
+        "title": "TierEstimate",
         "type": "object"
       },
       "TierParams": {
@@ -5012,6 +5158,20 @@
     "/api/v1/estimate": {
       "post": {
         "operationId": "estimate",
+        "parameters": [
+          {
+            "description": "Also estimate the request at each quality tier (`Estimate.tiers`)",
+            "in": "query",
+            "name": "tiers",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Also estimate the request at each quality tier (`Estimate.tiers`)",
+              "title": "Tiers",
+              "type": "boolean"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {

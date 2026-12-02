@@ -897,6 +897,12 @@ export interface components {
             /** Items */
             items: components["schemas"]["Approval"][];
         };
+        /**
+         * Aspect
+         * @description Aspect ratio of a job's frame; the router picks the model's listed resolution of that shape nearest the tier's size.
+         * @enum {string}
+         */
+        Aspect: "16:9" | "9:16" | "1:1" | "21:9";
         /** Asset */
         Asset: {
             /**
@@ -1134,6 +1140,8 @@ export interface components {
             eta_seconds?: number | null;
             /** Feasible */
             feasible: boolean;
+            /** @description The parameters the job would run with on the route: request, quality tier and aspect resolved */
+            params?: components["schemas"]["JobParams"] | null;
             /**
              * Peak Vram Mb
              * @description Peak VRAM the calibration measured at the job's resolution; null when not measured there
@@ -1149,6 +1157,11 @@ export interface components {
             route?: components["schemas"]["Route"] | null;
             /** @description Calibration status of the route at the job's resolution; null when not calibrated */
             status?: components["schemas"]["CalibrationStatus"] | null;
+            /**
+             * Tiers
+             * @description One estimate per quality tier when asked for (`tiers=true`); empty otherwise
+             */
+            tiers?: components["schemas"]["TierEstimate"][];
         };
         /**
          * EventKind
@@ -1492,6 +1505,8 @@ export interface components {
         };
         /** JobRequest */
         JobRequest: {
+            /** @description Aspect ratio: the model's listed resolution of this shape nearest the tier's pixel count; null keeps the tier's own resolution; an explicit `params.resolution` wins */
+            aspect?: components["schemas"]["Aspect"] | null;
             /** Budget Eur */
             budget_eur?: number | null;
             capability: components["schemas"]["Capability"];
@@ -1516,6 +1531,11 @@ export interface components {
             priority: components["schemas"]["Priority"];
             /** Prompt */
             prompt: string;
+            /**
+             * @description Quality tier: the router takes resolution and steps from the model's `quality_tiers`; explicit `params` win
+             * @default balanced
+             */
+            quality: components["schemas"]["QualityTier"];
             /** Quant */
             quant?: string | null;
             /** @description Phase 2; rejected with 501 until recipes exist */
@@ -1937,6 +1957,8 @@ export interface components {
          *     them, for example to a distilled model's fixed steps; a clip's frame count lies on the model's frame grid.
          */
         ProvenanceParams: {
+            /** @description The request's aspect ratio; null when it named none */
+            aspect?: components["schemas"]["Aspect"] | null;
             /**
              * Extra
              * @description The entries of `params.extra` the worker passed on to the engine as asked; null when it did not report them
@@ -1956,6 +1978,8 @@ export interface components {
             frames?: number | null;
             /** Guidance */
             guidance?: number | null;
+            /** @description The request's quality tier; null in records of earlier releases */
+            quality?: components["schemas"]["QualityTier"] | null;
             /** Resolution */
             resolution?: string | null;
             /** Steps */
@@ -2166,6 +2190,24 @@ export interface components {
              * @enum {string}
              */
             variant: "bf16" | "int8";
+        };
+        /**
+         * TierEstimate
+         * @description The estimate of a request at one quality tier.
+         */
+        TierEstimate: {
+            /** Eta Seconds */
+            eta_seconds?: number | null;
+            /** Feasible */
+            feasible: boolean;
+            params?: components["schemas"]["JobParams"] | null;
+            /** Peak Vram Mb */
+            peak_vram_mb?: number | null;
+            quality: components["schemas"]["QualityTier"];
+            /** Reasons */
+            reasons?: string[];
+            route?: components["schemas"]["Route"] | null;
+            status?: components["schemas"]["CalibrationStatus"] | null;
         };
         /**
          * TierParams
@@ -3134,7 +3176,10 @@ export interface operations {
     };
     estimate: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Also estimate the request at each quality tier (`Estimate.tiers`) */
+                tiers?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
