@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Presets · Cinewright</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./content-first.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&amp;family=Geist+Mono:wght@400..600&amp;display=swap">
+<style>
+body{margin:0;background:#0f0b1a}
+a{color:#b9a0ff}a:hover{color:#f4f0fb}
+</style>
+</helmet>
+<div class="app" style="font-family: Geist, 'Segoe UI', system-ui, sans-serif; color: #ddd6ea">
+<div class="app__rail"><dc-import name="Rail" active="presets" hint-size="232px,900px"></dc-import></div>
+<main class="app__main">
+<div class="topbar">
+<label class="search"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3a8 8 0 1 0 0 16a8 8 0 1 0 0-16 M21 21l-4.3-4.3"></path></svg><input type="search" placeholder="Search presets" aria-label="Search"></label>
+<div class="topbar__end">
+<span class="t-caption">New work is</span><span class="cw-tag" data-class="private"><svg class="i i--12" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11h14v10H5z M8 11V7a4 4 0 0 1 8 0v4"></path></svg>Private</span>
+<a class="cw-btn cw-btn--ghost" href="#help"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>Help</a>
+</div>
+</div>
+<div class="view-head">
+<div><h1 class="t-title">Presets</h1><p>Camera moves, effects and styles. Each preset is a recipe you can open and change.</p></div>
+<div style="display: flex; gap: 8px"><button type="button" class="cw-btn cw-btn--secondary"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M17 8l-5-5-5 5 M12 3v12"></path></svg>Import preset</button><button type="button" class="cw-btn cw-btn--ghost"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14 M5 12h14"></path></svg>New from recipe</button></div>
+</div>
+<nav class="tabs" aria-label="Preset groups"><a href="#" aria-current="page">Camera moves <span class="count">24</span></a><a href="#">Effects <span class="count">18</span></a><a href="#">Styles <span class="count">12</span></a><a href="#">Lighting <span class="count">9</span></a><a href="#">Transitions <span class="count">7</span></a></nav>
+<div class="topbar">
+<button type="button" class="chip" aria-pressed="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>Runs on this PC</button>
+<button type="button" class="chip"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M21 15l-5-5L5 21 M9 7a2 2 0 1 0 0 4a2 2 0 1 0 0-4"></path></svg>Works with a start frame</button>
+<button type="button" class="chip"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z M15.5 8.5a5 5 0 0 1 0 7 M19 5a10 10 0 0 1 0 14"></path></svg>With sound</button>
+<span class="topbar__end t-caption">6 presets hidden: they need more than 16 GB. <a href="#">Show them</a></span>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start">
+<div class="grid g4" style="flex: 999 1 560px; min-width: 0"><a class="card" href="#"><div class="frame "><img src="/_blob/0f77abb7d003efd69a5181c38a469df4" alt=""></div><span class="card__body"><span class="card__name">Dolly in</span><span class="card__meta">5 s · 01:50</span></span></a><a class="card" href="#" aria-pressed="true"><div class="frame "><img src="/_blob/51e72f6b1ee0083156447ecd2a48e6ff" alt=""><div class="frame__play"><span><svg class="i i--20" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z"></path></svg></span></div></div><span class="card__body"><span class="card__name">Crash zoom</span><span class="card__meta">3 s · 01:10</span></span></a><a class="card" href="#"><div class="frame "><img src="/_blob/62d79ae067c7fb177668a6d9f8f6d8e0" alt=""></div><span class="card__body"><span class="card__name">Orbit</span><span class="card__meta">5 s · 01:50</span></span></a><a class="card" href="#"><div class="frame "><img src="/_blob/8b9e65e6aa017ed7c449ad4c8b2fa88c" alt=""></div><span class="card__body"><span class="card__name">FPV drone</span><span class="card__meta">5 s · 02:05</span></span></a><a class="card" href="#"><div class="frame "><img src="/_blob/12db297da7238dce5cb5f67c6ba08e69" alt=""></div><span class="card__body"><span class="card__name">Bullet time</span><span class="card__meta">4 s · 02:40</span></span></a><a class="card" href="#"><div class="frame "><img src="/_blob/9ff5a7f42c65b0cd868c03ae84f77162" alt=""></div><span class="card__body"><span class="card__name">Handheld</span><span class="card__meta">5 s · 01:50</span></span></a><a class="card" href="#"><div class="frame "><img src="/_blob/b250f1999a3add12bc98457dcdcf41c4" alt=""></div><span class="card__body"><span class="card__name">Crane up</span><span class="card__meta">5 s · 01:50</span></span></a><a class="card" href="#"><div class="frame "><img src="/_blob/9433e7793dd732b850112e85784b3312" alt=""></div><span class="card__body"><span class="card__name">Whip pan</span><span class="card__meta">3 s · 01:10</span></span></a><a class="card" href="#"><div class="frame "><img src="/_blob/4304aea7e8548ab1a4e4c79a2225d363" alt=""></div><span class="card__body"><span class="card__name">Dolly zoom</span><span class="card__meta">4 s · 01:40</span></span></a><a class="card" href="#"><div class="frame "><img src="/_blob/0734e785190fa105ee4b0bd56143e093" alt=""></div><span class="card__body"><span class="card__name">Arc shot</span><span class="card__meta">5 s · 02:00</span></span></a><a class="card" href="#"><div class="frame "><img src="/_blob/cec9beb951f54bbe3031c7307991b79b" alt="" style="object-position: 50% 30%"></div><span class="card__body"><span class="card__name">Snorricam</span><span class="card__meta">4 s · 01:40</span></span></a><a class="card" href="#"><div class="frame "><img src="/_blob/51e72f6b1ee0083156447ecd2a48e6ff" alt="" style="object-position: 20% 60%"></div><span class="card__body"><span class="card__name">Push through</span><span class="card__meta">5 s · 02:10</span></span></a></div>
+<aside class="panel" style="flex: 0 0 360px; min-width: 0" aria-label="Crash zoom">
+<div class="frame "><img src="/_blob/51e72f6b1ee0083156447ecd2a48e6ff" alt=""><div class="frame__play"><span><svg class="i i--20" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z"></path></svg></span></div><span class="frame__tl"><span class="mini">Camera move</span></span><span class="frame__tc">00:03</span></div>
+<div><h2 class="t-title" style="font-size: 20px">Crash zoom</h2><p style="margin: 6px 0 0">A fast push into the subject that ends on a hard stop. Works best with one clear subject near the centre.</p></div>
+<dl class="kv">
+<dt>Works with</dt><dd>Text, start frame</dd>
+<dt>Length</dt><dd>3 to 5 s</dd>
+<dt>On this PC</dt><dd><span class="cw-status" data-state="ok"><svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="5" fill="currentColor"></circle></svg>Runs <span class="cw-status__detail">01:10 · 11.2 GB</span></span></dd>
+<dt>Used</dt><dd>12 times by you</dd>
+</dl>
+<div class="pick"><span class="entry__icon" style="width: 32px; height: 32px"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 2 7l10 5 10-5z M2 17l10 5 10-5 M2 12l10 5 10-5"></path></svg></span><span class="pick__text"><span class="t-label strong">Built on recipe crash-zoom</span><span class="t-value muted" style="font-size: 12px">v3 · 2 steps</span></span><a class="cw-btn cw-btn--sm cw-btn--ghost" href="#">Open</a></div>
+<div style="display: flex; gap: 8px; flex-wrap: wrap"><a class="cw-btn cw-btn--primary" href="Video.dc.html" style="flex: 1"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z M19 3v4 M21 5h-4 M5 17v4 M7 19H3"></path></svg>Use preset</a><button type="button" class="cw-btn cw-btn--secondary" style="flex: 1"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M17 8l-5-5-5 5 M12 3v12"></path></svg>Try with my image</button></div>
+</aside>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview": {"width": 1440, "height": 1160}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Create video · Cinewright</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./content-first.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&amp;family=Geist+Mono:wght@400..600&amp;display=swap">
+<style>
+body{margin:0;background:#0f0b1a}
+a{color:#b9a0ff}a:hover{color:#f4f0fb}
+</style>
+</helmet>
+<div class="app" style="font-family: Geist, 'Segoe UI', system-ui, sans-serif; color: #ddd6ea">
+<div class="app__rail"><dc-import name="Rail" active="video" hint-size="232px,900px"></dc-import></div>
+<main class="app__main">
+<div class="topbar">
+<label class="search"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3a8 8 0 1 0 0 16a8 8 0 1 0 0-16 M21 21l-4.3-4.3"></path></svg><input type="search" placeholder="Search your creations" aria-label="Search"></label>
+<div class="topbar__end">
+<span class="t-caption">New work is</span><span class="cw-tag" data-class="private"><svg class="i i--12" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11h14v10H5z M8 11V7a4 4 0 0 1 8 0v4"></path></svg>Private</span>
+<a class="cw-btn cw-btn--ghost" href="#help"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>Help</a>
+</div>
+</div>
+<div class="view-head">
+<div><h1 class="t-title">Create</h1><p>Settings on the left, results on the right. Every result can be remixed, extended or upscaled.</p></div>
+<div class="seg" role="group" aria-label="Medium"><button type="button" aria-pressed="false"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M21 15l-5-5L5 21 M9 7a2 2 0 1 0 0 4a2 2 0 1 0 0-4"></path></svg>Image</button><button type="button" aria-pressed="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8z M4 11l-.9-4a2 2 0 0 1 1.5-2.4l11.7-2.7a2 2 0 0 1 2.4 1.5l.5 2.2z M6.6 4.9l3.1 3.9 M12.4 3.6l3.1 3.9"></path></svg>Video</button><button type="button" aria-pressed="false"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13 M6 15a3 3 0 1 0 0 6a3 3 0 1 0 0-6 M18 13a3 3 0 1 0 0 6a3 3 0 1 0 0-6"></path></svg>Audio</button></div>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start">
+
+<aside class="panel" style="flex: 0 0 340px; min-width: 0" aria-label="Settings">
+<div class="field">
+<div class="field__label">Engine <span>Auto picks the best fit</span></div>
+<div class="pick"><span class="entry__icon" style="width: 32px; height: 32px"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z M19 3v4 M21 5h-4 M5 17v4 M7 19H3"></path></svg></span><span class="pick__text"><span class="t-label strong">Auto · LTX-2 2.3</span><span class="t-caption">Picked for 16:9, 5 s with sound</span></span><button type="button" class="cw-btn cw-btn--sm cw-btn--ghost">Change</button></div>
+<div><span class="cw-status" data-state="ok"><svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="5" fill="currentColor"></circle></svg>Runs here <span class="cw-status__detail">4.1 s/step</span></span></div>
+</div>
+<div class="field">
+<div class="field__label">Frames <span>Optional</span></div>
+<div class="grid g2" style="gap: 8px">
+<div class="slot"><img src="/_blob/0f77abb7d003efd69a5181c38a469df4" alt="Start frame"><span class="slot__cap">Start</span></div>
+<button type="button" class="slot"><svg class="i i--20" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14 M5 12h14"></path></svg>End frame</button>
+</div>
+</div>
+<div class="field">
+<div class="field__label">Preset <a href="Presets.dc.html" class="t-caption">Browse</a></div>
+<div class="pick"><img src="/_blob/0f77abb7d003efd69a5181c38a469df4" alt=""><span class="pick__text"><span class="t-label strong">Dolly in</span><span class="t-caption">Camera move</span></span><button type="button" class="cw-btn cw-btn--sm cw-btn--ghost cw-btn--icon" aria-label="Remove preset" title="Remove preset"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18 M6 6l12 12"></path></svg></button></div>
+</div>
+<div class="field">
+<div class="field__label">Cast <a href="Cast.dc.html" class="t-caption">Add</a></div>
+<div class="pick"><img class="sq" src="/_blob/cec9beb951f54bbe3031c7307991b79b" alt=""><span class="pick__text"><span class="t-label strong">Mara</span><span class="t-caption">Real person</span></span><span class="cw-tag" data-class="biometric"><svg class="i i--12" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2 M17 3h2a2 2 0 0 1 2 2v2 M21 17v2a2 2 0 0 1-2 2h-2 M7 21H5a2 2 0 0 1-2-2v-2 M8 14s1.5 2 4 2 4-2 4-2 M9 9h.01 M15 9h.01"></path></svg>Biometric</span></div>
+</div>
+<div class="field">
+<div class="field__label">Aspect ratio</div>
+<div class="seg seg--fill" role="group" aria-label="Aspect ratio"><button type="button" aria-pressed="true">16:9</button><button type="button" aria-pressed="false">9:16</button><button type="button" aria-pressed="false">1:1</button><button type="button" aria-pressed="false">21:9</button></div>
+</div>
+<div class="field">
+<div class="field__label">Length <span class="mono">121 frames · 24 fps</span></div>
+<div class="seg seg--fill" role="group" aria-label="Length"><button type="button" aria-pressed="false">3 s</button><button type="button" aria-pressed="true">5 s</button><button type="button" aria-pressed="false">10 s</button></div>
+</div>
+<div class="field" role="radiogroup" aria-label="Quality">
+<div class="field__label">Quality <span>Time on this PC</span></div>
+<div class="opt" role="radio" aria-checked="false" tabindex="0"><span class="opt__dot"></span><span class="opt__text"><span class="t-label strong">Draft</span><span class="t-caption">720p, for trying ideas</span></span><span class="t-value strong">00:40</span></div>
+<div class="opt" role="radio" aria-checked="true" tabindex="0"><span class="opt__dot"></span><span class="opt__text"><span class="t-label strong">Balanced</span><span class="t-caption">1080p</span></span><span class="t-value strong">01:50</span></div>
+<div class="opt" role="radio" aria-checked="false" tabindex="0"><span class="opt__dot"></span><span class="opt__text"><span class="t-label strong">Best</span><span class="t-caption">1080p, upscaled to 4K</span></span><span class="t-value strong">04:10</span></div>
+</div>
+<div class="card__row"><span style="display: flex; flex-direction: column"><span class="t-label strong">Sound</span><span class="t-caption">Ambience and effects from the prompt</span></span><button type="button" class="toggle" role="switch" aria-checked="true" aria-label="Sound"><span></span></button></div>
+<button type="button" class="disclosure"><span style="display: flex; flex-direction: column; align-items: flex-start"><span class="strong">Advanced</span><span class="t-caption">Seed, model version, host, data class</span></span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button>
+</aside>
+
+<div style="flex: 999 1 480px; min-width: 0; display: flex; flex-direction: column; gap: 16px">
+<form class="composer">
+<label style="display: block"><span style="position: absolute; left: -9999px">Prompt</span><textarea rows="2">A lighthouse keeper climbs the spiral stairs at dusk, lantern swinging, warm light on wet stone</textarea></label>
+<div class="composer__bar">
+<button type="button" class="cw-btn cw-btn--ghost"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4V2 M15 16v-2 M8 9h2 M20 9h2 M17.8 11.8 19 13 M17.8 6.2 19 5 M3 21l9-9 M12.2 6.2 11 5"></path></svg>Improve prompt</button>
+<button type="button" class="chip"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8h13v13H8z M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"></path></svg>2 variations</button>
+<div class="composer__go"><span class="estimate"><span>Ready in <b>01:50</b></span><span>Peak <b>11.8 GB</b></span></span><button type="button" class="cw-btn cw-btn--primary cw-btn--lg"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z M19 3v4 M21 5h-4 M5 17v4 M7 19H3"></path></svg>Generate</button></div>
+</div>
+</form>
+
+<div class="section__head"><h2 class="t-heading">Today</h2><div class="seg" role="group" aria-label="Filter"><button type="button" aria-pressed="true">All</button><button type="button" aria-pressed="false">Videos</button><button type="button" aria-pressed="false">Images</button><button type="button" aria-pressed="false">Favourites</button></div></div>
+
+<article class="gen">
+<div class="gen__head"><p class="prompt">A lighthouse keeper climbs the spiral stairs at dusk, lantern swinging, warm light on wet stone</p><button type="button" class="cw-btn cw-btn--sm cw-btn--ghost"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18 M6 6l12 12"></path></svg>Cancel</button></div>
+<div class="gen__chips"><span class="mini"><svg class="i i--12" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 2 7l10 5 10-5z M2 17l10 5 10-5 M2 12l10 5 10-5"></path></svg>Dolly in</span><span class="mini"><img src="/_blob/cec9beb951f54bbe3031c7307991b79b" alt="">Mara</span><span class="mini">16:9</span><span class="mini">5 s</span><span class="mini">Balanced</span></div>
+<div class="grid g2">
+<div><div class="frame frame--dim"><img src="/_blob/0f77abb7d003efd69a5181c38a469df4" alt=""><span class="frame__tl"><span class="mini">Preview · step 18</span></span></div><div style="margin-top: 8px" class="cw-progress"><span style="width: 60%"></span></div><div class="estimate" style="justify-content: space-between; margin-top: 4px"><span>Step 18 of 30</span><span><b>00:46</b> left</span></div></div>
+<div><div class="frame" style="display: grid; place-items: center"><span class="t-caption">Queued · starts after variation 1</span></div><div style="margin-top: 8px" class="cw-progress"><span style="width: 0%"></span></div><div class="estimate" style="justify-content: space-between; margin-top: 4px"><span>Waiting</span><span><b>02:36</b> left</span></div></div>
+</div>
+</article>
+
+<article class="gen">
+<div class="gen__head"><p class="prompt">Neon street in the rain, slow push-in on a cyclist</p><span class="t-caption">8 min ago</span></div>
+<div class="gen__chips"><span class="mini"><svg class="i i--12" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 2 7l10 5 10-5z M2 17l10 5 10-5 M2 12l10 5 10-5"></path></svg>Push through</span><span class="mini">16:9</span><span class="mini">10 s</span><span class="mini">Best</span></div>
+<div class="cw-banner" data-tone="fail" role="alert"><svg class="i i--20" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 21h20z M12 10v4 M12 17.5h.01"></path></svg><div class="cw-banner__text"><p class="cw-banner__title">Out of memory at step 12</p><p class="cw-banner__body">Best at 10 s needs 17.2 GB; this PC has 16 GB. Balanced fits here, or the job can move to the host atelier.</p></div><div class="cw-banner__actions"><button type="button" class="cw-btn cw-btn--sm cw-btn--secondary">Retry as Balanced</button><button type="button" class="cw-btn cw-btn--sm cw-btn--ghost">Send to atelier · €0.84</button></div></div>
+</article>
+
+<article class="gen">
+<div class="gen__head"><p class="prompt">Desert at dawn, a lone walker crests the dune, long shadow</p><span class="t-caption">21 min ago</span></div>
+<div class="gen__chips"><span class="mini"><svg class="i i--12" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 2 7l10 5 10-5z M2 17l10 5 10-5 M2 12l10 5 10-5"></path></svg>Crane up</span><span class="mini">16:9</span><span class="mini">5 s</span><span class="mini">Balanced</span></div>
+<div class="grid g2">
+<div style="display: flex; flex-direction: column; gap: 6px"><div class="frame "><img src="/_blob/b250f1999a3add12bc98457dcdcf41c4" alt=""><span class="frame__tc">00:05</span><div class="frame__play"><span><svg class="i i--20" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z"></path></svg></span></div></div><div class="card__row"><span class="t-value muted" style="font-size: 12px">01:46 · seed 2814033</span><div class="actions"><button type="button" class="cw-btn cw-btn--sm cw-btn--ghost cw-btn--icon" aria-label="Upscale" title="Upscale"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6 M9 21H3v-6 M21 3l-7 7 M3 21l7-7"></path></svg></button><button type="button" class="cw-btn cw-btn--sm cw-btn--ghost cw-btn--icon" aria-label="Extend" title="Extend"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h14 M11 6l6 6-6 6 M21 5v14"></path></svg></button><button type="button" class="cw-btn cw-btn--sm cw-btn--ghost cw-btn--icon" aria-label="Remix" title="Remix"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8 M21 3v5h-5 M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16 M8 16H3v5"></path></svg></button><button type="button" class="cw-btn cw-btn--sm cw-btn--ghost cw-btn--icon" aria-label="Download" title="Download"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3"></path></svg></button><button type="button" class="cw-btn cw-btn--sm cw-btn--ghost cw-btn--icon" aria-label="More" title="More"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01 M12 12h.01 M19 12h.01"></path></svg></button></div></div></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><div class="frame "><img src="/_blob/b250f1999a3add12bc98457dcdcf41c4" alt="" style="object-position: 70% 40%"><span class="frame__tc">00:05</span></div><div class="card__row"><span class="t-value muted" style="font-size: 12px">01:44 · seed 2814034</span><div class="actions"><button type="button" class="cw-btn cw-btn--sm cw-btn--ghost cw-btn--icon" aria-label="Upscale" title="Upscale"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6 M9 21H3v-6 M21 3l-7 7 M3 21l7-7"></path></svg></button><button type="button" class="cw-btn cw-btn--sm cw-btn--ghost cw-btn--icon" aria-label="Extend" title="Extend"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h14 M11 6l6 6-6 6 M21 5v14"></path></svg></button><button type="button" class="cw-btn cw-btn--sm cw-btn--ghost cw-btn--icon" aria-label="Remix" title="Remix"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8 M21 3v5h-5 M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16 M8 16H3v5"></path></svg></button><button type="button" class="cw-btn cw-btn--sm cw-btn--ghost cw-btn--icon" aria-label="Download" title="Download"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3"></path></svg></button><button type="button" class="cw-btn cw-btn--sm cw-btn--ghost cw-btn--icon" aria-label="More" title="More"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01 M12 12h.01 M19 12h.01"></path></svg></button></div></div></div>
+</div>
+</article>
+
+<article class="gen">
+<div class="gen__head"><p class="prompt">Studio shot of a green glass bottle on a pedestal, soft top light</p><span class="t-caption">40 min ago</span></div>
+<div class="gen__chips"><span class="mini"><svg class="i i--12" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M21 15l-5-5L5 21 M9 7a2 2 0 1 0 0 4a2 2 0 1 0 0-4"></path></svg>Image</span><span class="mini"><img src="/_blob/3d7e9a52f0bdd768c3d69899ef4acaa5" alt="">Verde bottle</span><span class="mini">1:1</span><span class="mini">4 images</span></div>
+<div class="grid g4">
+<div class="frame frame--sq"><img src="/_blob/62d79ae067c7fb177668a6d9f8f6d8e0" alt=""></div><div class="frame frame--sq"><img src="/_blob/62d79ae067c7fb177668a6d9f8f6d8e0" alt="" style="object-position: 30% 50%"></div><div class="frame frame--sq"><img src="/_blob/62d79ae067c7fb177668a6d9f8f6d8e0" alt="" style="object-position: 60% 30%"></div><div class="frame frame--sq"><img src="/_blob/62d79ae067c7fb177668a6d9f8f6d8e0" alt="" style="object-position: 45% 70%"></div>
+</div>
+<div class="actions"><button type="button" class="cw-btn cw-btn--sm cw-btn--secondary"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z"></path></svg>Animate</button><button type="button" class="cw-btn cw-btn--sm cw-btn--ghost"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6 M9 21H3v-6 M21 3l-7 7 M3 21l7-7"></path></svg>Upscale</button><button type="button" class="cw-btn cw-btn--sm cw-btn--ghost"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9 M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg>Edit</button><button type="button" class="cw-btn cw-btn--sm cw-btn--ghost"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3"></path></svg>Download all</button></div>
+</article>
+</div>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview": {"width": 1440, "height": 1720}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
