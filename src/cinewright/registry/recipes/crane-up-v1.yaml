@@ -1,0 +1,15 @@
+# Crane up version 1, kept so that its outputs remix as made. Version 2 (crane-up.yaml) replaced it: on the reference PC
+# this prompt tilted the camera up to the facade and the subject raised an arm.
+schema: cinewright.recipe/1
+id: crane-up
+version: 1
+name: Crane up
+description: The camera rises above the scene and looks down on it. Needs a start image.
+preset:
+  category: camera
+  icon: crane-up
+steps:
+  - id: clip
+    capability: i2v
+    prompt: "{prompt}, the camera cranes up, rising high above the scene"
+    inputs: [{input: start, role: start}]

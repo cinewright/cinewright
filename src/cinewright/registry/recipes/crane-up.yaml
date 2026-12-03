@@ -1,7 +1,8 @@
 # A camera-move preset (#13) by prompt alone: no LoRA, so it runs with any image-to-video model.
+# Version 2: says where the camera looks and that the subject stays still (version 1 tilted up and lost the subject).
 schema: cinewright.recipe/1
 id: crane-up
-version: 1
+version: 2
 name: Crane up
 description: The camera rises above the scene and looks down on it. Needs a start image.
 preset:
@@ -10,5 +11,5 @@ preset:
 steps:
   - id: clip
     capability: i2v
-    prompt: "{prompt}, the camera cranes up, rising high above the scene"
+    prompt: "{prompt}, crane shot, the camera rises vertically while tilting down, looking down at the subject from a high angle, the subject stays in the center of the frame and stands still"
     inputs: [{input: start, role: start}]
