@@ -27,19 +27,13 @@ Among eligible candidates, rank by:
 
 ## Workflow
 
-### 1. Gap and candidates (main agent)
+### 1. Research (model-researcher subagent)
 
-- List what the catalog offers: capabilities, sound, end frames and limits per model in `src/cinewright/registry/models/*.yaml`. Name the use case to fill.
-- Find candidates in the pinned engine: `defaults/<model_type>.json` of the Wan2GP checkout at the pinned commit (an installed engine keeps it at `%LOCALAPPDATA%\Cinewright\engines\wan2gp\<commit>\`; otherwise the GitHub archive of that commit). Note each candidate's file URLs.
-- Find the components each candidate loads: the family handler's `query_model_def` (text encoder) and `query_model_files` (VAE, tokenizers, other files), plus `preload_URLs` / `VAE_URLs` in the definition. Name the original publisher of each file, not only the engine mirror.
+Name the use case to fill (silent clips, long clips, fast drafts, a missing capability) and dispatch the `model-researcher` agent (`.claude/agents/model-researcher.md`, runs on Haiku) with it, the pinned Wan2GP commit (`src/cinewright/registry/engines.yaml`) and the catalog's current models (`src/cinewright/registry/models/*.yaml`). The agent finds the candidates in the pinned engine, the components each one loads, and their licences and facts; it reports per candidate whether each hard criterion holds.
 
-### 2. Research (model-researcher subagent)
+### 2. Recommendation (main agent to owner)
 
-Dispatch the `model-researcher` agent (`.claude/agents/model-researcher.md`, runs on Haiku) with the candidates, their files and components. Several candidates go in one brief; split into parallel briefs only for many candidates.
-
-Before recommending a candidate, verify the decisive claims yourself in the licence text: commercial use, territory, non-commercial parts. The subagent's report is a lead, not proof. If a licence is a PDF the fetch cannot read, use the Read tool on the saved file.
-
-### 3. Recommendation (main agent to owner)
+Before recommending a candidate, read the decisive points in its licence texts yourself, for the candidates you would recommend only: commercial use, territory, and non-commercial parts in any component. The subagent's report is a lead, not proof; where it says "not verified", read the source yourself (a PDF the fetch cannot decode: open the saved file with the Read tool).
 
 The owner is not a developer: write in plain language, in the owner's language, with the consequences of each choice. Present:
 
@@ -49,7 +43,7 @@ The owner is not a developer: write in plain language, in the owner's language, 
 
 Stop and wait for the owner's choice. Note that this is a summary of licence texts, not legal advice.
 
-### 4. Build (one pull request per model)
+### 3. Build (one pull request per model)
 
 Branch from `origin/main`; Conventional Commit `feat: offer <model> for <use case>`. Follow "Adding a model" in `src/cinewright/registry/README.md`, and:
 
@@ -58,9 +52,9 @@ Branch from `origin/main`; Conventional Commit `feat: offer <model> for <use cas
 - Update the lists the tests keep by hand: `MVP_MODEL_IDS`, `WAN2GP_SHARED_FILES` and `LORA_DIRS` in `tests/test_registry_data.py`, `MOCK_STAND_IN_MODELS` in `src/cinewright_worker/__main__.py`, and any test that counts the bundled models.
 - Docs: the model table in `README.md`; `ARCHITECTURE.md` when the model brings something new (a new family, a new capability).
 - Run the checks from `CLAUDE.md` (lint, `pytest -q`). Tests use fakes and the mock engine, never the network or a GPU.
-- Open the pull request; it stays unmerged until step 5 passes.
+- Open the pull request; it stays unmerged until step 4 passes.
 
-### 5. Mandatory QA through the Cinewright MCP server
+### 4. Mandatory QA through the Cinewright MCP server
 
 Run the branch's build on a PC with an NVIDIA GPU (`python scripts/build.py`, install it, start Cinewright), with the Cinewright MCP server connected to this Claude Code session. Install the model from Setup (or `POST /api/v1/models/{model_id}/install` on the local API) and let the app calibrate it if it asks.
 
