@@ -101,7 +101,7 @@ const OUTPUT_SHA = 'b'.repeat(64);
 const JOB_ID = '0193f2a4-7c1e-7b1a-9d3e-5f6a7b8c9d0e';
 
 function entry(capability: CapabilityEntry['capability'], modelId: string, modelName: string, limits: Limits): CapabilityEntry {
-  return { capability, model_id: modelId, model_name: modelName, quant: 'int8', limits, status: null, hosts: ['local'] };
+  return { capability, model_id: modelId, model_name: modelName, quant: 'int8', limits, status: null, hosts: ['local'], sound: false };
 }
 
 function model(id: string, name: string, capabilities: ModelSummary['capabilities']): ModelSummary {
@@ -600,6 +600,24 @@ describe('GenerateView', () => {
     expect(within(strip).getByText('Variation 1')).toBeTruthy();
     expect(within(strip).getByText('Variation 2')).toBeTruthy();
     expect(calls.some((call) => call.path === '/api/v1/jobs' && call.method === 'GET' && call.query?.generation_id === JOB_ID)).toBe(true);
+  });
+
+  it('asks for sound with the clip and shows whether the routed clip has sound', async () => {
+    const { calls } = renderView({
+      'GET /api/v1/capabilities': () => ({ items: [entry('t2v', LTX, LTX_NAME, LTX_LIMITS)] }),
+      'GET /api/v1/models': () => ({ items: [model(LTX, LTX_NAME, ['t2v'])] }),
+      'POST /api/v1/estimate': () => ({ ...feasible(LTX), params: { audio: true } }),
+    });
+    await screen.findByRole('option', { name: LTX_NAME });
+    enterPrompt();
+    const sound = screen.getByRole('group', { name: 'Sound' });
+    expect(within(sound).getByRole('button', { name: 'Model' }).getAttribute('aria-pressed')).toBe('true');
+    await waitFor(() => expect(screen.getByText('With sound', { selector: 'dd' })).toBeTruthy());
+    expect(estimates(calls).at(-1)?.params).not.toHaveProperty('audio');
+    fireEvent.click(within(sound).getByRole('button', { name: 'With sound' }));
+    await waitFor(() => expect(estimates(calls).at(-1)?.params).toMatchObject({ audio: true }));
+    fireEvent.click(within(sound).getByRole('button', { name: 'Silent' }));
+    await waitFor(() => expect(estimates(calls).at(-1)?.params).toMatchObject({ audio: false }));
   });
 
   /** Submit a t2v job that runs and sends a preview frame; `routes` join the routes the form needs. */

@@ -711,6 +711,12 @@
             "title": "Quant",
             "type": "string"
           },
+          "sound": {
+            "default": false,
+            "description": "A clip of this capability carries a soundtrack (`params.audio`, #149)",
+            "title": "Sound",
+            "type": "boolean"
+          },
           "status": {
             "anyOf": [
               {
@@ -2121,6 +2127,18 @@
       "JobParams": {
         "additionalProperties": false,
         "properties": {
+          "audio": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sound with the clip (#149): true runs t2v or i2v on a model whose clips carry a soundtrack (LTX-2), false on one whose clips are silent; null lets the model decide. A model with sound always adds it, so false excludes it. The job's and the estimate's `params` say what the clip gets",
+            "title": "Audio"
+          },
           "duration_s": {
             "anyOf": [
               {

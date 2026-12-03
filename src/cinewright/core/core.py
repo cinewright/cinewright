@@ -779,6 +779,7 @@ class Core:
                             limits=model.limits,
                             status=status,
                             hosts=allowed,
+                            sound=model.sound and capability not in router.IMAGE_CAPABILITIES,
                         )
                     )
         return CapabilityList(items=items)

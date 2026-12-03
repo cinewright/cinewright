@@ -437,6 +437,11 @@ class ModelDescriptor(Contract):
     )
     source: ModelSource
     engines: list[EngineBinding] = Field(min_length=1)
+    sound: bool = Field(
+        default=False,
+        description="Its clips carry a soundtrack the engine generates with the video, always (#149); the engine has no "
+        "setting to leave it out",
+    )
     lora_dir: str | None = Field(
         default=None,
         pattern=r"^[a-z0-9][a-z0-9_.]*$",
@@ -758,6 +763,7 @@ class CapabilityEntry(Contract):
     limits: Limits
     status: CalibrationStatus | None = Field(description="null = not calibrated on any host")
     hosts: list[str] = Field(default_factory=list, description="Hosts whose policy and calibration allow it")
+    sound: bool = Field(default=False, description="A clip of this capability carries a soundtrack (`params.audio`, #149)")
 
 
 class CapabilityList(Contract):
@@ -775,6 +781,12 @@ class JobParams(Contract):
     steps: int | None = Field(default=None, ge=1, le=200)
     seed: int | None = Field(default=None, ge=0, description="null = random, resolved by the core and recorded")
     guidance: float | None = Field(default=None, ge=0)
+    audio: bool | None = Field(
+        default=None,
+        description="Sound with the clip (#149): true runs t2v or i2v on a model whose clips carry a soundtrack (LTX-2), false "
+        "on one whose clips are silent; null lets the model decide. A model with sound always adds it, so false excludes it. "
+        "The job's and the estimate's `params` say what the clip gets",
+    )
     extra: dict[str, Any] = Field(default_factory=dict, description="Model-specific parameters from the registry")
 
 

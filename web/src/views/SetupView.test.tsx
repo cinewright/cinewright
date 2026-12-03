@@ -174,6 +174,7 @@ const Z_IMAGE: CapabilityEntry = {
   limits: { resolutions: ['1024x1024'] },
   status: null,
   hosts: ['local'],
+  sound: false,
 };
 const MEASURED: CalibrationResult = {
   host_id: 'local',
