@@ -58,7 +58,7 @@ def test_a_recipe_reads_into_steps_with_parameters_and_a_result():
     values = recipe.values({"motion": "fast dolly"})
     assert values == {"motion": "fast dolly", "frames": 33}
     assert recipe.step_prompt(clip, "a lighthouse", values) == "a lighthouse, fast dolly"
-    assert recipe.step_negative_prompt(clip, values) == "blurry, fast dolly too fast"
+    assert recipe.step_negative_prompt(clip, "a lighthouse", values) == "blurry, fast dolly too fast"
     params = recipe.step_params(clip, values)
     assert (params.frames, params.steps) == (33, 4)
     assert recipe.step_prompt(recipe.steps[0], "a lighthouse", values) == "a lighthouse"  # the default prompt is {prompt}

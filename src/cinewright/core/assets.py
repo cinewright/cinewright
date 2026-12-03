@@ -36,6 +36,7 @@ from cinewright.api.schemas import (
     ProvenanceParams,
     ProvenanceParent,
     QualityTier,
+    RecipeRef,
     Route,
 )
 from cinewright.core.clock import from_iso, to_iso
@@ -215,6 +216,7 @@ def output_provenance(
     asset: ProvenanceAsset,
     job_id: str,
     request: JobRequest,
+    recipe: RecipeRef | None = None,
     route: Route,
     model: ModelDescriptor | None,
     file_sha256: Sequence[str],
@@ -240,7 +242,7 @@ def output_provenance(
             engine_version=engine_version,
             file_sha256=list(file_sha256),
         ),
-        recipe=request.recipe,
+        recipe=recipe if recipe is not None else request.recipe,
         prompt=request.prompt,
         negative_prompt=request.negative_prompt,
         seed=seed,

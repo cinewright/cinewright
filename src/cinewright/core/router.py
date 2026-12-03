@@ -291,6 +291,7 @@ def plan(
     loras: Sequence[LoraDescriptor] = (),
     installed_loras: Mapping[str, Set[str]] | None = None,
     load_times: Mapping[tuple[str, str, str], float] | None = None,
+    prefer_held: bool = True,
 ) -> Plan:
     """Choose a route for `request`; `data_class` is the strictest class of the request and its inputs.
 
@@ -298,7 +299,8 @@ def plan(
     not checked: the core knows only the local model store (remote hosts follow with #17 and #18). `loras` are the
     registry entries of the request's LoRAs, which the core resolved, and `installed_loras` maps a host id to the LoRA
     ids installed on it, again checked only for the hosts it names. `load_times` maps (host id, model id, quantization) to
-    the seconds the latest load of that model took on the host.
+    the seconds the latest load of that model took on the host. Without `prefer_held` the model a worker holds does not
+    break ties (recipe steps, #12: the same recipe picks the same route whatever ran before).
     """
     installed_loras = installed_loras or {}
     load_times = load_times or {}
@@ -427,7 +429,7 @@ def plan(
             math.inf if c.cost is None else c.cost,
             -c.preference,
             _STATUS_RANK[c.status],
-            not c.held,
+            prefer_held and not c.held,
             math.inf if c.steps_eta is None else c.steps_eta,
             c.order,
         ),

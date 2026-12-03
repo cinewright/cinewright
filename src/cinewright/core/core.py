@@ -81,6 +81,7 @@ from cinewright.api.schemas import (
     JobError,
     JobEvent,
     JobFailure,
+    JobInput,
     JobKind,
     JobList,
     JobPreview,
@@ -112,6 +113,7 @@ from cinewright.api.schemas import (
     QualityTier,
     QuotaEviction,
     RecipeList,
+    RecipeRef,
     RecommendationList,
     Route,
     Settings,
@@ -166,9 +168,18 @@ from cinewright.core.modelstore import (
 )
 from cinewright.core.provisioning import ENGINE_ID as WAN2GP
 from cinewright.core.provisioning import EngineProvisioner, ProvisioningStatus, bundled_uv
-from cinewright.core.recipes import Recipes
+from cinewright.core.recipes import MAX_STEPS, Recipe, RecipeError, Recipes, RecipeStep
 from cinewright.core.registry import Registry
-from cinewright.core.scheduler import ACTIVE_STATES, LEASE_SECONDS, PREEMPTED, Scheduler, Tx, WorkerRecord, transition
+from cinewright.core.scheduler import (
+    ACTIVE_STATES,
+    LEASE_SECONDS,
+    PREEMPTED,
+    Scheduler,
+    Tx,
+    WorkerRecord,
+    end_waiting_steps,
+    transition,
+)
 from cinewright.core.supervisor import WorkerLaunch, WorkerSupervisor
 from cinewright.core.updates import Updater, read_status
 from cinewright.db.database import Database
@@ -473,6 +484,7 @@ class Core:
                     broadcast=lambda job_id, kind, data: published.append(EventLog.live(conn, job_id, kind, data, now)),
                 )
                 yield tx
+                end_waiting_steps(tx)  # recipe steps that wait for a step that ended unsuccessfully end too
                 for job_id in tx.unsuccessful:
                     self._drop_unrecorded_outputs(conn, job_id)
             for change in tx.after_commit:  # committed; the event log's lock still serializes them with other transactions
@@ -1459,9 +1471,8 @@ class Core:
             classes.append(DataClass(row["data_class"]))
         return router.strictest(classes)
 
-    def _plan(self, request: JobRequest) -> tuple[router.Plan, DataClass]:
-        if request.recipe is not None:
-            raise NotImplementedFeature("Recipes", "phase 2")
+    def _plan(self, request: JobRequest, prefer_held: bool = True) -> tuple[router.Plan, DataClass]:
+        """Route one request; a request that runs a recipe goes through `_recipe_steps` first."""
         later = sorted({item.role.value for item in request.inputs if item.role != InputRole.START})
         if later:
             raise NotImplementedFeature(f"Inputs with the role {' and '.join(later)}", "phase 2")
@@ -1481,11 +1492,161 @@ class Core:
             loras=loras,
             installed_loras={LOCAL_HOST_ID: self.models.installed_loras()},
             load_times=self._load_times(),
+            prefer_held=prefer_held,
         )
         return plan, data_class
 
+    def _recipe_steps(self, request: JobRequest) -> tuple[Recipe, list[tuple[RecipeStep, JobRequest]], DataClass]:
+        """The recipe a request runs and one plain request per step, in the recipe's order (#12).
+
+        Each step request takes the step's prompt template, model pin, parameters and LoRAs, the request's priority, the
+        strictest data class of the request and its inputs (so every output carries it), and the request's quality tier
+        and aspect ratio where the step names none. Inputs from other steps join a step's request once those steps
+        succeeded (`_fill_waiting_steps`).
+        """
+        assert request.recipe is not None
+        ref = request.recipe
+        recipe = self.recipes.get(ref.id, ref.version)
+        if recipe is None:
+            raise NotFound(f"Recipe {ref.id} version {ref.version} does not exist; GET /recipes lists the recipes.")
+        output = recipe.output_step
+        if request.capability != output.capability:
+            raise Invalid(f"Recipe {recipe.id} makes {output.capability} (its step {output.id}); send capability {output.capability}.")
+        if request.count != 1:
+            raise Invalid("A recipe runs once per request; send count 1.")
+        if request.model is not None or request.quant is not None or request.loras:
+            raise Invalid("A recipe's steps choose their models and LoRAs; send no model, quant or loras with a recipe.")
+        if set(request.params.model_dump(exclude_defaults=True)) - {"seed"}:
+            raise Invalid("With a recipe, params sets only seed; set the recipe's parameters in recipe.params.")
+        sent = sorted(item.role.value for item in request.inputs)
+        wanted = sorted(role.value for role in recipe.request_inputs)
+        if sent != wanted:
+            raise Invalid(
+                f"Recipe {recipe.id} takes inputs with the roles {', '.join(wanted) or 'none'}; "
+                f"this request sends {', '.join(sent) or 'none'}."
+            )
+        later = sorted({item.role.value for step in recipe.steps for item in step.inputs if item.role != InputRole.START})
+        if later:
+            raise NotImplementedFeature(f"Inputs with the role {' and '.join(later)}", "phase 2")
+        try:
+            values = recipe.values(ref.params)
+        except RecipeError as exc:
+            raise Invalid(str(exc)) from None
+        data_class = self._data_class(request)
+        given = {item.role: item.sha256 for item in request.inputs}
+        steps = []
+        for step in recipe.steps:
+            try:
+                step_request = JobRequest(
+                    capability=step.capability,
+                    prompt=recipe.step_prompt(step, request.prompt, values),
+                    negative_prompt=recipe.step_negative_prompt(step, request.prompt, values) or request.negative_prompt,
+                    inputs=[JobInput(sha256=given[item.input], role=item.role) for item in step.inputs if item.input is not None],
+                    params=recipe.step_params(step, values),
+                    model=step.model,
+                    quant=step.quant,
+                    priority=request.priority,
+                    data_class=data_class,
+                    quality=step.quality or request.quality,
+                    aspect=step.aspect if step.aspect is not None else request.aspect,
+                    loras=list(step.loras),
+                )
+            except ValidationError as exc:
+                raise Invalid(f"Step {step.id} of recipe {recipe.id}: {exc.errors()[0]['msg']}.") from None
+            steps.append((step, step_request))
+        return recipe, steps, data_class
+
+    def _estimate_recipe(self, request: JobRequest) -> Estimate:
+        """A recipe's estimate: its steps run one after another, so their times and costs add up. The route, parameters
+        and quality are the output step's; each reason names its step. The load of each step counts against the model
+        workers hold now, not against the step before it."""
+        recipe, steps, _ = self._recipe_steps(request)
+        plans = [(step, self._plan(step_request, prefer_held=False)[0]) for step, step_request in steps]
+        output = next(plan for step, plan in plans if step.id == recipe.output_step.id)
+        etas = [plan.eta_seconds for _, plan in plans]
+        costs = [plan.cost_eur for _, plan in plans]
+        loads = [plan.load_seconds for _, plan in plans if plan.load_seconds is not None]
+        peaks = [plan.peak_vram_mb for _, plan in plans if plan.peak_vram_mb is not None]
+        statuses = [plan.status for _, plan in plans]
+        feasible = all(plan.feasible for _, plan in plans)
+        return Estimate(
+            feasible=feasible,
+            route=output.route if feasible else None,
+            eta_seconds=sum(eta for eta in etas if eta is not None) if feasible and None not in etas else None,
+            load_seconds=sum(loads) if loads else None,
+            peak_vram_mb=max(peaks) if peaks else None,
+            status=max(statuses, key=_STATUS_RANK.__getitem__) if None not in statuses else None,  # type: ignore[arg-type]
+            params=output.params,
+            cost_eur=sum(cost for cost in costs if cost is not None) if None not in costs else None,
+            requires_approval=any(plan.requires_approval for _, plan in plans),
+            reasons=[f"step {step.id}: {reason}" for step, plan in plans for reason in plan.reasons],
+        )
+
+    def _queue_recipe(self, request: JobRequest, client: ClientKind, agent: str | None) -> str:
+        """Route every step of the recipe and store one job per step under one generation id; returns the output step's job.
+
+        Step i runs with the resolved seed plus i, and its variation is i. A step that uses another step's output waits in
+        `queued` until that step succeeded (`job_needs`). All steps are routed now, so the model store keeps each one's
+        quantization installed while the run waits.
+        """
+        recipe, steps, data_class = self._recipe_steps(request)
+        plans = []
+        for step, step_request in steps:
+            plan, _ = self._plan(step_request, prefer_held=False)
+            if plan.route is None:
+                raise Infeasible(
+                    f"No model and host can run step {step.id} of recipe {recipe.id}; the reasons list each candidate.", plan.reasons
+                )
+            plans.append(plan)
+        costs = [plan.cost_eur for plan in plans]
+        if request.budget_eur is not None and (None in costs or sum(c for c in costs if c is not None) > request.budget_eur):
+            raise Infeasible(
+                f"The steps of recipe {recipe.id} cost more than the budget of €{request.budget_eur:.2f}, or their cost is unknown."
+            )
+        base_seed = request.params.seed if request.params.seed is not None else secrets.randbelow(2**31 - MAX_STEPS)
+        for index, ((_, step_request), plan) in enumerate(zip(steps, plans, strict=True)):
+            assert plan.route is not None
+            router.effective_params(step_request, self._require_model(plan.route.model_id), base_seed + index)
+        job_ids = [uuid4().hex for _ in steps]
+        index_of = {step.id: index for index, (step, _) in enumerate(steps)}
+        with self._tx() as tx:
+            for sha256 in dict.fromkeys(request.input_hashes):  # an input deleted since the plan checked it (`delete_asset`)
+                if tx.conn.execute("SELECT 1 FROM assets WHERE sha256 = ?", (sha256,)).fetchone() is None:
+                    raise Invalid(f"Input asset {sha256} does not exist; upload it first.")
+            agent_id = self._agent_id(tx, agent) if agent else None
+            for index, ((step, step_request), plan) in enumerate(zip(steps, plans, strict=True)):
+                job_id = job_ids[index]
+                self._insert_variation(tx, job_id, job_ids[0], index, step_request, plan, data_class, base_seed + index, client, agent_id)
+                tx.conn.execute("UPDATE jobs SET step = ?, recipe = ? WHERE id = ?", (step.id, request.recipe.model_dump_json(), job_id))
+                for item in step.inputs:
+                    if item.step is not None:
+                        tx.conn.execute(
+                            "INSERT INTO job_needs (job_id, role, needs_job_id) VALUES (?, ?, ?)",
+                            (job_id, item.role.value, job_ids[index_of[item.step]]),
+                        )
+        return job_ids[index_of[recipe.output_step.id]]
+
+    @staticmethod
+    def _fill_waiting_steps(tx: Tx, job_id: str, sha256: str) -> None:
+        """Give the recipe steps that use this job's output its first output (`sha256`) as the input of their role."""
+        rows = tx.conn.execute("SELECT job_id, role FROM job_needs WHERE needs_job_id = ?", (job_id,)).fetchall()
+        for row in rows:
+            stored = JobRequest.model_validate_json(
+                tx.conn.execute("SELECT request FROM jobs WHERE id = ?", (row["job_id"],)).fetchone()[0]
+            )
+            inputs = [*stored.inputs, JobInput(sha256=sha256, role=InputRole(row["role"]))]
+            tx.conn.execute(
+                "UPDATE jobs SET request = ? WHERE id = ?", (stored.model_copy(update={"inputs": inputs}).model_dump_json(), row["job_id"])
+            )
+        if rows:
+            tx.wake_workers = True
+
     def estimate(self, request: JobRequest, tiers: bool = False) -> Estimate:
-        """The request's estimate; with `tiers`, also one per quality tier (the request at that tier, all else equal)."""
+        """The request's estimate; with `tiers`, also one per quality tier (the request at that tier, all else equal).
+
+        A request that runs a recipe gets the estimate of all its steps and no tiers (`_estimate_recipe`)."""
+        if request.recipe is not None:
+            return self._estimate_recipe(request)
         plan, _ = self._plan(request)
         per_tier = []
         if tiers:
@@ -1575,9 +1736,13 @@ class Core:
         return half if half < frames else None
 
     def submit_job(self, request: JobRequest, client: ClientKind, agent: str | None) -> Job:
-        """Queue the request's jobs, one per variation (`count`), and return the first; the others share its generation."""
+        """Queue the request's jobs, one per variation (`count`), and return the first; the others share its generation.
+
+        A request that runs a recipe queues one job per step instead and returns the output step's job (`_queue_recipe`)."""
         # Store lock before the transaction: no removal or eviction takes the routed quantization away until it is queued.
         with self.models.routing():
+            if request.recipe is not None:
+                return self.get_job(self._queue_recipe(request, client, agent))
             job_ids = self._queue_job(request, client, agent)
         return self.get_job(job_ids[0])
 
@@ -1699,6 +1864,8 @@ class Core:
             created_at=from_iso(row["created_at"]),
             started_at=from_iso(row["started_at"]),
             finished_at=from_iso(row["finished_at"]),
+            recipe=RecipeRef.model_validate_json(row["recipe"]) if row["recipe"] else None,
+            step=row["step"],
         )
 
     def list_jobs(self, state: JobState | None, cursor: str | None, limit: int, generation_id: str | None = None) -> JobList:
@@ -2506,6 +2673,7 @@ class Core:
                     asset=ProvenanceAsset(sha256=output.sha256, media_type=record.media_type, size_bytes=record.size_bytes),
                     job_id=job_id,
                     request=request,
+                    recipe=RecipeRef.model_validate_json(row["recipe"]) if row["recipe"] else None,
                     route=route,
                     model=model,
                     file_sha256=files,
@@ -2536,6 +2704,7 @@ class Core:
                 lease_id=None,
                 lease_expires_at=None,
             )
+            self._fill_waiting_steps(tx, job_id, completion.outputs[0].sha256)
         # After the transaction (lock order): the store's least recently used order, and a restart a model change left pending.
         if route.host_id == LOCAL_HOST_ID:
             self.models.mark_used(route.model_id, route.quant)

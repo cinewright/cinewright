@@ -26,6 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from cinewright.api.schemas import (
     MAX_JOB_LORAS,
+    MAX_RECIPE_STEPS,
     Aspect,
     Capability,
     InputRole,
@@ -43,7 +44,7 @@ log = logging.getLogger(__name__)
 
 SCHEMA = "cinewright.recipe/1"
 DEFAULT_DIRECTORY = REGISTRY_ROOT / "recipes"
-MAX_STEPS = 16
+MAX_STEPS = MAX_RECIPE_STEPS
 MAX_RECIPE_BYTES = 256 * 1024  # a shared file larger than this is not read
 PROMPT = "prompt"  # the placeholder of the request's prompt
 
@@ -192,8 +193,8 @@ class Recipe(_Strict):
     def step_prompt(self, step: RecipeStep, prompt: str, values: Mapping[str, Scalar]) -> str:
         return step.prompt.format_map({PROMPT: prompt, **values})
 
-    def step_negative_prompt(self, step: RecipeStep, values: Mapping[str, Scalar]) -> str | None:
-        return step.negative_prompt.format_map(values) if step.negative_prompt is not None else None
+    def step_negative_prompt(self, step: RecipeStep, prompt: str, values: Mapping[str, Scalar]) -> str | None:
+        return step.negative_prompt.format_map({PROMPT: prompt, **values}) if step.negative_prompt is not None else None
 
     def step_params(self, step: RecipeStep, values: Mapping[str, Scalar]) -> JobParams:
         """The step's `JobParams`, a value `{name}` replaced by the parameter's value; raises `ValidationError`."""

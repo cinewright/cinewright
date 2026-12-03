@@ -103,9 +103,8 @@ def test_job_data_class_is_the_strictest_of_request_and_inputs(core):
 def test_submit_rejects_unknown_inputs_recipes_and_infeasible_requests(core):
     with pytest.raises(Invalid):
         core.submit_job(request(inputs=[{"sha256": "0" * 64, "role": "start"}]), ClientKind.UI, None)
-    with pytest.raises(NotImplementedFeature) as recipe:
+    with pytest.raises(NotFound, match="Recipe r version 1 does not exist"):
         core.submit_job(request(recipe={"id": "r", "version": 1}), ClientKind.UI, None)
-    assert recipe.value.extensions == {"feature": "Recipes", "phase": "phase 2"}
     with pytest.raises(Infeasible) as infeasible:
         core.submit_job(request(), ClientKind.UI, None)
     assert infeasible.value.reasons

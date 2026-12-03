@@ -63,7 +63,10 @@ class WorkerRecord:
     models: frozenset[str]
 
 
+RECIPE_STEP_FAILED = "recipe_step_failed"  # error code of a recipe step whose need failed (#12)
+
 # Columns of the jobs table that transition() may set (db/migrations/0001_initial.sql).
+
 JOB_COLUMNS = frozenset(
     {
         "state",
@@ -125,6 +128,34 @@ def transition(tx: Tx, job_id: str, state: JobState, data: dict[str, Any] | None
         tx.wake_workers = True
     if state in (JobState.FAILED, JobState.CANCELLED):
         tx.unsuccessful.append(job_id)
+
+
+def end_waiting_steps(tx: Tx) -> None:
+    """End the recipe steps that wait for a step that failed or was cancelled in this transaction (#12), and so on down.
+
+    A step whose need was cancelled is cancelled; one whose need failed fails with `recipe_step_failed`. Each ended step
+    joins `tx.unsuccessful`, so the steps that wait for it end too.
+    """
+    index = 0
+    while index < len(tx.unsuccessful):
+        ended = tx.conn.execute("SELECT state, step FROM jobs WHERE id = ?", (tx.unsuccessful[index],)).fetchone()
+        waiting = tx.conn.execute(
+            "SELECT jobs.id, jobs.step FROM job_needs JOIN jobs ON jobs.id = job_needs.job_id "
+            "WHERE job_needs.needs_job_id = ? AND jobs.state IN ('queued', 'awaiting_approval')",
+            (tx.unsuccessful[index],),
+        ).fetchall()
+        index += 1
+        for row in waiting:
+            if ended["state"] == JobState.CANCELLED.value:
+                transition(tx, row["id"], JobState.CANCELLED, {"reason": "step_cancelled"}, finished_at=to_iso(tx.now))
+                continue
+            error = JobError(
+                code=RECIPE_STEP_FAILED,
+                message=f"Step {ended['step']} of the recipe failed, so step {row['step']}, which uses its output, did not run.",
+            )
+            transition(
+                tx, row["id"], JobState.FAILED, {"error": error.model_dump()}, error=error.model_dump_json(), finished_at=to_iso(tx.now)
+            )
 
 
 def retry_backoff(attempts: int, base: float = RETRY_BACKOFF_S) -> float:
@@ -201,11 +232,14 @@ class Scheduler:
 
     @staticmethod
     def _ready(tx: Tx, priority: Priority | None = None) -> list[tuple[sqlite3.Row, Route]]:
-        """Queued jobs a worker may lease now (no retry backoff left), in lease order: interactive first, then oldest."""
+        """Queued jobs a worker may lease now (no retry backoff left, and for a recipe step every step it uses succeeded),
+        in lease order: interactive first, then oldest."""
         wanted = priority.value if priority is not None else None
         rows = tx.conn.execute(
             "SELECT id, priority, route FROM jobs WHERE state = 'queued' AND (not_before IS NULL OR not_before <= ?) "
-            "AND (? IS NULL OR priority = ?) ORDER BY CASE priority WHEN 'interactive' THEN 0 ELSE 1 END, created_at, rowid",
+            "AND (? IS NULL OR priority = ?) AND NOT EXISTS (SELECT 1 FROM job_needs JOIN jobs AS needed ON needed.id = "
+            "job_needs.needs_job_id WHERE job_needs.job_id = jobs.id AND needed.state != 'succeeded') "
+            "ORDER BY CASE priority WHEN 'interactive' THEN 0 ELSE 1 END, created_at, rowid",
             (to_iso(tx.now), wanted, wanted),
         ).fetchall()
         return [(row, Route.model_validate_json(row["route"])) for row in rows]

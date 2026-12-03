@@ -1,0 +1,178 @@
+"""Running recipes (#12) on the Core without HTTP: one job per step, graph order, provenance chaining, failure and cancel.
+
+`test_e2e_recipes.py` runs the bundled sample recipe end to end with the mock engine, over HTTP and MCP.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from conftest import PNG, stage
+
+from cinewright.api.schemas import (
+    ClientKind,
+    InputRole,
+    JobCompletion,
+    JobFailure,
+    JobRequest,
+    JobState,
+    LeaseRequest,
+    Provenance,
+    RecipeRef,
+    WorkerRegistration,
+)
+from cinewright.core.errors import Invalid, NotFound
+from cinewright.core.scheduler import RECIPE_STEP_FAILED
+
+RECIPE = """
+schema: cinewright.recipe/1
+id: still-and-variant
+version: 1
+name: Still and variant
+parameters:
+  style: {default: watercolor}
+steps:
+  - id: still
+    capability: t2i
+    params: {steps: 2}
+  - id: variant
+    capability: i2i
+    prompt: "{prompt}, {style}"
+    inputs: [{step: still, role: start}]
+"""
+
+
+@pytest.fixture
+def worker(core):
+    (core.paths.recipes_dir / "still-and-variant.yaml").write_text(RECIPE, encoding="utf-8")
+    registration = WorkerRegistration(host_id="local", engine="wan2gp", models=["test_image"], health={"state": "ready"})
+    return core.register_worker(registration, core.enrollment_token).worker_id
+
+
+def run_request(**fields) -> JobRequest:
+    body = {"capability": "i2i", "prompt": "a lighthouse", "recipe": {"id": "still-and-variant", "version": 1}, **fields}
+    return JobRequest.model_validate(body)
+
+
+def lease(core, worker_id):
+    granted = asyncio.run(core.lease(worker_id, LeaseRequest(wait_seconds=0)))
+    return granted.job if granted is not None else None
+
+
+def complete(core, worker_id, job, data: bytes) -> str:
+    sha256 = core.store_output(worker_id, job.job_id, "image.png", "image/png", stage(core, data)).sha256
+    outputs = [{"sha256": sha256, "media_type": "image/png", "name": "image.png"}]
+    core.complete_job(worker_id, job.job_id, JobCompletion(lease_id=job.lease_id, outputs=outputs))
+    return sha256
+
+
+def steps(core, job):
+    return sorted(core.list_jobs(None, None, 10, generation_id=job.generation_id).items, key=lambda item: item.variation)
+
+
+def own_provenance(core, job_id: str) -> Provenance:
+    row = core.db.query_one("SELECT provenance FROM job_outputs WHERE job_id = ?", (job_id,))
+    return Provenance.model_validate_json(row["provenance"])
+
+
+def test_a_recipe_runs_its_steps_in_graph_order_and_chains_their_provenance(core, worker):
+    ref = {"id": "still-and-variant", "version": 1, "params": {"style": "ink"}}
+    job = core.submit_job(run_request(params={"seed": 100}, recipe=ref), ClientKind.UI, None)
+    still, variant = steps(core, job)
+    assert job.id == variant.id  # the response is the output step's job
+    assert [(s.step, s.variation, s.generation_id) for s in (still, variant)] == [("still", 0, still.id), ("variant", 1, still.id)]
+    assert variant.recipe == RecipeRef(id="still-and-variant", version=1, params={"style": "ink"}) == still.recipe
+    assert variant.request.recipe is None  # a step's own request is a plain request
+    assert (still.request.capability, still.request.params.steps, variant.request.prompt) == ("t2i", 2, "a lighthouse, ink")
+    assert variant.request.inputs == []  # its start image is the still's output, which does not exist yet
+
+    first = lease(core, worker)
+    assert first.job_id == still.id
+    other = core.register_worker(
+        WorkerRegistration(host_id="local", engine="wan2gp", models=["test_image"], health={"state": "ready"}), core.enrollment_token
+    ).worker_id
+    assert lease(core, other) is None  # the variant waits for the still, although a second worker is free
+    keyframe = complete(core, worker, first, PNG + b"still")
+    waiting = core.get_job(variant.id)
+    assert [(item.sha256, item.role) for item in waiting.request.inputs] == [(keyframe, InputRole.START)]
+
+    second = lease(core, worker)
+    assert second.job_id == variant.id
+    result = complete(core, worker, second, PNG + b"variant")
+    assert core.get_job(job.id).state == JobState.SUCCEEDED
+    assert core.get_job(job.id).outputs == [result]
+
+    seeds = {row["id"]: row["seed"] for row in core.db.query("SELECT id, seed FROM jobs")}
+    assert (seeds[still.id], seeds[variant.id]) == (100, 101)  # step i runs with the seed plus i
+    made = own_provenance(core, variant.id)
+    assert made.recipe == RecipeRef(id="still-and-variant", version=1, params={"style": "ink"})
+    assert [(parent.sha256, parent.role) for parent in made.parents] == [(keyframe, InputRole.START)]
+    assert (made.job_id, made.seed) == (variant.id, 101)
+    assert own_provenance(core, still.id).recipe == made.recipe
+    assert own_provenance(core, still.id).parents == []
+    assert core.get_asset(result).provenance.parents[0].sha256 == keyframe
+
+
+def test_a_failed_step_fails_the_steps_that_use_its_output(core, worker):
+    job = core.submit_job(run_request(), ClientKind.UI, None)
+    first = lease(core, worker)
+    error = {"code": "engine_failed", "message": "It broke.", "retryable": False}
+    core.fail_job(worker, first.job_id, JobFailure(lease_id=first.lease_id, error=error))
+    failed = core.get_job(job.id)
+    assert (failed.state, failed.error.code) == (JobState.FAILED, RECIPE_STEP_FAILED)
+    assert failed.error.message == "Step still of the recipe failed, so step variant, which uses its output, did not run."
+    assert lease(core, worker) is None
+
+
+def test_cancelling_a_step_cancels_the_steps_that_use_its_output(core, worker):
+    job = core.submit_job(run_request(), ClientKind.UI, None)
+    still, _ = steps(core, job)
+    core.cancel_job(still.id)
+    assert core.get_job(job.id).state == JobState.CANCELLED
+    assert lease(core, worker) is None
+
+
+def test_cancelling_the_generation_cancels_the_whole_run(core, worker):
+    job = core.submit_job(run_request(), ClientKind.UI, None)
+    core.cancel_generation(job.generation_id)
+    assert {item.state for item in steps(core, job)} == {JobState.CANCELLED}
+
+
+def test_a_remix_of_a_step_output_is_that_step_alone(core, worker):
+    core.submit_job(run_request(), ClientKind.UI, None)
+    first = lease(core, worker)
+    keyframe = complete(core, worker, first, PNG + b"still")
+    remix = core.remix_request(keyframe)
+    assert (remix.recipe, remix.capability, remix.params.steps) == (None, "t2i", 2)
+
+
+def test_the_estimate_adds_up_the_steps_and_names_them(core, worker):
+    estimate = core.estimate(run_request())
+    assert estimate.feasible and estimate.route.model_id == "test-image"
+    assert estimate.tiers == [] and estimate.alternatives == []
+    assert any(reason.startswith("step still: ") for reason in estimate.reasons)
+    assert any(reason.startswith("step variant: ") for reason in estimate.reasons)
+    assert estimate.cost_eur == 0
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"capability": "t2i"}, "Recipe still-and-variant makes i2i (its step variant); send capability i2i."),
+        ({"count": 2}, "A recipe runs once per request; send count 1."),
+        ({"model": "test-image"}, "send no model, quant or loras with a recipe"),
+        ({"params": {"steps": 3}}, "params sets only seed"),
+        ({"inputs": [{"sha256": "0" * 64, "role": "start"}]}, "takes inputs with the roles none; this request sends start"),
+        ({"recipe": {"id": "still-and-variant", "version": 1, "params": {"speed": 2}}}, "has no parameter speed"),
+        ({"prompt": "x" * 3990}, "Step variant of recipe still-and-variant"),
+    ],
+)
+def test_requests_that_do_not_fit_the_recipe_are_refused(core, worker, fields, message):
+    with pytest.raises(Invalid, match=message.replace("(", r"\(").replace(")", r"\)")):
+        core.submit_job(run_request(**fields), ClientKind.UI, None)
+
+
+def test_an_unknown_recipe_version_is_not_found(core, worker):
+    with pytest.raises(NotFound, match="Recipe still-and-variant version 2 does not exist"):
+        core.estimate(run_request(recipe={"id": "still-and-variant", "version": 2}))
