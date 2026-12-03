@@ -2368,6 +2368,7 @@ class Core:
                     needs_start_frame=InputRole.START in recipe.request_inputs,
                     models=models,
                     loras=[lora.id for lora in step.loras],
+                    model_here=local,
                     runs_here=local and all(lora.id in installed_loras for lora in step.loras),
                     usage_count=usage.get((recipe.id, recipe.version), 0),
                     bundled=entry.bundled,

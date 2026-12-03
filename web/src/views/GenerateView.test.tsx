@@ -1119,6 +1119,7 @@ describe('GenerateView presets', () => {
       needs_start_frame: false,
       models,
       loras: [],
+      model_here: true,
       runs_here: true,
       usage_count: 0,
       bundled: true,

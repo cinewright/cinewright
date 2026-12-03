@@ -11,7 +11,7 @@ const CATEGORY_ICONS: Record<string, LucideIcon> = { camera: Camera, style: Brus
 export function presetMeta(preset: PresetSummary): string {
   const parts: string[] = [preset.category ?? 'preset'];
   if (preset.needs_start_frame) parts.push('start image');
-  if (!preset.runs_here) parts.push('not on this PC');
+  if (!preset.runs_here) parts.push(preset.model_here ? 'needs a LoRA' : 'not on this PC');
   return parts.join(' · ');
 }
 

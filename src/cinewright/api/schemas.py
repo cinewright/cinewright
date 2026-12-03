@@ -1466,10 +1466,8 @@ class PresetSummary(Contract):
         default_factory=list, description="The registry models it runs with; a client hides it while another model is pinned"
     )
     loras: list[ModelId] = Field(default_factory=list, description="The registry LoRAs it applies")
-    runs_here: bool = Field(
-        default=False,
-        description="One of its models is installed on this computer and not measured as unable to run, and its LoRAs are installed",
-    )
+    model_here: bool = Field(default=False, description="One of its models is installed on this computer and not measured as unable to run")
+    runs_here: bool = Field(default=False, description="`model_here`, and its LoRAs are installed")
     usage_count: int = Field(default=0, ge=0, description="How often it ran on this core")
     bundled: bool = Field(default=True, description="Ships with the application; false for a file in the data folder's `recipes`")
 

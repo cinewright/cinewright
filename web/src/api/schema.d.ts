@@ -2383,6 +2383,12 @@ export interface components {
              */
             loras?: string[];
             /**
+             * Model Here
+             * @description One of its models is installed on this computer and not measured as unable to run
+             * @default false
+             */
+            model_here: boolean;
+            /**
              * Models
              * @description The registry models it runs with; a client hides it while another model is pinned
              */
@@ -2398,7 +2404,7 @@ export interface components {
             recipe: components["schemas"]["RecipeRef"];
             /**
              * Runs Here
-             * @description One of its models is installed on this computer and not measured as unable to run, and its LoRAs are installed
+             * @description `model_here`, and its LoRAs are installed
              * @default false
              */
             runs_here: boolean;

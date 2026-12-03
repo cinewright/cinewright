@@ -89,11 +89,12 @@ def test_a_preset_lists_the_models_it_runs_with_and_whether_it_runs_here(core):
     assert (ink.category, ink.icon, ink.capability, ink.description) == (PresetCategory.STYLE, "brush", "t2i", "A test preset")
     assert (ink.models, ink.runs_here, ink.bundled, ink.needs_start_frame, ink.usage_count) == (["test-image"], True, False, False, 0)
     assert listed["styled"].models == ["test-image"] and listed["styled"].loras == ["test-style"]
-    assert listed["styled"].runs_here is False  # its LoRA is not installed
+    assert (listed["styled"].model_here, listed["styled"].runs_here) == (True, False)  # its LoRA is not installed
     core.db.execute("INSERT INTO installed_loras (lora_id, state) VALUES ('test-style', 'installed')")
     assert presets(core)["styled"].runs_here is True
     assert listed["foreign"].models == []  # its LoRA is for another model family
-    assert (listed["clip"].models, listed["clip"].runs_here) == (["test-video"], False)  # test-video is not installed
+    clip = listed["clip"]
+    assert (clip.models, clip.model_here, clip.runs_here) == (["test-video"], False, False)  # test-video is not installed
 
 
 def test_plain_recipes_are_no_presets_and_the_bundled_presets_are_listed(core):

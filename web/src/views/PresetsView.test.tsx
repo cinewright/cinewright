@@ -18,6 +18,7 @@ function preset(id: string, fields: Partial<PresetSummary> = {}): PresetSummary 
     needs_start_frame: true,
     models: ['wan-2.2-i2v-14b'],
     loras: [],
+    model_here: true,
     runs_here: true,
     usage_count: 0,
     bundled: true,
@@ -51,7 +52,7 @@ function renderView(routes: Routes) {
 
 describe('PresetsView', () => {
   it('shows the presets that run on this PC, and all of them once the filter is off', async () => {
-    renderView({ 'GET /api/v1/presets': () => ({ items: [preset('dolly'), preset('orbit', { runs_here: false }), preset('noir', { category: 'style', capability: 't2i' })] }) });
+    renderView({ 'GET /api/v1/presets': () => ({ items: [preset('dolly'), preset('orbit', { model_here: false, runs_here: false }), preset('noir', { category: 'style', capability: 't2i' })] }) });
     expect(await screen.findByRole('heading', { name: 'Dolly' })).toBeTruthy();
     expect(screen.queryByRole('heading', { name: 'Orbit' })).toBeNull();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Runs on this PC' }));
@@ -64,7 +65,7 @@ describe('PresetsView', () => {
   });
 
   it('says why nothing shows when no preset runs here', async () => {
-    renderView({ 'GET /api/v1/presets': () => ({ items: [preset('orbit', { runs_here: false })] }) });
+    renderView({ 'GET /api/v1/presets': () => ({ items: [preset('orbit', { model_here: false, runs_here: false })] }) });
     expect(await screen.findByText('No preset runs on this PC yet')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Show all presets' }));
     expect(screen.getByRole('heading', { name: 'Orbit' })).toBeTruthy();
@@ -90,7 +91,7 @@ describe('PresetsView', () => {
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('exists already'));
   });
 
-  it('installs the LoRA a preset names and lists the preset as running here once it is installed', async () => {
+  it('shows a preset that only lacks a LoRA with the filter on, and installs the LoRA from its card', async () => {
     let lora = ORBIT_LORA;
     let runs = false;
     const { calls, source } = renderView({
@@ -102,15 +103,15 @@ describe('PresetsView', () => {
         return {};
       },
     });
-    fireEvent.click(await screen.findByRole('button', { name: 'Show all presets' }));
+    // Its model is installed, so the filter shows it with the LoRA's install button.
+    expect(await screen.findByText('camera · start image · needs a LoRA')).toBeTruthy();
     fireEvent.click(await screen.findByRole('button', { name: /Install 360 Orbit/ }));
     expect(calls.some((call) => call.method === 'POST' && call.path.endsWith('/install'))).toBe(true);
     act(() => source().emit('lora', { kind: 'lora', created_at: '2026-12-03T12:00:00Z', lora: { lora_id: ORBIT_LORA.id, install_state: 'downloading', progress: { phase: 'download', percent: 40 } } }));
     expect(screen.getByRole('button', { name: /Installing 360 Orbit · 40%/ })).toBeTruthy();
     act(() => source().emit('lora', { kind: 'lora', created_at: '2026-12-03T12:00:01Z', lora: { lora_id: ORBIT_LORA.id, install_state: 'installed' } }));
     await waitFor(() => expect(screen.queryByRole('button', { name: /360 Orbit/ })).toBeNull());
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Runs on this PC' }));
-    expect(screen.getByRole('heading', { name: 'Orbit' })).toBeTruthy(); // shown with the filter on again
+    expect(screen.getByText('camera · start image')).toBeTruthy();
   });
 
   it('links a video preset to Create video', () => {

@@ -3423,6 +3423,12 @@
             "title": "Loras",
             "type": "array"
           },
+          "model_here": {
+            "default": false,
+            "description": "One of its models is installed on this computer and not measured as unable to run",
+            "title": "Model Here",
+            "type": "boolean"
+          },
           "models": {
             "description": "The registry models it runs with; a client hides it while another model is pinned",
             "items": {
@@ -3448,7 +3454,7 @@
           },
           "runs_here": {
             "default": false,
-            "description": "One of its models is installed on this computer and not measured as unable to run, and its LoRAs are installed",
+            "description": "`model_here`, and its LoRAs are installed",
             "title": "Runs Here",
             "type": "boolean"
           },

@@ -1,7 +1,7 @@
 // Presets (#13): camera moves, looks and effects, each a one-step recipe. A card opens Create with the preset chosen,
 // exports its file to share, and the view imports a file someone shared. By default it shows only the presets that run
-// on this PC: one of their models and their LoRAs are installed. A card installs the LoRAs its preset names, since
-// the Models view lists models only; progress comes as `lora` events.
+// on this PC: one of their models is installed. That includes presets that only lack a LoRA, since their card installs
+// it (the Models view lists models only); progress comes as `lora` events.
 
 import { Download, PackagePlus, Play, Upload } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
@@ -77,7 +77,7 @@ export function PresetsView() {
 
   const all = presets.data?.items ?? [];
   const shown = useMemo(
-    () => all.filter((preset) => (!hereOnly || preset.runs_here) && (category === null || preset.category === category)),
+    () => all.filter((preset) => (!hereOnly || preset.model_here) && (category === null || preset.category === category)),
     [all, hereOnly, category],
   );
 
@@ -152,7 +152,7 @@ export function PresetsView() {
         <EmptyState title={hereOnly && all.length > 0 ? 'No preset runs on this PC yet' : 'No presets'}>
           {hereOnly && all.length > 0 ? (
             <>
-              <p>A preset runs here once one of its models is installed under System, Models, and the LoRA it names is installed on its card.</p>
+              <p>A preset shows here once one of its models is installed under System, Models. A LoRA it names installs from its card.</p>
               <button type="button" className="cw-btn cw-btn--secondary cw-btn--sm" onClick={() => setHereOnly(false)}>
                 Show all presets
               </button>
