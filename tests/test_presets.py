@@ -122,6 +122,16 @@ def test_the_bundled_presets_name_registry_loras_of_their_models_family():
             assert any(model.family == descriptor.family for model in models), (path.name, lora.id)
 
 
+def test_only_the_newest_version_of_a_preset_is_listed_and_an_earlier_one_still_runs(core, worker):
+    folder = core.paths.recipes_dir
+    (folder / "ink-v1.yaml").write_text(preset("ink", "{id: look, capability: t2i}"), encoding="utf-8")
+    (folder / "ink-v2.yaml").write_text(preset("ink", "{id: look, capability: t2i}", version=2), encoding="utf-8")
+    assert [item.recipe.version for item in core.list_presets().items if item.id == "ink"] == [2]
+    assert presets(core)["crane-up"].recipe.version == 2  # bundled: version 1 replaced on the reference PC
+    request = JobRequest.model_validate({"capability": "t2i", "prompt": "a lighthouse", "recipe": {"id": "ink", "version": 1}})
+    assert core.submit_job(request, ClientKind.UI, None).recipe.version == 1
+
+
 def test_a_preset_counts_its_runs(core, worker):
     folder = core.paths.recipes_dir
     (folder / "ink.yaml").write_text(preset("ink", "{id: look, capability: t2i}"), encoding="utf-8")

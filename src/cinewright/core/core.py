@@ -2322,7 +2322,7 @@ class Core:
         return CastList(items=[])
 
     def list_presets(self) -> PresetList:
-        """The recipes marked as presets (#13), with the models they run with and whether they run on this computer."""
+        """The newest version of each recipe marked as a preset (#13), with the models it runs with and whether it runs here."""
         installed = self.models.installed()
         installed_loras = self.models.installed_loras()
         wont_run = {
@@ -2338,10 +2338,11 @@ class Core:
             )
         }
         items = []
+        newest = {entry.recipe.id: entry.recipe.version for entry in self.recipes.all()}  # all() sorts by id, version
         for entry in self.recipes.all():
             recipe = entry.recipe
-            if recipe.preset is None:
-                continue
+            if recipe.preset is None or recipe.version != newest[recipe.id]:
+                continue  # an earlier version stays for remixes of its outputs, not as a tile
             step = recipe.steps[0]
             loras = [self.registry.lora(lora.id) for lora in step.loras]
             models = [
