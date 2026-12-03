@@ -8,10 +8,11 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from conftest import PNG, stage
+from conftest import PNG, mark_installed, stage
 
 from cinewright.api.schemas import (
     ClientKind,
+    Heartbeat,
     InputRole,
     JobCompletion,
     JobFailure,
@@ -121,7 +122,9 @@ def test_a_failed_step_fails_the_steps_that_use_its_output(core, worker):
     core.fail_job(worker, first.job_id, JobFailure(lease_id=first.lease_id, error=error))
     failed = core.get_job(job.id)
     assert (failed.state, failed.error.code) == (JobState.FAILED, RECIPE_STEP_FAILED)
-    assert failed.error.message == "Step still of the recipe failed, so step variant, which uses its output, did not run."
+    assert failed.error.message == (
+        "Step still of the recipe failed (engine_failed: It broke.), so step variant, which uses its output, did not run."
+    )
     assert lease(core, worker) is None
 
 
@@ -176,3 +179,30 @@ def test_requests_that_do_not_fit_the_recipe_are_refused(core, worker, fields, m
 def test_an_unknown_recipe_version_is_not_found(core, worker):
     with pytest.raises(NotFound, match="Recipe still-and-variant version 2 does not exist"):
         core.estimate(run_request(recipe={"id": "still-and-variant", "version": 2}))
+
+
+def test_recipe_steps_ignore_the_model_a_worker_holds_while_a_plain_job_prefers_it(core, worker):
+    """#12 against the tie of #170: the same recipe picks the same quantization whatever the worker holds."""
+    mark_installed(core, ("test-image", "Q8_0"))
+    registration = WorkerRegistration(
+        host_id="local", engine="wan2gp", models=["test_image", "test_image_q8"], health={"state": "ready", "loaded_model": None}
+    )
+    holder = core.register_worker(registration, core.enrollment_token).worker_id
+    core.heartbeat(holder, Heartbeat(health={"state": "ready", "loaded_model": {"engine_model": "test_image_q8", "quant": "Q8_0"}}))
+    plain = core.submit_job(JobRequest.model_validate({"capability": "t2i", "prompt": "a lighthouse"}), ClientKind.UI, None)
+    assert plain.route.quant == "Q8_0"
+    run = core.submit_job(run_request(), ClientKind.UI, None)
+    assert [item.route.quant for item in steps(core, run)] == ["bf16", "bf16"]
+
+
+def test_a_waiting_interactive_step_preempts_no_batch_job(core, worker):
+    """A step that waits for another step is not leasable, so it must not stop a batch job on another worker."""
+    other = core.register_worker(
+        WorkerRegistration(host_id="local", engine="wan2gp", models=["test_image"], health={"state": "ready"}), core.enrollment_token
+    ).worker_id
+    batch = JobRequest.model_validate({"capability": "t2i", "prompt": "a lighthouse", "priority": "batch"})
+    core.submit_job(batch, ClientKind.UI, None)
+    assert lease(core, other) is not None
+    run = core.submit_job(run_request(), ClientKind.UI, None)  # interactive
+    assert lease(core, worker).job_id == steps(core, run)[0].id  # the still runs; the variant waits for it
+    assert core.heartbeat(other, Heartbeat(health={"state": "busy"})).preempt == []

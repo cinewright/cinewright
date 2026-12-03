@@ -161,7 +161,7 @@ def _tool_functions(api: httpx.AsyncClient | None, public_url: str) -> list[Call
         if request.count > 1 or request.recipe is not None:
             limit = request.count if request.recipe is None else MAX_RECIPE_STEPS
             path = f"/jobs?generation_id={urllib.parse.quote(job['generation_id'], safe='')}&limit={limit}"
-            job_ids = [item["id"] for item in reversed((await call("GET", path))["items"])]
+            job_ids = [item["id"] for item in sorted((await call("GET", path))["items"], key=lambda item: item.get("variation", 0))]
         return {"job_id": job["id"], "state": job["state"], "generation_id": job["generation_id"], "job_ids": job_ids}
 
     async def upload_asset(

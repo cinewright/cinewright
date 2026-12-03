@@ -122,6 +122,7 @@ async def mcp_recipe(url: str, token: str) -> dict:
         submitted = await session.call_tool("submit", {"request": REQUEST})
         assert not submitted.is_error, submitted.content
         job_id = submitted.structured_content["job_id"]
+        seen["job_ids"] = submitted.structured_content["job_ids"]
         deadline = time.monotonic() + JOB_TIMEOUT_S
         while True:
             status = await session.call_tool("job_status", {"job_id": job_id})
@@ -139,3 +140,5 @@ def test_an_mcp_agent_lists_and_runs_the_sample_recipe(live_core: LiveCore, work
     assert "keyframe-to-clip" in [item["id"] for item in seen["recipes"]["items"]]
     assert seen["status"]["state"] == "succeeded", seen["status"]
     assert seen["status"]["step"] == "clip" and seen["status"]["outputs"]
+    steps = [live_core.http.get(f"{API}/jobs/{job_id}").json()["step"] for job_id in seen["job_ids"]]
+    assert steps == ["keyframe", "clip"]  # in the recipe's order
