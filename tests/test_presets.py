@@ -100,10 +100,10 @@ def test_a_preset_lists_the_models_it_runs_with_and_whether_it_runs_here(core):
 def test_plain_recipes_are_no_presets_and_the_bundled_presets_are_listed(core):
     listed = presets(core)
     assert "keyframe-to-clip" not in listed
-    assert {"orbit-360", "dolly-in", "crane-up", "film-noir", "watercolor"} <= set(listed)
-    orbit = listed["orbit-360"]
-    assert (orbit.category, orbit.capability, orbit.needs_start_frame, orbit.bundled) == (PresetCategory.CAMERA, "i2v", True, True)
-    assert orbit.loras == ["remade-360-orbit"]
+    assert {"dolly-in", "crane-up", "film-noir", "watercolor"} <= set(listed)
+    dolly = listed["dolly-in"]
+    assert (dolly.category, dolly.capability, dolly.needs_start_frame, dolly.bundled) == (PresetCategory.CAMERA, "i2v", True, True)
+    assert dolly.loras == []
 
 
 def test_the_bundled_presets_name_registry_loras_of_their_models_family():
@@ -222,5 +222,5 @@ def test_the_request_create_builds_for_a_bundled_preset_runs(client):
     listed = client.get(f"{API}/jobs", params={"generation_id": job["generation_id"]}).json()["items"]
     assert sorted(item["variation"] for item in listed) == [0, 1]
     # A preset that starts on an image is refused without one; Create estimates it only once the image is there.
-    orbit = {**body, "capability": "i2v", "model": None, "params": {"seed": None}, "count": 1, "recipe": {"id": "orbit-360", "version": 1}}
-    assert client.post(f"{API}/estimate", json=orbit).status_code == 422
+    dolly = {**body, "capability": "i2v", "model": None, "params": {"seed": None}, "count": 1, "recipe": {"id": "dolly-in", "version": 1}}
+    assert client.post(f"{API}/estimate", json=dolly).status_code == 422

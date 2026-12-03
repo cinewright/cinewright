@@ -190,7 +190,7 @@ export function HomeView() {
             All presets
           </a>
         </div>
-        <p className="cw-muted">Dolly in, crane up and a 360° orbit run from Create as presets: choose one under Preset.</p>
+        <p className="cw-muted">Dolly in, crane up, film noir and watercolor run from Create as presets: choose one under Preset.</p>
       </section>
 
       <section className="stack" aria-labelledby="recent-title">
