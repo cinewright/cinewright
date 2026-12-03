@@ -1284,6 +1284,12 @@ export interface components {
         CapabilityEntry: {
             capability: components["schemas"]["Capability"];
             /**
+             * End Frame
+             * @description A job of this capability takes an `end` input (#148)
+             * @default false
+             */
+            end_frame: boolean;
+            /**
              * Hosts
              * @description Hosts whose policy and calibration allow it
              */
@@ -1685,7 +1691,8 @@ export interface components {
         };
         /**
          * InputRole
-         * @description What a job input is for: `start` frame or image (phase 1); `end` frame and `reference` image arrive in phase 2.
+         * @description What a job input is for: the `start` frame or image, the `end` frame of a clip (#148); `reference` images arrive later
+         *     in phase 2.
          * @enum {string}
          */
         InputRole: "start" | "end" | "reference";
@@ -1869,7 +1876,7 @@ export interface components {
         };
         /** JobInput */
         JobInput: {
-            /** @description What the input is for; phase 1 accepts `start` only */
+            /** @description What the input is for: at most one `start`, and for i2v at most one `end` frame with it, on a model whose registry entry has `end_frame` (#148); `reference` is not accepted yet */
             role: components["schemas"]["InputRole"];
             /**
              * Sha256

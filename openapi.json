@@ -686,6 +686,12 @@
           "capability": {
             "$ref": "#/components/schemas/Capability"
           },
+          "end_frame": {
+            "default": false,
+            "description": "A job of this capability takes an `end` input (#148)",
+            "title": "End Frame",
+            "type": "boolean"
+          },
           "hosts": {
             "description": "Hosts whose policy and calibration allow it",
             "items": {
@@ -1638,7 +1644,7 @@
         "type": "object"
       },
       "InputRole": {
-        "description": "What a job input is for: `start` frame or image (phase 1); `end` frame and `reference` image arrive in phase 2.",
+        "description": "What a job input is for: the `start` frame or image, the `end` frame of a clip (#148); `reference` images arrive later\nin phase 2.",
         "enum": [
           "start",
           "end",
@@ -2071,7 +2077,7 @@
         "properties": {
           "role": {
             "$ref": "#/components/schemas/InputRole",
-            "description": "What the input is for; phase 1 accepts `start` only"
+            "description": "What the input is for: at most one `start`, and for i2v at most one `end` frame with it, on a model whose registry entry has `end_frame` (#148); `reference` is not accepted yet"
           },
           "sha256": {
             "description": "The input asset (uploaded with POST /assets)",

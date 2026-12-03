@@ -95,7 +95,8 @@ MAX_VARIATIONS = 4  # most variations one request queues (`JobRequest.count`)
 
 
 class InputRole(StrEnum):
-    """What a job input is for: `start` frame or image (phase 1); `end` frame and `reference` image arrive in phase 2."""
+    """What a job input is for: the `start` frame or image, the `end` frame of a clip (#148); `reference` images arrive later
+    in phase 2."""
 
     START = "start"
     END = "end"
@@ -437,6 +438,7 @@ class ModelDescriptor(Contract):
     )
     source: ModelSource
     engines: list[EngineBinding] = Field(min_length=1)
+    end_frame: bool = Field(default=False, description="Its i2v jobs take an `end` input: the clip ends on that frame (#148)")
     sound: bool = Field(
         default=False,
         description="Its clips carry a soundtrack the engine generates with the video, always (#149); the engine has no "
@@ -764,6 +766,7 @@ class CapabilityEntry(Contract):
     status: CalibrationStatus | None = Field(description="null = not calibrated on any host")
     hosts: list[str] = Field(default_factory=list, description="Hosts whose policy and calibration allow it")
     sound: bool = Field(default=False, description="A clip of this capability carries a soundtrack (`params.audio`, #149)")
+    end_frame: bool = Field(default=False, description="A job of this capability takes an `end` input (#148)")
 
 
 class CapabilityList(Contract):
@@ -811,7 +814,10 @@ MAX_RECIPE_STEPS = 16  # most steps one recipe has (#12)
 
 class JobInput(Contract):
     sha256: Sha256 = Field(description="The input asset (uploaded with POST /assets)")
-    role: InputRole = Field(description="What the input is for; phase 1 accepts `start` only")
+    role: InputRole = Field(
+        description="What the input is for: at most one `start`, and for i2v at most one `end` frame with it, on a model whose "
+        "registry entry has `end_frame` (#148); `reference` is not accepted yet"
+    )
 
 
 class JobRequest(Contract):

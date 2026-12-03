@@ -5,12 +5,12 @@ Pure functions over snapshots the core passes in. Check order for every candidat
 
 1. policy: the host accepts the job's data class (biometric data never leaves local hosts), and
    the model licence has no geo exclusion for the configured country (`EU` covers EU members)
-2. feasibility: capability, sound (`params.audio`, #149: true needs a clip on a model with `sound`, false one without;
-   an image has none), pinned quantization, model limits (resolution; for a clip also frames, on the
-   model's grid, fps and duration, which a still image skips), every LoRA of the request fits the model (its family,
-   #45), the quantization and every LoRA installed on the host (only for hosts whose installs the core passes in: the
-   local model store), an online worker on the host that serves the engine model, calibration not `wont_run`
-   (see "Calibration lookup")
+2. feasibility: capability, an `end` input only on a model with `end_frame` (#148), sound (`params.audio`, #149: true
+   needs a clip on a model with `sound`, false one without; an image has none), pinned quantization, model limits
+   (resolution; for a clip also frames, on the model's grid, fps and duration, which a still image skips), every LoRA
+   of the request fits the model (its family, #45), the quantization and every LoRA installed on the host (only for
+   hosts whose installs the core passes in: the local model store), an online worker on the host that serves the
+   engine model, calibration not `wont_run` (see "Calibration lookup")
 3. cost: local hosts cost 0 EUR; other hosts have no price yet, so their cost is unknown
 4. runtime: `seconds_per_step * steps` when calibrated, else unknown; a clip's runtime is scaled by its frame count
    against the benchmark's (the registry default), which the reasons say. When no worker on the host that serves the
@@ -52,6 +52,7 @@ from cinewright.api.schemas import (
     Capability,
     DataClass,
     HostKind,
+    InputRole,
     JobParams,
     JobRequest,
     LoraDescriptor,
@@ -349,6 +350,9 @@ def plan(
             continue
         if request.capability not in model.capabilities:
             reasons.append(f"feasibility: {model.id} does not offer {request.capability}")
+            continue
+        if any(item.role == InputRole.END for item in request.inputs) and not model.end_frame:
+            reasons.append(f"feasibility: {model.id} takes no end frame")
             continue
         sound = _sound_problem(request, model)
         if sound:

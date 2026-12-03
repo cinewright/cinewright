@@ -8,8 +8,8 @@
 // therefore holds only what the user set (empty = model default), and a route change adjusts it at most once per
 // user edit (see `snapArmed`); a frame count left off the grid blocks the request instead of snapping again.
 //
-// The input image is uploaded when chosen, with the data class selected then. A stricter class chosen later uploads
-// the same file again, because the core tightens an existing asset's class on a repeat upload and never loosens it.
+// Input images (a start image, and for image-to-video an end frame on a model that takes one, #148) upload when chosen,
+// with the data class selected then (`useInputImage`); a stricter class chosen later uploads the file again.
 
 import { Play } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
@@ -17,10 +17,8 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'rea
 import {
   ApiError,
   api,
-  imageTypeProblem,
   isAbort,
   type Alternative,
-  type Asset,
   type Capability,
   type DataClass,
   type Estimate,
@@ -40,6 +38,7 @@ import { Light } from '../components/StatusLight';
 import { DASH, formatDuration, formatEur } from '../lib/format';
 import { IMAGE_CAPABILITIES, IMAGE_INPUT_CAPABILITIES, describeGrid, frameGrid, onGrid, parseFrames, snapFrames } from '../lib/limits';
 import { useApi } from '../lib/useApi';
+import { stricter, useInputImage } from '../lib/useInputImage';
 
 const CAPABILITIES = {
   t2i: true,
@@ -57,24 +56,10 @@ const ESTIMATE_DELAY_MS = 300;
 
 type EstimateState = { status: 'idle' } | { status: 'loading' } | { status: 'done'; estimate: Estimate } | { status: 'error'; error: unknown };
 
-/**
- * An input image, the file it came from (null for an asset taken from the Library by Remix or Animate), and the
- * strictest data class it is stored with.
- */
-interface InputImage {
-  asset: Asset;
-  file: File | null;
-  dataClass: DataClass;
-}
-
 /** `#/create/<medium>?remix=<sha256>` or `#/create/video?animate=<sha256>`: the asset the form starts from. */
 function startFrom(hash: string = window.location.hash): { remix: string | null; animate: string | null } {
   const query = new URLSearchParams(hash.split('?')[1] ?? '');
   return { remix: query.get('remix'), animate: query.get('animate') };
-}
-
-function stricter(a: DataClass, b: DataClass): DataClass {
-  return DATA_CLASS_ORDER.indexOf(a) >= DATA_CLASS_ORDER.indexOf(b) ? a : b;
 }
 
 function parseSeed(text: string): number | null | undefined {
@@ -124,9 +109,6 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
   // A number field reports text it cannot read as an empty value; `badInput` tells the two apart.
   const [framesUnreadable, setFramesUnreadable] = useState(false);
   const [fps, setFps] = useState('');
-  const [image, setImage] = useState<InputImage | null>(null);
-  const [uploading, setUploading] = useState<string | null>(null);
-  const [imageError, setImageError] = useState<unknown>();
   const [dataClass, setDataClass] = useState<DataClass>('private');
   const [priority, setPriority] = useState<Priority>('interactive');
   const [seedText, setSeedText] = useState('');
@@ -149,7 +131,6 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
   const tracked = useTrackedJob();
   // True after a user edit; a snap caused by a route change clears it, so that snap cannot start another one.
   const snapArmed = useRef(true);
-  const uploadCount = useRef(0);
   const framesLabel = useId();
   const framesHint = useId();
 
@@ -210,8 +191,17 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
   else if (!stillImage && typeof frames === 'number' && grid && !onGrid(frames, grid)) framesBlocker = `Frames must be ${describeGrid(grid)}`;
   else if (!stillImage && frames === 0) framesBlocker = 'Frames must be 1 or more'; // no grid known (JobParams: frames >= 1)
   const trimmedPrompt = prompt.trim();
-  // An image stored with a weaker class than the selected one waits for its repeat upload.
-  const imageTooLoose = image !== null && stricter(image.dataClass, dataClass) !== image.dataClass;
+  // An end frame (#148): offered for image-to-video when the pinned model takes one, or with Auto when any model does.
+  const endFrameOffered =
+    selectedCapability === 'i2v' &&
+    (capabilities.data?.items ?? []).some((entry) => entry.capability === 'i2v' && entry.end_frame && (!pinned || entry.model_id === pinned));
+  const armSnap = () => {
+    snapArmed.current = true;
+  };
+  const start = useInputImage(dataClass, needsImage, armSnap);
+  const end = useInputImage(dataClass, endFrameOffered, armSnap);
+  const { image, setImage, uploading, error: imageError, tooLoose: imageTooLoose, choose: chooseImage, remove: removeImage } = start;
+  const endImage = endFrameOffered ? end.image : null;
 
   const request: JobRequest | null = useMemo(() => {
     // A frame count off the grid stops the estimate rather than being snapped again (no route loop).
@@ -232,7 +222,9 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
       quant: keptQuant && pinned === keptQuant.model ? keptQuant.quant : null,
       priority,
       data_class: dataClass,
-      inputs: needsImage && image ? [{ sha256: image.asset.sha256, role: 'start' }] : [],
+      inputs: needsImage && image
+        ? [{ sha256: image.asset.sha256, role: 'start' }, ...(endImage ? [{ sha256: endImage.asset.sha256, role: 'end' as const }] : [])]
+        : [],
       params,
       quality, // tier picker and variations arrive with the Create workspace (#144)
       aspect,
@@ -253,6 +245,7 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
     dataClass,
     needsImage,
     image,
+    endImage,
     quality,
     aspect,
     count,
@@ -303,7 +296,14 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
           setQuality(request.quality ?? 'balanced');
           setAspect(request.aspect ?? null);
           const startInput = (request.inputs ?? []).find((item) => item.role === 'start');
-          return startInput ? useImage(startInput.sha256) : undefined;
+          const endInput = (request.inputs ?? []).find((item) => item.role === 'end');
+          const ended = endInput
+            ? api.asset(endInput.sha256, controller.signal).then((asset) => {
+                end.setImage({ asset, file: null, dataClass: asset.data_class });
+                setDataClass((current) => stricter(current, asset.data_class));
+              })
+            : undefined;
+          return Promise.all([startInput ? useImage(startInput.sha256) : undefined, ended]);
         })
       : (setCapability('i2v'), useImage(animate as string));
     started.catch((error: unknown) => {
@@ -379,50 +379,6 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
     if (typeof value === 'number' && grid && !onGrid(value, grid)) setFramesText(String(snapFrames(value, grid)));
   };
 
-  /** Upload `file` with `uploadClass`; only the latest upload counts. A failed repeat upload drops the image. */
-  const upload = (file: File, uploadClass: DataClass, repeat: boolean) => {
-    const count = ++uploadCount.current;
-    setImageError(undefined);
-    setUploading(file.name);
-    api
-      .uploadImage(file, uploadClass)
-      .then((asset) => {
-        // The answer names the stored class, which may be stricter already; the class sent is stored at least.
-        if (count === uploadCount.current) setImage({ asset, file, dataClass: stricter(uploadClass, asset.data_class) });
-      })
-      .catch((error: unknown) => {
-        if (count !== uploadCount.current) return;
-        if (repeat) setImage(null);
-        setImageError(error);
-      })
-      .finally(() => {
-        if (count === uploadCount.current) setUploading(null);
-      });
-  };
-
-  const chooseImage = (file: File) => {
-    snapArmed.current = true;
-    const problem = imageTypeProblem(file);
-    if (problem) {
-      setImageError(new Error(problem));
-      return;
-    }
-    upload(file, dataClass, false);
-  };
-  const removeImage = () => {
-    snapArmed.current = true;
-    setImage(null);
-    setImageError(undefined);
-  };
-
-  // A class stricter than the image is stored with: once no upload runs, and while the request takes the image, upload
-  // the same file again (the core tightens the stored class). Its answer stores at least the selected class, so the
-  // condition ends; a failed repeat upload drops the image, so nothing retries in a loop.
-  useEffect(() => {
-    if (needsImage && image?.file && imageTooLoose && uploading === null) upload(image.file, dataClass, true);
-    // `upload` is a new closure on every render; these values decide when to upload.
-  }, [needsImage, image, imageTooLoose, uploading, dataClass]);
-
   let blocker: string | null = null;
   if (!trimmedPrompt) blocker = 'Enter a prompt';
   else if (seed === undefined) blocker = 'Seed must be a whole number';
@@ -431,6 +387,8 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
     blocker = `Choose the ${imageLabel.toLowerCase()} file to store it as ${dataClass}`; // a Library image has no file to send again
   else if (needsImage && (uploading !== null || imageTooLoose)) blocker = `Uploading the ${imageLabel.toLowerCase()}`;
   else if (needsImage && !image) blocker = `Add ${selectedCapability === 'i2v' ? 'a start' : 'an input'} image`;
+  else if (endImage && !endImage.file && end.tooLoose) blocker = `Choose the end image file to store it as ${dataClass}`;
+  else if (endFrameOffered && (end.uploading !== null || end.tooLoose)) blocker = 'Uploading the end image';
   else if (submitting) blocker = 'Submitting';
   else if (estimate.status === 'loading' || estimate.status === 'idle') blocker = 'Estimating';
   else if (estimate.status === 'error') blocker = 'Estimate unavailable';
@@ -517,6 +475,16 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
               error={imageError}
               onChoose={chooseImage}
               onRemove={removeImage}
+            />
+          ) : null}
+          {needsImage && endFrameOffered ? (
+            <ImageInputField
+              label="End image"
+              image={end.image?.asset ?? null}
+              uploading={end.uploading}
+              error={end.error}
+              onChoose={end.choose}
+              onRemove={end.remove}
             />
           ) : null}
 

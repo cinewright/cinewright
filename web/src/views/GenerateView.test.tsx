@@ -100,8 +100,8 @@ const INPUT_SHA = 'a'.repeat(64);
 const OUTPUT_SHA = 'b'.repeat(64);
 const JOB_ID = '0193f2a4-7c1e-7b1a-9d3e-5f6a7b8c9d0e';
 
-function entry(capability: CapabilityEntry['capability'], modelId: string, modelName: string, limits: Limits): CapabilityEntry {
-  return { capability, model_id: modelId, model_name: modelName, quant: 'int8', limits, status: null, hosts: ['local'], sound: false };
+function entry(capability: CapabilityEntry['capability'], modelId: string, modelName: string, limits: Limits, endFrame = false): CapabilityEntry {
+  return { capability, model_id: modelId, model_name: modelName, quant: 'int8', limits, status: null, hosts: ['local'], sound: false, end_frame: endFrame };
 }
 
 function model(id: string, name: string, capabilities: ModelSummary['capabilities']): ModelSummary {
@@ -600,6 +600,34 @@ describe('GenerateView', () => {
     expect(within(strip).getByText('Variation 1')).toBeTruthy();
     expect(within(strip).getByText('Variation 2')).toBeTruthy();
     expect(calls.some((call) => call.path === '/api/v1/jobs' && call.method === 'GET' && call.query?.generation_id === JOB_ID)).toBe(true);
+  });
+
+  it('offers an end image on a model that takes one and sends it as the end frame', async () => {
+    const END_SHA = 'e'.repeat(64);
+    const PLAIN = 'plain-i2v';
+    const { calls } = renderView({
+      'GET /api/v1/capabilities': () => ({ items: [entry('i2v', LTX, LTX_NAME, LTX_LIMITS, true), entry('i2v', PLAIN, 'Plain', LTX_LIMITS)] }),
+      'GET /api/v1/models': () => ({ items: [model(LTX, LTX_NAME, ['i2v']), model(PLAIN, 'Plain', ['i2v'])] }),
+      'POST /api/v1/estimate': () => feasible(LTX),
+      'POST /api/v1/assets': () => (uploads(calls).length === 1 ? INPUT : { ...INPUT, sha256: END_SHA }),
+    });
+    await screen.findByRole('option', { name: LTX_NAME });
+    enterPrompt();
+    chooseFile(new File([new Uint8Array([137, 80, 78, 71])], 'start.png', { type: 'image/png' }));
+    await screen.findByRole('img', { name: 'Start image preview' });
+    // With Auto, a model that takes an end frame exists, so the field shows.
+    fireEvent.change(screen.getByLabelText('End image file'), { target: { files: [new File([new Uint8Array([137, 80])], 'end.png', { type: 'image/png' })] } });
+    await screen.findByRole('img', { name: 'End image preview' });
+    await waitFor(() =>
+      expect(estimates(calls).at(-1)?.inputs).toStrictEqual([
+        { sha256: INPUT_SHA, role: 'start' },
+        { sha256: END_SHA, role: 'end' },
+      ]),
+    );
+    // A pinned model without end frames hides the field and drops the end frame from the request.
+    pinModel(PLAIN);
+    await waitFor(() => expect(screen.queryByLabelText('End image file')).toBeNull());
+    await waitFor(() => expect(estimates(calls).at(-1)?.inputs).toStrictEqual([{ sha256: INPUT_SHA, role: 'start' }]));
   });
 
   it('asks for sound with the clip and shows whether the routed clip has sound', async () => {

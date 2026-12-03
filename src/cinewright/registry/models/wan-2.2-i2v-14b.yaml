@@ -14,6 +14,8 @@ family: Wan2.2
 # alone), but the model's allowed image prompt types are S/E/V/L without T, so a start image is required.
 # video_to_video / continuation is not mapped yet.
 capabilities: [i2v]
+# Wan2GP's image_prompt_types_allowed includes E (end image) at the pin: an i2v job ends on an `end` input (#148).
+end_frame: true
 limits:
   # Wan2GP resolution choices for a 1920x1088 pixel budget, VAE block size 16, 4K presets off.
   resolutions: [

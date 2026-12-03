@@ -424,7 +424,7 @@ def test_uploads_are_stored_off_the_event_loop(client, monkeypatch):
     ]
 
 
-def test_inputs_name_their_role_and_phase_1_accepts_start_only(client):
+def test_inputs_name_their_role(client):
     sha = client.post(f"{API}/assets", content=PNG, headers={"Content-Type": "image/png"}).json()["sha256"]
     body = {"capability": "i2i", "prompt": "a lighthouse"}
 
@@ -433,12 +433,12 @@ def test_inputs_name_their_role_and_phase_1_accepts_start_only(client):
         problem = assert_problem(client.post(f"{API}{path}", json={**body, "inputs": [sha]}), 422, "urn:cinewright:problem:invalid")
         assert '{"sha256": "<sha256>", "role": "start"}' in str(problem.model_dump())
 
-    # End frames and reference images arrive with phase 2.
-    for role in ("end", "reference"):
-        refused = client.post(f"{API}/jobs", json={**body, "inputs": [{"sha256": sha, "role": role}]})
-        problem = assert_problem(refused, 501, "urn:cinewright:problem:not-implemented")
-        assert problem.detail == f"Inputs with the role {role} arrives in phase 2."
-    assert_problem(client.post(f"{API}/estimate", json={**body, "inputs": [{"sha256": sha, "role": "end"}]}), 501)
+    # Reference images arrive later in phase 2; an end frame belongs to image-to-video (#148, `test_end_frame.py`).
+    refused = client.post(f"{API}/jobs", json={**body, "inputs": [{"sha256": sha, "role": "reference"}]})
+    problem = assert_problem(refused, 501, "urn:cinewright:problem:not-implemented")
+    assert problem.detail == "Inputs with the role reference arrives in phase 2."
+    end = client.post(f"{API}/estimate", json={**body, "inputs": [{"sha256": sha, "role": "end"}]})
+    assert assert_problem(end, 422).detail == "Only image-to-video takes an end frame; i2i takes none."
 
     two = [{"sha256": sha, "role": "start"}, {"sha256": sha, "role": "start"}]
     assert assert_problem(client.post(f"{API}/jobs", json={**body, "inputs": two}), 422).detail == (
