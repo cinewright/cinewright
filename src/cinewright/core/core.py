@@ -166,6 +166,7 @@ from cinewright.core.modelstore import (
 )
 from cinewright.core.provisioning import ENGINE_ID as WAN2GP
 from cinewright.core.provisioning import EngineProvisioner, ProvisioningStatus, bundled_uv
+from cinewright.core.recipes import Recipes
 from cinewright.core.registry import Registry
 from cinewright.core.scheduler import ACTIVE_STATES, LEASE_SECONDS, PREEMPTED, Scheduler, Tx, WorkerRecord, transition
 from cinewright.core.supervisor import WorkerLaunch, WorkerSupervisor
@@ -301,6 +302,7 @@ class Core:
         self.clock = clock
         self._detect = detect
         self.registry = registry if registry is not None else Registry.load()
+        self.recipes = Recipes(self.paths.recipes_dir)
         self.db = Database.open(self.paths.db_file)
         self.blobs = BlobStore(self.paths)
         self.event_log = EventLog(self.db)
@@ -2111,7 +2113,8 @@ class Core:
         raise NotImplementedFeature("Approval decisions", "phase 4")
 
     def list_recipes(self) -> RecipeList:
-        return RecipeList(items=[])
+        """The bundled recipes and the valid shared ones in the data folder's `recipes`, by id and version (#12)."""
+        return RecipeList(items=[entry.recipe.summary(entry.bundled) for entry in self.recipes.all()])
 
     def list_cast(self) -> CastList:
         return CastList(items=[])

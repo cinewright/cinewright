@@ -2540,6 +2540,18 @@ export interface components {
             /** Items */
             items: components["schemas"]["RecipeSummary"][];
         };
+        /** RecipeParameterInfo */
+        RecipeParameterInfo: {
+            /**
+             * Default
+             * @description Used when the request gives no value
+             */
+            default: boolean | number | string;
+            /** Description */
+            description?: string | null;
+            /** Name */
+            name: string;
+        };
         /** RecipeRef */
         RecipeRef: {
             /** Id */
@@ -2547,14 +2559,58 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** RecipeStepInfo */
+        RecipeStepInfo: {
+            capability: components["schemas"]["Capability"];
+            /** Id */
+            id: string;
+            /**
+             * Model
+             * @description The step's model pin; null lets the router choose
+             */
+            model?: string | null;
+            /**
+             * Uses
+             * @description The earlier steps whose outputs it takes as inputs
+             */
+            uses?: string[];
+        };
         /** RecipeSummary */
         RecipeSummary: {
+            /**
+             * Bundled
+             * @description Ships with the application; false for a file in the data folder's `recipes`
+             * @default true
+             */
+            bundled: boolean;
+            /** @description The capability of the step whose outputs are the result */
+            capability?: components["schemas"]["Capability"] | null;
             /** Description */
             description?: string | null;
             /** Id */
             id: string;
+            /**
+             * Inputs
+             * @description The roles of the input assets a request must provide
+             */
+            inputs?: components["schemas"]["InputRole"][];
             /** Name */
             name: string;
+            /**
+             * Output
+             * @description The step whose outputs are the result
+             */
+            output?: string | null;
+            /**
+             * Parameters
+             * @description Named values with defaults
+             */
+            parameters?: components["schemas"]["RecipeParameterInfo"][];
+            /**
+             * Steps
+             * @description In the order the file lists them
+             */
+            steps?: components["schemas"]["RecipeStepInfo"][];
             /** Version */
             version: number;
         };

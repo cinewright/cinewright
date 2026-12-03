@@ -3960,6 +3960,50 @@
         "title": "RecipeList",
         "type": "object"
       },
+      "RecipeParameterInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "default": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "Used when the request gives no value",
+            "title": "Default"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "default"
+        ],
+        "title": "RecipeParameterInfo",
+        "type": "object"
+      },
       "RecipeRef": {
         "additionalProperties": false,
         "properties": {
@@ -3980,9 +4024,66 @@
         "title": "RecipeRef",
         "type": "object"
       },
+      "RecipeStepInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "capability": {
+            "$ref": "#/components/schemas/Capability"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "pattern": "^[a-z0-9]+(?:-[a-z0-9.]+)*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The step's model pin; null lets the router choose",
+            "title": "Model"
+          },
+          "uses": {
+            "description": "The earlier steps whose outputs it takes as inputs",
+            "items": {
+              "type": "string"
+            },
+            "title": "Uses",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "capability"
+        ],
+        "title": "RecipeStepInfo",
+        "type": "object"
+      },
       "RecipeSummary": {
         "additionalProperties": false,
         "properties": {
+          "bundled": {
+            "default": true,
+            "description": "Ships with the application; false for a file in the data folder's `recipes`",
+            "title": "Bundled",
+            "type": "boolean"
+          },
+          "capability": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Capability"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The capability of the step whose outputs are the result"
+          },
           "description": {
             "anyOf": [
               {
@@ -3998,9 +4099,45 @@
             "title": "Id",
             "type": "string"
           },
+          "inputs": {
+            "description": "The roles of the input assets a request must provide",
+            "items": {
+              "$ref": "#/components/schemas/InputRole"
+            },
+            "title": "Inputs",
+            "type": "array"
+          },
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "output": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The step whose outputs are the result",
+            "title": "Output"
+          },
+          "parameters": {
+            "description": "Named values with defaults",
+            "items": {
+              "$ref": "#/components/schemas/RecipeParameterInfo"
+            },
+            "title": "Parameters",
+            "type": "array"
+          },
+          "steps": {
+            "description": "In the order the file lists them",
+            "items": {
+              "$ref": "#/components/schemas/RecipeStepInfo"
+            },
+            "title": "Steps",
+            "type": "array"
           },
           "version": {
             "title": "Version",
