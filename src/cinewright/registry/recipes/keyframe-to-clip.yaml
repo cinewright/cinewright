@@ -1,0 +1,21 @@
+# A sample recipe (#12): a keyframe image from the prompt, then a clip that starts on it.
+# Each step is a capability request; the router picks the model unless a step pins one.
+schema: cinewright.recipe/1
+id: keyframe-to-clip
+version: 1
+name: Keyframe to clip
+description: Renders a keyframe from the prompt, then animates it into a short clip that starts on that frame.
+parameters:
+  motion:
+    default: slow camera push-in
+    description: How the clip moves, appended to the prompt of the clip step.
+steps:
+  - id: keyframe
+    capability: t2i
+    prompt: "{prompt}"
+  - id: clip
+    capability: i2v
+    prompt: "{prompt}, {motion}"
+    inputs:
+      - step: keyframe
+        role: start

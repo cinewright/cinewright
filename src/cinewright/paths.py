@@ -54,9 +54,14 @@ class DataPaths:
     def logs_dir(self) -> Path:
         return self.root / "logs"
 
+    @property
+    def recipes_dir(self) -> Path:
+        """Shared recipe files (#12), one YAML file each."""
+        return self.root / "recipes"
+
     def asset_file(self, sha256: str) -> Path:
         return self.assets_dir / sha256[:2] / sha256
 
     def ensure(self) -> None:
-        for directory in (self.db_dir, self.assets_dir, self.models_dir, self.engines_dir, self.logs_dir):
+        for directory in (self.db_dir, self.assets_dir, self.models_dir, self.engines_dir, self.logs_dir, self.recipes_dir):
             directory.mkdir(parents=True, exist_ok=True)

@@ -34,6 +34,6 @@ def test_default_home_per_platform(tmp_path):
 def test_data_layout(tmp_path):
     paths = DataPaths(tmp_path)
     paths.ensure()
-    assert {p.name for p in tmp_path.iterdir()} == {"db", "assets", "models", "engines", "logs"}
+    assert {p.name for p in tmp_path.iterdir()} == {"db", "assets", "models", "engines", "logs", "recipes"}
     sha = "ab" + "0" * 62
     assert paths.asset_file(sha) == tmp_path / "assets" / "ab" / sha

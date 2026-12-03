@@ -1375,11 +1375,30 @@ class ApprovalList(Contract):
 # --------------------------------------------------------------------------- recipes, cast, presets (phase 2)
 
 
+class RecipeParameterInfo(Contract):
+    name: str
+    default: bool | int | float | str = Field(description="Used when the request gives no value")
+    description: str | None = None
+
+
+class RecipeStepInfo(Contract):
+    id: str
+    capability: Capability
+    model: ModelId | None = Field(default=None, description="The step's model pin; null lets the router choose")
+    uses: list[str] = Field(default_factory=list, description="The earlier steps whose outputs it takes as inputs")
+
+
 class RecipeSummary(Contract):
     id: str
     name: str
     version: int
     description: str | None = None
+    capability: Capability | None = Field(default=None, description="The capability of the step whose outputs are the result")
+    inputs: list[InputRole] = Field(default_factory=list, description="The roles of the input assets a request must provide")
+    parameters: list[RecipeParameterInfo] = Field(default_factory=list, description="Named values with defaults")
+    steps: list[RecipeStepInfo] = Field(default_factory=list, description="In the order the file lists them")
+    output: str | None = Field(default=None, description="The step whose outputs are the result")
+    bundled: bool = Field(default=True, description="Ships with the application; false for a file in the data folder's `recipes`")
 
 
 class RecipeList(Contract):
