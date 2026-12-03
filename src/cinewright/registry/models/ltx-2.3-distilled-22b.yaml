@@ -17,6 +17,8 @@ family: LTX-2
 # as the Control Image for an IC-LoRA, and a test on the reference PC returned a different person with the edit ignored.
 capabilities: [t2v, i2v, t2i]
 sound: true
+# Wan2GP's image_prompt_types_allowed includes E (end image) at the pin: an i2v job ends on an `end` input (#148).
+end_frame: true
 limits:
   # Wan2GP resolution choices for a 1920x1088 pixel budget, aligned to VAE block size 64, 4K presets off.
   resolutions: [

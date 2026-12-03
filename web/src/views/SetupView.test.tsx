@@ -175,6 +175,7 @@ const Z_IMAGE: CapabilityEntry = {
   status: null,
   hosts: ['local'],
   sound: false,
+  end_frame: false,
 };
 const MEASURED: CalibrationResult = {
   host_id: 'local',

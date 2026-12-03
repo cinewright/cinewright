@@ -57,6 +57,7 @@ from cinewright.api.schemas import (
     CalibrationResult,
     CalibrationRun,
     CalibrationStatus,
+    Capability,
     CapabilityEntry,
     CapabilityList,
     CastList,
@@ -780,6 +781,7 @@ class Core:
                             status=status,
                             hosts=allowed,
                             sound=model.sound and capability not in router.IMAGE_CAPABILITIES,
+                            end_frame=model.end_frame and capability == Capability.I2V,
                         )
                     )
         return CapabilityList(items=items)
@@ -1475,13 +1477,21 @@ class Core:
             classes.append(DataClass(row["data_class"]))
         return router.strictest(classes)
 
-    def _plan(self, request: JobRequest, prefer_held: bool = True) -> tuple[router.Plan, DataClass]:
-        """Route one request; a request that runs a recipe goes through `_recipe_steps` first."""
-        later = sorted({item.role.value for item in request.inputs if item.role != InputRole.START})
-        if later:
-            raise NotImplementedFeature(f"Inputs with the role {' and '.join(later)}", "phase 2")
+    def _plan(self, request: JobRequest, prefer_held: bool = True, step: bool = False) -> tuple[router.Plan, DataClass]:
+        """Route one request; a request that runs a recipe goes through `_recipe_steps` first. A recipe `step` may lack
+        its start input while planned: an earlier step makes it."""
+        if any(item.role == InputRole.REFERENCE for item in request.inputs):
+            raise NotImplementedFeature("Inputs with the role reference", "phase 2")
         if sum(item.role == InputRole.START for item in request.inputs) > 1:
             raise Invalid("A job takes at most one start input; name one asset with the role start.")
+        ends = sum(item.role == InputRole.END for item in request.inputs)
+        if ends:
+            if request.capability != Capability.I2V:
+                raise Invalid(f"Only image-to-video takes an end frame; {request.capability} takes none.")
+            if ends > 1:
+                raise Invalid("A job takes at most one end input; name one asset with the role end.")
+            if not step and not any(item.role == InputRole.START for item in request.inputs):
+                raise Invalid("An end frame needs a start image: the clip runs from the start image to the end frame.")
         loras = self._request_loras(request)
         data_class = self._data_class(request)
         plan = router.plan(
@@ -1532,9 +1542,8 @@ class Core:
                 f"Recipe {recipe.id} takes inputs with the roles {', '.join(wanted) or 'none'}; "
                 f"this request sends {', '.join(sent) or 'none'}."
             )
-        later = sorted({item.role.value for step in recipe.steps for item in step.inputs if item.role != InputRole.START})
-        if later:
-            raise NotImplementedFeature(f"Inputs with the role {' and '.join(later)}", "phase 2")
+        if any(item.role == InputRole.REFERENCE for step in recipe.steps for item in step.inputs):
+            raise NotImplementedFeature("Inputs with the role reference", "phase 2")
         try:
             values = recipe.values(ref.params)
         except RecipeError as exc:
@@ -1572,7 +1581,7 @@ class Core:
         and quality are the output step's; each reason names its step. The load of each step counts against the model
         workers hold now, not against the step before it."""
         recipe, steps, _ = self._recipe_steps(request)
-        plans = [(step, self._plan(step_request, prefer_held=False)[0]) for step, step_request in steps]
+        plans = [(step, self._plan(step_request, prefer_held=False, step=True)[0]) for step, step_request in steps]
         output = next(plan for step, plan in plans if step.id == recipe.output_step.id)
         etas = [plan.eta_seconds for _, plan in plans]
         costs = [plan.cost_eur for _, plan in plans]
@@ -1605,7 +1614,7 @@ class Core:
         steps = steps * request.count
         plans = []
         for step, step_request in steps[: len(steps) // request.count]:
-            plan, _ = self._plan(step_request, prefer_held=False)
+            plan, _ = self._plan(step_request, prefer_held=False, step=True)
             if plan.route is None:
                 raise Infeasible(
                     f"No model and host can run step {step.id} of recipe {recipe.id}; the reasons list each candidate.", plan.reasons
@@ -2627,7 +2636,9 @@ class Core:
         model = self._require_model(route.model_id)
         binding = self.registry.binding(route.model_id, route.quant, route.engine)
         inputs = []
-        for sha256 in request.input_hashes:
+        # Start before end: the worker protocol names no roles, and an engine adapter takes the frames in this order.
+        ordered = sorted(request.inputs, key=lambda item: item.role != InputRole.START)
+        for sha256 in (item.sha256 for item in ordered):
             asset = conn.execute("SELECT media_type FROM assets WHERE sha256 = ?", (sha256,)).fetchone()
             # Path only: the worker resolves it against its own core URL, which may name the loopback
             # address differently (localhost vs 127.0.0.1) than the core's configuration.
