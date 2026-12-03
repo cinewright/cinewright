@@ -36,6 +36,8 @@ export interface RailItem {
 }
 
 const RELOAD_DELAY_MS = 500;
+/** While a job runs, the video memory in use is read again this often; the worker reports it with every heartbeat. */
+export const VRAM_POLL_MS = 5000;
 
 function Item({ href, label, icon: Icon, current, count }: RailItem) {
   return (
@@ -73,8 +75,8 @@ const ENGINE_LIGHTS: Record<string, { state: LightState; word: string }> = {
   not_installed: { state: 'fail', word: 'Not set up' },
 };
 
-/** The local GPU: its name, the engine's state and the video memory the worker reports in use. */
-function GpuCard() {
+/** The local GPU: its name, the engine's state and the video memory the worker reports in use, read live while a job runs. */
+function GpuCard({ busy }: { busy: boolean }) {
   const hardware = useApi((signal) => api.hardware(signal));
   const hosts = useApi((signal) => api.hosts(signal));
   const system = useApi((signal) => api.system(signal));
@@ -88,6 +90,12 @@ function GpuCard() {
     timer.current = window.setTimeout(hosts.reload, RELOAD_DELAY_MS);
   });
   useEffect(() => () => window.clearTimeout(timer.current), []);
+  const reloadHosts = hosts.reload;
+  useEffect(() => {
+    if (!busy) return undefined;
+    const interval = window.setInterval(reloadHosts, VRAM_POLL_MS);
+    return () => window.clearInterval(interval);
+  }, [busy, reloadHosts]);
 
   const gpu = hardware.data?.gpus?.[0];
   const local = hosts.data?.items.find((host) => host.kind === 'local');
@@ -166,7 +174,7 @@ export function Rail({ route, libraryCount }: { route: string[]; libraryCount: n
         <ul className="rail__group">
           <Item href="queue" label="Queue" icon={ListOrdered} current={at('queue')} count={queueCount} />
         </ul>
-        <GpuCard />
+        <GpuCard busy={(queue?.running ?? 0) > 0} />
         <ul className="rail__group">
           <li>
             <a className="rail__item rail__item--system" href="#/system/setup" aria-current={at('system') ? 'page' : undefined}>
