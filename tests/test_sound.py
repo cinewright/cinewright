@@ -135,3 +135,13 @@ def test_a_preset_request_with_audio_runs_on_a_model_with_sound(sound_core, soun
     body = {"capability": "t2v", "prompt": "a street", "params": {"audio": True}, "recipe": {"id": "rain", "version": 1}}
     estimate = Estimate.model_validate(sound_client.post(f"{API}/estimate", json=body).json())
     assert (estimate.route.model_id, estimate.params.audio) == ("test-sound", True)
+
+
+def test_the_provenance_of_a_clip_says_whether_it_has_sound():
+    from cinewright.api.schemas import Capability as Cap
+    from cinewright.core.assets import provenance_params
+
+    clip = effective_params(request(capability="t2v", params={"audio": True}), SOUND_VIDEO)
+    assert provenance_params(clip, Cap.T2V, None).audio is True
+    assert provenance_params(effective_params(request(capability="t2v"), TEST_MODELS[1]), Cap.T2V, None).audio is False
+    assert provenance_params(effective_params(request(), TEST_MODELS[0]), Cap.T2I, None).audio is None

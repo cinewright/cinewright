@@ -205,6 +205,7 @@ def provenance_params(
         frames=None if image else params.frames,
         fps=None if image else params.fps,
         guidance=params.guidance,
+        audio=None if image else params.audio,
         extra=extra,
         quality=quality,
         aspect=aspect,
