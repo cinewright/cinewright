@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, isInaccessible, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
-import { ApiError, type Asset, type CapabilityEntry, type Estimate, type Job, type JobRequest, type Limits, type ModelSummary } from '../api/client';
+import { ApiError, type Asset, type CapabilityEntry, type Estimate, type Job, type JobRequest, type Limits, type ModelSummary, type PresetSummary } from '../api/client';
 import { EventsProvider } from '../api/events';
 import { formatDuration, formatEur } from '../lib/format';
 import { ProblemAnswer, StatusAnswer, stubApi, type ApiCall, type Routes } from '../test/api';
@@ -1103,6 +1103,68 @@ describe('GenerateView', () => {
     expect(await screen.findByRole('button', { name: 'No model can run this request' })).toBeTruthy();
     expect(estimates(calls).at(-1)).toMatchObject({ capability: 'i2i', model: null, inputs: [{ sha256: INPUT_SHA, role: 'start' }] });
     expect(screen.getByText('feasibility: no registry model offers i2i')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('GenerateView presets', () => {
+  function preset(id: string, name: string, models: string[], capability: CapabilityEntry['capability'] = 't2v'): PresetSummary {
+    return {
+      id,
+      name,
+      recipe: { id, version: 1 },
+      description: `${name} description`,
+      category: 'camera',
+      capability,
+      needs_start_frame: false,
+      models,
+      loras: [],
+      model_here: true,
+      runs_here: true,
+      usage_count: 0,
+      bundled: true,
+    };
+  }
+  const routes: Routes = {
+    'GET /api/v1/capabilities': () => ({ items: [entry('t2v', LTX, LTX_NAME, LTX_LIMITS), entry('t2v', WAN, WAN_NAME, WAN_LIMITS)] }),
+    'GET /api/v1/models': () => ({ items: [model(LTX, LTX_NAME, ['t2v']), model(WAN, WAN_NAME, ['t2v'])] }),
+    'GET /api/v1/presets': () => ({
+      items: [preset('dolly', 'Dolly in', [LTX, WAN]), preset('orbit', 'Orbit', [WAN]), preset('noir', 'Noir', [LTX], 't2i'), preset('none', 'Nowhere', [])],
+    }),
+    'POST /api/v1/estimate': () => feasible(LTX),
+  };
+
+  it('a tile adds its recipe to the request, and pressing it again takes it out', async () => {
+    const { calls } = renderView(routes);
+    const dolly = await screen.findByRole('button', { name: /Dolly in/ });
+    // Only the presets of the chosen capability with a model that runs them.
+    expect(screen.queryByRole('button', { name: /Noir/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Nowhere/ })).toBeNull();
+    enterPrompt();
+    fireEvent.click(dolly);
+    expect(dolly.getAttribute('aria-pressed')).toBe('true');
+    await waitFor(() => expect(estimates(calls).at(-1)).toMatchObject({ recipe: { id: 'dolly', version: 1 } }));
+    expect(screen.getByText(/Dolly in description/)).toBeTruthy();
+    fireEvent.click(dolly);
+    await waitFor(() => expect(estimates(calls).at(-1)?.recipe ?? null).toBeNull());
+  });
+
+  it('a pinned model hides the presets that do not run with it, and a hidden preset leaves the request', async () => {
+    const { calls } = renderView(routes);
+    fireEvent.click(await screen.findByRole('button', { name: /Orbit/ }));
+    enterPrompt();
+    await waitFor(() => expect(estimates(calls).at(-1)).toMatchObject({ recipe: { id: 'orbit', version: 1 } }));
+    pinModel(LTX);
+    expect(screen.queryByRole('button', { name: /Orbit/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /Dolly in/ })).toBeTruthy();
+    await waitFor(() => expect(estimates(calls).at(-1)).toMatchObject({ model: LTX, recipe: null }));
+  });
+
+  it('shows no tiles and no error when the presets cannot load', async () => {
+    const { calls } = renderView({ ...routes, 'GET /api/v1/presets': () => new ProblemAnswer(500, 'Server error', 'It broke.') });
+    enterPrompt();
+    await waitFor(() => expect(estimates(calls).length).toBeGreaterThan(0));
+    expect(screen.queryByRole('group', { name: 'Preset' })).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
   });
 });

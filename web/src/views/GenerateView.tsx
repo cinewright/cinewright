@@ -1,6 +1,7 @@
 // Generate: prompt, capability, optional model pin, input image, resolution, frames and frame rate, data class,
 // priority and seed, with a live estimate; then the submitted job's progress, preview frames and Library link.
-// The primary button stays disabled with a label that says what is missing.
+// The primary button stays disabled with a label that says what is missing. A preset tile (#13) of the chosen
+// capability adds its recipe to the request; a pinned model hides the presets that do not run with it.
 //
 // Field limits come from the pinned model, or from the model the latest estimate routed to (CapabilityEntry.limits).
 // A snapped value changes the request, so the estimate, the route and the limits can change again. The request
@@ -24,6 +25,7 @@ import {
   type DataClass,
   type Estimate,
   type JobRequest,
+  type PresetSummary,
   type Priority,
   type Schemas,
 } from '../api/client';
@@ -33,6 +35,7 @@ import { ErrorBanner } from '../components/Feedback';
 import { GenerationStrip } from '../components/GenerationStrip';
 import { ImageInputField } from '../components/ImageInputField';
 import { JobPanel, jobAnnouncement, useTrackedJob } from '../components/JobPanel';
+import { PresetTile } from '../components/PresetTile';
 import { Light } from '../components/StatusLight';
 import { DASH, formatDuration, formatEur } from '../lib/format';
 import { IMAGE_CAPABILITIES, IMAGE_INPUT_CAPABILITIES, describeGrid, frameGrid, onGrid, parseFrames, snapFrames } from '../lib/limits';
@@ -104,6 +107,8 @@ const MEDIUM_CAPABILITIES: Record<'image' | 'video', ReadonlySet<Capability>> = 
 export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
   const capabilities = useApi((signal) => api.capabilities(signal));
   const models = useApi((signal) => api.models(signal));
+  // Presets are an extra: when they cannot load, Create works without tiles.
+  const presets = useApi((signal) => api.presets(signal));
 
   const [prompt, setPrompt] = useState('');
   const [capability, setCapability] = useState<Capability | ''>('');
@@ -131,6 +136,7 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
   const [startError, setStartError] = useState<unknown>();
   const lastSubmitted = useRef<JobRequest | null>(null);
   const [count, setCount] = useState(1);
+  const [presetId, setPresetId] = useState('');
   const [generationId, setGenerationId] = useState<string | null>(null);
   const tracked = useTrackedJob();
   // True after a user edit; a snap caused by a route change clears it, so that snap cannot start another one.
@@ -163,6 +169,15 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
     [models.data, selectedCapability],
   );
   const pinned = modelOptions.some((model) => model.id === modelId) ? modelId : '';
+  // The presets of the chosen capability that run with a registry model, and with the pinned model while one is pinned.
+  const visiblePresets: PresetSummary[] = useMemo(
+    () =>
+      (presets.data?.items ?? []).filter(
+        (preset) => preset.capability === selectedCapability && (preset.models ?? []).length > 0 && (!pinned || (preset.models ?? []).includes(pinned)),
+      ),
+    [presets.data, selectedCapability, pinned],
+  );
+  const activePreset = visiblePresets.find((preset) => preset.id === presetId) ?? null;
 
   // The model whose limits the fields offer: the pinned one, else the one the latest estimate routed to.
   const limitsModelId = pinned || (routed?.capability === selectedCapability ? routed.modelId : '');
@@ -193,6 +208,8 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
   const request: JobRequest | null = useMemo(() => {
     // A frame count off the grid stops the estimate rather than being snapped again (no route loop).
     if (!trimmedPrompt || seed === undefined || framesBlocker) return null;
+    // A preset that starts on an image is refused without one: estimate it once the image is there.
+    if (activePreset?.needs_start_frame && !(needsImage && image)) return null;
     const params: Schemas['JobParams'] = { seed };
     if (resolution) params.resolution = resolution;
     if (!stillImage) {
@@ -211,6 +228,7 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
       quality, // tier picker and variations arrive with the Create workspace (#144)
       aspect,
       count,
+      recipe: activePreset ? activePreset.recipe : null,
     };
   }, [
     trimmedPrompt,
@@ -230,6 +248,7 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
     aspect,
     count,
     keptQuant,
+    activePreset,
   ]);
 
   // Remix (the request that made a Library asset, with a new seed) or Animate (an image as the start of image-to-video):
@@ -245,6 +264,9 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
     if (shape && ASPECTS.includes(shape as Schemas['Aspect'])) setAspect(shape as Schemas['Aspect']);
     const wanted = query.get('capability');
     if (wanted && wanted in CAPABILITIES) setCapability(wanted as Capability);
+    // The Presets view links here with `?preset=<id>&capability=<its capability>`.
+    const preset = query.get('preset');
+    if (preset) setPresetId(preset);
     const { remix, animate } = startFrom();
     if (!remix && !animate) return;
     const controller = new AbortController();
@@ -443,6 +465,7 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
   if (!trimmedPrompt) requestHint = 'Enter a prompt to get an estimate.';
   else if (seed === undefined) requestHint = 'Seed must be a whole number, 0 or more.';
   else if (framesBlocker) requestHint = `${framesBlocker}.`;
+  else if (activePreset?.needs_start_frame && !image) requestHint = `Add a start image to estimate ${activePreset.name}.`;
 
   return (
     <div className="view">
@@ -484,6 +507,25 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
               onChoose={chooseImage}
               onRemove={removeImage}
             />
+          ) : null}
+
+          {visiblePresets.length > 0 ? (
+            <fieldset className="choice">
+              <legend className="cw-field__label">Preset</legend>
+              <div className="preset-row">
+                {visiblePresets.map((preset) => (
+                  <PresetTile
+                    key={preset.id}
+                    preset={preset}
+                    pressed={preset.id === activePreset?.id}
+                    onPress={() => edit(setPresetId)(preset.id === activePreset?.id ? '' : preset.id)}
+                  />
+                ))}
+              </div>
+              <span className="cw-field__hint">
+                {activePreset?.description ?? 'A camera move or a look, added to your prompt.'} <a href="#/presets">All presets</a>
+              </span>
+            </fieldset>
           ) : null}
 
           <fieldset className="choice">

@@ -163,9 +163,8 @@ def test_the_estimate_adds_up_the_steps_and_names_them(core, worker):
     ("fields", "message"),
     [
         ({"capability": "t2i"}, "Recipe still-and-variant makes i2i (its step variant); send capability i2i."),
-        ({"count": 2}, "A recipe runs once per request; send count 1."),
-        ({"model": "test-image"}, "send no model, quant or loras with a recipe"),
-        ({"params": {"steps": 3}}, "params sets only seed"),
+        ({"count": 2}, "A recipe of several steps runs once per request; send count 1"),
+        ({"loras": [{"id": "some-lora"}]}, "send no loras with a recipe"),
         ({"inputs": [{"sha256": "0" * 64, "role": "start"}]}, "takes inputs with the roles none; this request sends start"),
         ({"recipe": {"id": "still-and-variant", "version": 1, "params": {"speed": 2}}}, "has no parameter speed"),
         ({"prompt": "x" * 3990}, "Step variant of recipe still-and-variant"),
@@ -206,3 +205,39 @@ def test_a_waiting_interactive_step_preempts_no_batch_job(core, worker):
     run = core.submit_job(run_request(), ClientKind.UI, None)  # interactive
     assert lease(core, worker).job_id == steps(core, run)[0].id  # the still runs; the variant waits for it
     assert core.heartbeat(other, Heartbeat(health={"state": "busy"})).preempt == []
+
+
+def test_the_requests_model_pin_and_params_apply_to_the_output_step_where_it_names_none(core, worker):
+    """#13: a preset (a one-step recipe) takes the Create form's settings; the step's own values win."""
+    run = core.submit_job(run_request(model="test-image", params={"steps": 3, "seed": 5}), ClientKind.UI, None)
+    still, variant = steps(core, run)
+    assert (still.request.model, still.request.params.steps) == (None, 2)  # not the output step, and its own steps win
+    assert (variant.request.model, variant.request.params.steps) == ("test-image", 3)
+
+
+def one_step(core, recipe_id: str, step: str) -> None:
+    lines = ["schema: cinewright.recipe/1", f"id: {recipe_id}", "version: 1", f"name: {recipe_id}", "steps:", f"  - {step}", ""]
+    text = "\n".join(lines)
+    (core.paths.recipes_dir / f"{recipe_id}.yaml").write_text(text, encoding="utf-8")
+
+
+def test_a_one_step_recipe_takes_variations_with_consecutive_seeds(core, worker):
+    one_step(core, "one", "{id: only, capability: t2i}")
+    request = JobRequest.model_validate(
+        {"capability": "t2i", "prompt": "a lighthouse", "recipe": {"id": "one", "version": 1}, "count": 3, "params": {"seed": 10}}
+    )
+    first = core.submit_job(request, ClientKind.UI, None)
+    jobs = steps(core, first)
+    assert [(job.step, job.variation) for job in jobs] == [("only", 0), ("only", 1), ("only", 2)]
+    assert first.id == jobs[0].id
+    seeds = {row["id"]: row["seed"] for row in core.db.query("SELECT id, seed FROM jobs")}
+    assert [seeds[job.id] for job in jobs] == [10, 11, 12]
+
+
+def test_a_pin_of_another_model_than_the_steps_own_is_refused(core, worker):
+    one_step(core, "pinned", "{id: only, capability: t2i, model: test-image}")
+    request = JobRequest.model_validate(
+        {"capability": "t2i", "prompt": "a lighthouse", "recipe": {"id": "pinned", "version": 1}, "model": "test-video"}
+    )
+    with pytest.raises(Invalid, match="Step only of recipe pinned runs on test-image; pin no other model."):
+        core.submit_job(request, ClientKind.UI, None)

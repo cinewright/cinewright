@@ -144,7 +144,8 @@ def test_shared_recipe_files_are_listed_and_invalid_or_duplicate_ones_skipped(co
     (folder / "notes.txt").write_text("not a recipe", encoding="utf-8")
     with caplog.at_level(logging.WARNING):
         items = core.list_recipes().items
-    assert [(item.id, item.version, item.bundled) for item in items] == [("keyframe-to-clip", 1, True), ("still-and-clip", 2, False)]
+    assert [(item.id, item.version) for item in items if not item.bundled] == [("still-and-clip", 2)]
+    assert ("keyframe-to-clip", 1) in [(item.id, item.version) for item in items if item.bundled]
     warnings = " ".join(record.getMessage() for record in caplog.records)
     for name in ("broken.yaml", "mine.yaml", "sample.yaml", "huge.yaml"):
         assert f"Skipped the recipe file {name}" in warnings  # copy.yaml sorts first and wins over mine.yaml

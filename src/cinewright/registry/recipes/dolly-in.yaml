@@ -1,0 +1,14 @@
+# A camera-move preset (#13) by prompt alone: no LoRA, so it runs with any image-to-video model.
+schema: cinewright.recipe/1
+id: dolly-in
+version: 1
+name: Dolly in
+description: The camera moves slowly toward the subject. Needs a start image.
+preset:
+  category: camera
+  icon: dolly-in
+steps:
+  - id: clip
+    capability: i2v
+    prompt: "{prompt}, the camera slowly dollies in toward the subject"
+    inputs: [{input: start, role: start}]

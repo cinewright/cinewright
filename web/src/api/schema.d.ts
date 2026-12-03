@@ -736,6 +736,32 @@ export interface paths {
         /** List Recipes */
         get: operations["listRecipes"];
         put?: never;
+        /**
+         * Import Recipe
+         * @description Import a recipe or preset file (#13) into the data folder's `recipes`. Refused with 422 when it is not a valid recipe
+         *     file and with 409 (`recipe_exists`) when its id and version exist already; a new version of a recipe is a new file.
+         */
+        post: operations["importRecipe"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/recipes/{recipe_id}/versions/{version}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Recipe
+         * @description A recipe or preset file as stored (#13): YAML that names models and LoRAs by registry id, so it holds no code and no
+         *     file paths, and every file it uses is hash-pinned in the registry.
+         */
+        get: operations["exportRecipe"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -1947,7 +1973,7 @@ export interface components {
             quality: components["schemas"]["QualityTier"];
             /** Quant */
             quant?: string | null;
-            /** @description Run a recipe (`GET /recipes`, #12): one job per step under one generation, a step waiting for the steps whose outputs it uses. `capability` is the recipe's, `params` sets only `seed` (step i runs with seed + i), the request names no model, quantization or LoRAs and sends the inputs the recipe lists. `POST /jobs` returns the job of the recipe's output step */
+            /** @description Run a recipe (`GET /recipes`, #12): one job per step under one generation, a step waiting for the steps whose outputs it uses. `capability` is the recipe's and the request sends the inputs the recipe lists and no LoRAs; step i runs with seed + i. A model pin, its quantization and `params` other than `seed` apply to the output step where it sets none (#13); `count` above 1 only for a recipe of one step (a preset). `POST /jobs` returns the job of the recipe's output step, or the first variation's */
             recipe?: components["schemas"]["RecipeRef"] | null;
         };
         /**
@@ -2313,22 +2339,81 @@ export interface components {
             /** Size Bytes */
             size_bytes: number;
         };
+        /**
+         * PresetCategory
+         * @description What a preset does (#13): a camera move, a look, or an effect.
+         * @enum {string}
+         */
+        PresetCategory: "camera" | "style" | "effect";
         /** PresetList */
         PresetList: {
             /** Items */
             items: components["schemas"]["PresetSummary"][];
         };
-        /** PresetSummary */
+        /**
+         * PresetSummary
+         * @description A preset (#13): a one-step recipe with fixed parameters, run from Create with one click.
+         */
         PresetSummary: {
+            /**
+             * Bundled
+             * @description Ships with the application; false for a file in the data folder's `recipes`
+             * @default true
+             */
+            bundled: boolean;
+            /** @description The capability a request with this preset sends */
+            capability?: components["schemas"]["Capability"] | null;
+            category?: components["schemas"]["PresetCategory"] | null;
+            /** Description */
+            description?: string | null;
             /** Duration S */
             duration_s?: number | null;
             /** Fps */
             fps?: number | null;
+            /**
+             * Icon
+             * @description A hint for the tile's icon, e.g. `dolly-in`; clients fall back to their own
+             */
+            icon?: string | null;
             /** Id */
             id: string;
+            /**
+             * Loras
+             * @description The registry LoRAs it applies
+             */
+            loras?: string[];
+            /**
+             * Model Here
+             * @description One of its models is installed on this computer and not measured as unable to run
+             * @default false
+             */
+            model_here: boolean;
+            /**
+             * Models
+             * @description The registry models it runs with; a client hides it while another model is pinned
+             */
+            models?: string[];
             /** Name */
             name: string;
+            /**
+             * Needs Start Frame
+             * @description A request sends an input with the role `start`
+             * @default false
+             */
+            needs_start_frame: boolean;
             recipe: components["schemas"]["RecipeRef"];
+            /**
+             * Runs Here
+             * @description `model_here`, and its LoRAs are installed
+             * @default false
+             */
+            runs_here: boolean;
+            /**
+             * Usage Count
+             * @description How often it ran on this core
+             * @default 0
+             */
+            usage_count: number;
         };
         /**
          * Priority
@@ -2541,6 +2626,26 @@ export interface components {
              * @description Installed disk space of the quantization, its shared files included, as `GET /models` showed it
              */
             size_bytes: number;
+        };
+        /**
+         * RecipeImport
+         * @description A recipe or preset file to import (`POST /recipes`, #13).
+         */
+        RecipeImport: {
+            /**
+             * Text
+             * @description The YAML file's content
+             */
+            text: string;
+        };
+        /**
+         * RecipeImported
+         * @description The result of `POST /recipes`: the stored recipe and the file name it got in the data folder's `recipes`.
+         */
+        RecipeImported: {
+            /** File */
+            file: string;
+            recipe: components["schemas"]["RecipeSummary"];
         };
         /** RecipeList */
         RecipeList: {
@@ -3401,7 +3506,7 @@ export interface operations {
                 data_class?: components["schemas"]["DataClass"] | null;
                 /** @description Only favourites */
                 favourite?: boolean;
-                /** @description Phase 2: no asset names a preset yet, so the list is empty */
+                /** @description A preset's (or recipe's) id: the assets made with it (#13) */
                 preset?: string | null;
                 /** @description Phase 2: no asset names a cast member yet, so the list is empty */
                 cast?: string | null;
@@ -5447,6 +5552,124 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Problem"];
                     "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    importRecipe: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecipeImport"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecipeImported"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    exportRecipe: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                recipe_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The recipe file as stored */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/yaml": unknown;
+                    "text/plain": string;
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": unknown;
+                    "text/plain": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": unknown;
+                    "text/plain": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": unknown;
+                    "text/plain": components["schemas"]["Problem"];
                 };
             };
         };

@@ -84,6 +84,7 @@ from cinewright.api.schemas import (
     JobInput,
     JobKind,
     JobList,
+    JobParams,
     JobPreview,
     JobRequest,
     JobState,
@@ -106,12 +107,14 @@ from cinewright.api.schemas import (
     ModelSummary,
     OutputUploaded,
     PresetList,
+    PresetSummary,
     Priority,
     Progress,
     ProvenanceAsset,
     ProvenanceLora,
     QualityTier,
     QuotaEviction,
+    RecipeImported,
     RecipeList,
     RecipeRef,
     RecommendationList,
@@ -1501,8 +1504,9 @@ class Core:
 
         Each step request takes the step's prompt template, model pin, parameters and LoRAs, the request's priority, the
         strictest data class of the request and its inputs (so every output carries it), and the request's quality tier
-        and aspect ratio where the step names none. Inputs from other steps join a step's request once those steps
-        succeeded (`_fill_waiting_steps`).
+        and aspect ratio where the step names none. The request's model pin and its `params` other than `seed` apply to
+        the output step where it names none of its own (so a preset, a one-step recipe, takes the Create form's settings,
+        #13). Inputs from other steps join a step's request once those steps succeeded (`_fill_waiting_steps`).
         """
         assert request.recipe is not None
         ref = request.recipe
@@ -1512,12 +1516,14 @@ class Core:
         output = recipe.output_step
         if request.capability != output.capability:
             raise Invalid(f"Recipe {recipe.id} makes {output.capability} (its step {output.id}); send capability {output.capability}.")
-        if request.count != 1:
-            raise Invalid("A recipe runs once per request; send count 1.")
-        if request.model is not None or request.quant is not None or request.loras:
-            raise Invalid("A recipe's steps choose their models and LoRAs; send no model, quant or loras with a recipe.")
-        if set(request.params.model_dump(exclude_defaults=True)) - {"seed"}:
-            raise Invalid("With a recipe, params sets only seed; set the recipe's parameters in recipe.params.")
+        if request.count != 1 and len(recipe.steps) > 1:
+            raise Invalid("A recipe of several steps runs once per request; send count 1 (a one-step recipe takes variations).")
+        if request.loras:
+            raise Invalid("A recipe's steps choose their LoRAs; send no loras with a recipe.")
+        if request.model is not None and output.model is not None and request.model != output.model:
+            raise Invalid(f"Step {output.id} of recipe {recipe.id} runs on {output.model}; pin no other model.")
+        overrides = request.params.model_dump(exclude_defaults=True)
+        overrides.pop("seed", None)
         sent = sorted(item.role.value for item in request.inputs)
         wanted = sorted(role.value for role in recipe.request_inputs)
         if sent != wanted:
@@ -1536,15 +1542,19 @@ class Core:
         given = {item.role: item.sha256 for item in request.inputs}
         steps = []
         for step in recipe.steps:
+            last = step is output
             try:
+                params = recipe.step_params(step, values)
+                if last and overrides:  # the step's own values win
+                    params = JobParams.model_validate({**overrides, **params.model_dump(exclude_defaults=True)})
                 step_request = JobRequest(
                     capability=step.capability,
                     prompt=recipe.step_prompt(step, request.prompt, values),
                     negative_prompt=recipe.step_negative_prompt(step, request.prompt, values) or request.negative_prompt,
                     inputs=[JobInput(sha256=given[item.input], role=item.role) for item in step.inputs if item.input is not None],
-                    params=recipe.step_params(step, values),
-                    model=step.model,
-                    quant=step.quant,
+                    params=params,
+                    model=step.model or (request.model if last else None),
+                    quant=step.quant if step.model is not None else (request.quant if last else None),
                     priority=request.priority,
                     data_class=data_class,
                     quality=step.quality or request.quality,
@@ -1590,20 +1600,23 @@ class Core:
         quantization installed while the run waits.
         """
         recipe, steps, data_class = self._recipe_steps(request)
+        variations = request.count > 1  # a one-step recipe: one job per variation, as for a plain request
+        steps = steps * request.count
         plans = []
-        for step, step_request in steps:
+        for step, step_request in steps[: len(steps) // request.count]:
             plan, _ = self._plan(step_request, prefer_held=False)
             if plan.route is None:
                 raise Infeasible(
                     f"No model and host can run step {step.id} of recipe {recipe.id}; the reasons list each candidate.", plan.reasons
                 )
             plans.append(plan)
+        plans = plans * request.count
         costs = [plan.cost_eur for plan in plans]
         if request.budget_eur is not None and (None in costs or sum(c for c in costs if c is not None) > request.budget_eur):
             raise Infeasible(
                 f"The steps of recipe {recipe.id} cost more than the budget of €{request.budget_eur:.2f}, or their cost is unknown."
             )
-        base_seed = request.params.seed if request.params.seed is not None else secrets.randbelow(2**31 - MAX_STEPS)
+        base_seed = request.params.seed if request.params.seed is not None else secrets.randbelow(2**31 - MAX_STEPS - MAX_VARIATIONS)
         for index, ((_, step_request), plan) in enumerate(zip(steps, plans, strict=True)):
             assert plan.route is not None
             router.effective_params(step_request, self._require_model(plan.route.model_id), base_seed + index)
@@ -1624,7 +1637,7 @@ class Core:
                             "INSERT INTO job_needs (job_id, role, needs_job_id) VALUES (?, ?, ?)",
                             (job_id, item.role.value, job_ids[index_of[item.step]]),
                         )
-        return job_ids[index_of[recipe.output_step.id]]
+        return job_ids[0] if variations else job_ids[index_of[recipe.output_step.id]]
 
     @staticmethod
     def _fill_waiting_steps(tx: Tx, job_id: str, sha256: str) -> None:
@@ -1646,7 +1659,25 @@ class Core:
 
         A request that runs a recipe gets the estimate of all its steps and no tiers (`_estimate_recipe`)."""
         if request.recipe is not None:
-            return self._estimate_recipe(request)
+            estimate = self._estimate_recipe(request)
+            if not tiers:
+                return estimate
+            per_tier = []
+            for tier in QualityTier:
+                tier_estimate = estimate if tier == request.quality else self._estimate_recipe(request.model_copy(update={"quality": tier}))
+                per_tier.append(
+                    TierEstimate(
+                        quality=tier,
+                        feasible=tier_estimate.feasible,
+                        route=tier_estimate.route,
+                        eta_seconds=tier_estimate.eta_seconds,
+                        peak_vram_mb=tier_estimate.peak_vram_mb,
+                        status=tier_estimate.status,
+                        params=tier_estimate.params,
+                        reasons=tier_estimate.reasons,
+                    )
+                )
+            return estimate.model_copy(update={"tiers": per_tier})
         plan, _ = self._plan(request)
         per_tier = []
         if tiers:
@@ -1957,10 +1988,13 @@ class Core:
         query = query or LibraryQuery()
         totals = self.db.query_one("SELECT COUNT(*) AS count, COALESCE(SUM(size_bytes), 0) AS size FROM assets")
         library = LibraryTotals(count=totals["count"], size_bytes=totals["size"])
-        if query.preset or query.cast:  # no asset names a preset or a cast member before phase 2
+        if query.cast:  # no asset names a cast member before #14
             return AssetList(items=[], totals=library)
         where: list[str] = []
         params: list[object] = []
+        if query.preset:  # a preset is a recipe (#13): the assets whose provenance names it
+            where.append("json_extract(provenance, '$.recipe.id') = ?")
+            params.append(query.preset)
         if query.text:
             match = _fts_match(query.text)
             if match is None:
@@ -2287,7 +2321,77 @@ class Core:
         return CastList(items=[])
 
     def list_presets(self) -> PresetList:
-        return PresetList(items=[])
+        """The recipes marked as presets (#13), with the models they run with and whether they run on this computer."""
+        installed = self.models.installed()
+        installed_loras = self.models.installed_loras()
+        wont_run = {
+            (row.model_id, row.quant)
+            for row in self._calibration_rows()
+            if row.host_id == LOCAL_HOST_ID and row.status == CalibrationStatus.WONT_RUN
+        }
+        usage = {
+            (row["recipe_id"], row["version"]): row["runs"]
+            for row in self.db.query(
+                "SELECT json_extract(recipe, '$.id') AS recipe_id, json_extract(recipe, '$.version') AS version, "
+                "COUNT(DISTINCT generation_id) AS runs FROM jobs WHERE recipe IS NOT NULL GROUP BY recipe_id, version"
+            )
+        }
+        items = []
+        for entry in self.recipes.all():
+            recipe = entry.recipe
+            if recipe.preset is None:
+                continue
+            step = recipe.steps[0]
+            loras = [self.registry.lora(lora.id) for lora in step.loras]
+            models = [
+                model.id
+                for model in self.registry.all()
+                if step.capability in model.capabilities
+                and (step.model is None or model.id == step.model)
+                and all(lora is not None and lora.family == model.family for lora in loras)
+            ]
+            local = any(
+                (model_id, quant) in installed and (model_id, quant) not in wont_run for model_id, quant in installed if model_id in models
+            )
+            params = recipe.step_params(step, recipe.values({}))
+            items.append(
+                PresetSummary(
+                    id=recipe.id,
+                    name=recipe.name,
+                    recipe=RecipeRef(id=recipe.id, version=recipe.version),
+                    duration_s=params.duration_s,
+                    fps=params.fps,
+                    description=recipe.description,
+                    category=recipe.preset.category,
+                    icon=recipe.preset.icon,
+                    capability=step.capability,
+                    needs_start_frame=InputRole.START in recipe.request_inputs,
+                    models=models,
+                    loras=[lora.id for lora in step.loras],
+                    model_here=local,
+                    runs_here=local and all(lora.id in installed_loras for lora in step.loras),
+                    usage_count=usage.get((recipe.id, recipe.version), 0),
+                    bundled=entry.bundled,
+                )
+            )
+        return PresetList(items=items)
+
+    def recipe_file(self, recipe_id: str, version: int) -> str:
+        """A recipe's file as stored (an export, #13): a data file that names LoRAs and models by registry id only."""
+        entry = self.recipes.entry(recipe_id, version)
+        if entry is None:
+            raise NotFound(f"Recipe {recipe_id} version {version} does not exist; GET /recipes lists the recipes.")
+        return entry.text
+
+    def import_recipe(self, text: str) -> RecipeImported:
+        """Store a recipe or preset file in the data folder's `recipes` (#13); refused when invalid or when it exists."""
+        try:
+            entry, name = self.recipes.add(text)
+        except RecipeError as exc:
+            raise Invalid(f"This is not a valid recipe file: {exc}.") from None
+        except FileExistsError as exc:
+            raise Conflict(str(exc), code="recipe_exists") from None
+        return RecipeImported(recipe=entry.recipe.summary(False), file=name)
 
     # ------------------------------------------------------------------ worker protocol
 

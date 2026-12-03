@@ -2374,7 +2374,7 @@
                 "type": "null"
               }
             ],
-            "description": "Run a recipe (`GET /recipes`, #12): one job per step under one generation, a step waiting for the steps whose outputs it uses. `capability` is the recipe's, `params` sets only `seed` (step i runs with seed + i), the request names no model, quantization or LoRAs and sends the inputs the recipe lists. `POST /jobs` returns the job of the recipe's output step"
+            "description": "Run a recipe (`GET /recipes`, #12): one job per step under one generation, a step waiting for the steps whose outputs it uses. `capability` is the recipe's and the request sends the inputs the recipe lists and no LoRAs; step i runs with seed + i. A model pin, its quantization and `params` other than `seed` apply to the output step where it sets none (#13); `count` above 1 only for a recipe of one step (a preset). `POST /jobs` returns the job of the recipe's output step, or the first variation's"
           }
         },
         "required": [
@@ -3306,6 +3306,16 @@
         "title": "OutputUploaded",
         "type": "object"
       },
+      "PresetCategory": {
+        "description": "What a preset does (#13): a camera move, a look, or an effect.",
+        "enum": [
+          "camera",
+          "style",
+          "effect"
+        ],
+        "title": "PresetCategory",
+        "type": "string"
+      },
       "PresetList": {
         "additionalProperties": false,
         "properties": {
@@ -3325,7 +3335,46 @@
       },
       "PresetSummary": {
         "additionalProperties": false,
+        "description": "A preset (#13): a one-step recipe with fixed parameters, run from Create with one click.",
         "properties": {
+          "bundled": {
+            "default": true,
+            "description": "Ships with the application; false for a file in the data folder's `recipes`",
+            "title": "Bundled",
+            "type": "boolean"
+          },
+          "capability": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Capability"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The capability a request with this preset sends"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PresetCategory"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
           "duration_s": {
             "anyOf": [
               {
@@ -3348,16 +3397,73 @@
             ],
             "title": "Fps"
           },
+          "icon": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A hint for the tile's icon, e.g. `dolly-in`; clients fall back to their own",
+            "title": "Icon"
+          },
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "loras": {
+            "description": "The registry LoRAs it applies",
+            "items": {
+              "maxLength": 80,
+              "pattern": "^[a-z0-9]+(?:-[a-z0-9.]+)*$",
+              "type": "string"
+            },
+            "title": "Loras",
+            "type": "array"
+          },
+          "model_here": {
+            "default": false,
+            "description": "One of its models is installed on this computer and not measured as unable to run",
+            "title": "Model Here",
+            "type": "boolean"
+          },
+          "models": {
+            "description": "The registry models it runs with; a client hides it while another model is pinned",
+            "items": {
+              "maxLength": 80,
+              "pattern": "^[a-z0-9]+(?:-[a-z0-9.]+)*$",
+              "type": "string"
+            },
+            "title": "Models",
+            "type": "array"
           },
           "name": {
             "title": "Name",
             "type": "string"
           },
+          "needs_start_frame": {
+            "default": false,
+            "description": "A request sends an input with the role `start`",
+            "title": "Needs Start Frame",
+            "type": "boolean"
+          },
           "recipe": {
             "$ref": "#/components/schemas/RecipeRef"
+          },
+          "runs_here": {
+            "default": false,
+            "description": "`model_here`, and its LoRAs are installed",
+            "title": "Runs Here",
+            "type": "boolean"
+          },
+          "usage_count": {
+            "default": 0,
+            "description": "How often it ran on this core",
+            "minimum": 0.0,
+            "title": "Usage Count",
+            "type": "integer"
           }
         },
         "required": [
@@ -3964,6 +4070,43 @@
           "size_bytes"
         ],
         "title": "QuotaEviction",
+        "type": "object"
+      },
+      "RecipeImport": {
+        "additionalProperties": false,
+        "description": "A recipe or preset file to import (`POST /recipes`, #13).",
+        "properties": {
+          "text": {
+            "description": "The YAML file's content",
+            "maxLength": 262144,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "RecipeImport",
+        "type": "object"
+      },
+      "RecipeImported": {
+        "additionalProperties": false,
+        "description": "The result of `POST /recipes`: the stored recipe and the file name it got in the data folder's `recipes`.",
+        "properties": {
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "recipe": {
+            "$ref": "#/components/schemas/RecipeSummary"
+          }
+        },
+        "required": [
+          "recipe",
+          "file"
+        ],
+        "title": "RecipeImported",
         "type": "object"
       },
       "RecipeList": {
@@ -5734,7 +5877,7 @@
             }
           },
           {
-            "description": "Phase 2: no asset names a preset yet, so the list is empty",
+            "description": "A preset's (or recipe's) id: the assets made with it (#13)",
             "in": "query",
             "name": "preset",
             "required": false,
@@ -5748,7 +5891,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Phase 2: no asset names a preset yet, so the list is empty",
+              "description": "A preset's (or recipe's) id: the assets made with it (#13)",
               "title": "Preset"
             }
           },
@@ -8449,6 +8592,159 @@
           }
         },
         "summary": "List Recipes",
+        "tags": [
+          "library"
+        ]
+      },
+      "post": {
+        "description": "Import a recipe or preset file (#13) into the data folder's `recipes`. Refused with 422 when it is not a valid recipe\nfile and with 409 (`recipe_exists`) when its id and version exist already; a new version of a recipe is a new file.",
+        "operationId": "importRecipe",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecipeImport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecipeImported"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Implemented"
+          }
+        },
+        "summary": "Import Recipe",
+        "tags": [
+          "library"
+        ]
+      }
+    },
+    "/api/v1/recipes/{recipe_id}/versions/{version}/file": {
+      "get": {
+        "description": "A recipe or preset file as stored (#13): YAML that names models and LoRAs by registry id, so it holds no code and no\nfile paths, and every file it uses is hash-pinned in the registry.",
+        "operationId": "exportRecipe",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recipe_id",
+            "required": true,
+            "schema": {
+              "maxLength": 80,
+              "pattern": "^[a-z0-9]+(?:-[a-z0-9.]+)*$",
+              "title": "Recipe Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/yaml": {},
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The recipe file as stored"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {},
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {},
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {},
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          }
+        },
+        "summary": "Export Recipe",
         "tags": [
           "library"
         ]

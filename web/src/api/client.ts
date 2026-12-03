@@ -31,6 +31,7 @@ export type JobState = Schemas['JobState'];
 export type Limits = Schemas['Limits'];
 export type ModelStoreUsage = Schemas['ModelStoreUsage'];
 export type ModelSummary = Schemas['ModelSummary'];
+export type PresetSummary = Schemas['PresetSummary'];
 export type Priority = Schemas['Priority'];
 export type Progress = Schemas['Progress'];
 export type Provenance = Schemas['Provenance'];
@@ -291,6 +292,14 @@ export const api = {
     }
   },
 
+  /** The presets (#13): one-step recipes with a category, the models they run with and whether they run on this PC. */
+  presets: (signal?: AbortSignal) => request<Schemas['PresetList']>('GET', '/api/v1/presets', { signal }),
+  /** Stores a recipe or preset file in the data folder (201); 409 `recipe_exists` when its id and version exist, 422 when invalid. */
+  loras: (signal?: AbortSignal) => request<Schemas['LoraList']>('GET', '/api/v1/loras', { signal }),
+  /** Starts a LoRA install in the background (202); progress follows as `lora` events, GET /loras holds the state. */
+  installLora: (loraId: string) => request<void>('POST', '/api/v1/loras/{lora_id}/install', { params: { lora_id: loraId } }),
+  importRecipe: (text: string) => request<Schemas['RecipeImported']>('POST', '/api/v1/recipes', { body: { text } }),
+
   hosts: (signal?: AbortSignal) => request<Schemas['HostList']>('GET', '/api/v1/hosts', { signal }),
   /** A new text encoder variant is switched in the background (202); GET /hosts shows it once the switch is done. */
   updateHost: (hostId: string, patch: HostPatch) => request<void>('PATCH', '/api/v1/hosts/{host_id}', { params: { host_id: hostId }, body: patch }),
@@ -310,5 +319,8 @@ export interface LibraryFilters {
   media?: Schemas['MediaKind'];
   favourite?: boolean;
 }
+/** A recipe's or preset's file, to share it (an export, #13). */
+export const recipeFileUrl = (recipeId: string, version: number) =>
+  apiUrl('/api/v1/recipes/{recipe_id}/versions/{version}/file', { recipe_id: recipeId, version: String(version) });
 export const assetProvenanceUrl = (sha256: string) => apiUrl('/api/v1/assets/{sha256}/provenance', { sha256 });
 export const EVENTS_URL = apiUrl('/api/v1/events');

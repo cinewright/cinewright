@@ -63,7 +63,7 @@ def list_assets(
     made_by: str | None = Query(default=None, max_length=80, description="`human` (web UI), or an agent's name"),
     data_class: DataClass | None = Query(default=None),
     favourite: bool = Query(default=False, description="Only favourites"),
-    preset: str | None = Query(default=None, max_length=80, description="Phase 2: no asset names a preset yet, so the list is empty"),
+    preset: str | None = Query(default=None, max_length=80, description="A preset's (or recipe's) id: the assets made with it (#13)"),
     cast: str | None = Query(default=None, max_length=80, description="Phase 2: no asset names a cast member yet, so the list is empty"),
 ) -> AssetList:
     """The Library, newest first, narrowed by the filters (all must hold), with the whole Library's totals."""
