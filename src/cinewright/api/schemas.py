@@ -1106,6 +1106,9 @@ class ProvenanceParams(Contract):
     frames: int | None = Field(default=None, description="null for images")
     fps: int | None = Field(default=None, description="null for images")
     guidance: float | None = None
+    audio: bool | None = Field(
+        default=None, description="The clip carries a soundtrack (#149); null for images and in records of earlier releases"
+    )
     extra: dict[str, Any] | None = Field(
         default=None,
         description="The entries of `params.extra` the worker passed on to the engine as asked; null when it did not report them",

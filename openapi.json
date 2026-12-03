@@ -3941,6 +3941,18 @@
             ],
             "description": "The request's aspect ratio; null when it named none"
           },
+          "audio": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The clip carries a soundtrack (#149); null for images and in records of earlier releases",
+            "title": "Audio"
+          },
           "extra": {
             "anyOf": [
               {

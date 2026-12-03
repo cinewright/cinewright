@@ -2581,6 +2581,11 @@ export interface components {
             /** @description The request's aspect ratio; null when it named none */
             aspect?: components["schemas"]["Aspect"] | null;
             /**
+             * Audio
+             * @description The clip carries a soundtrack (#149); null for images and in records of earlier releases
+             */
+            audio?: boolean | null;
+            /**
              * Extra
              * @description The entries of `params.extra` the worker passed on to the engine as asked; null when it did not report them
              */
