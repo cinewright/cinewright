@@ -1,0 +1,15 @@
+# VAE of Wan 2.2 TI2V 5B (ti2v_2_2), which Wan2GP loads instead of the Wan 2.1 VAEs and without the CLIP image encoder.
+# Source of truth: Wan2GP models/wan/wan_handler.py (query_model_files, test_wan_5B branch) at the pinned commit
+# (38758d3c73366422efcf609abb63cab8385f3552).
+# Hashes and sizes: Hugging Face API, lfs.oid (SHA-256) and lfs.size from
+# POST https://huggingface.co/api/models/DeepBeepMeep/Wan2.2/paths-info/<revision>, read on 2026-12-03.
+id: wan-2.2-vae
+source:
+  provider: huggingface
+  repo: DeepBeepMeep/Wan2.2
+  revision: c3308829fe5145559c1dbd48e5ef1f23c367d4bc
+files:
+  - name: Wan2.2_VAE.safetensors
+    url: https://huggingface.co/DeepBeepMeep/Wan2.2/resolve/c3308829fe5145559c1dbd48e5ef1f23c367d4bc/Wan2.2_VAE.safetensors
+    sha256: bb6e5e515ca6af2cb2b7bbf8bfc790b8c306832c34e0a76193507c3739ebf54a
+    size_bytes: 2818780191

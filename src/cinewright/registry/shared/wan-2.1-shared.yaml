@@ -1,6 +1,6 @@
 # Engine files Wan2GP loads for the Wan 14B models (t2v_2_2, i2v_2_2), besides the transformer of the chosen
-# quantization. Source of truth: Wan2GP models/wan/wan_handler.py (query_model_def: text encoder; query_model_files:
-# tokenizer, CLIP and VAE files) at the pinned commit (38758d3c73366422efcf609abb63cab8385f3552).
+# quantization and the text encoder (wan-2.1-umt5). Source of truth: Wan2GP models/wan/wan_handler.py
+# (query_model_files: CLIP and VAE files) at the pinned commit (38758d3c73366422efcf609abb63cab8385f3552).
 # Hashes and sizes: Hugging Face API for the repository at the revision below, read on 2026-11-24. Files in Git LFS:
 # lfs.oid (SHA-256) and lfs.size from POST https://huggingface.co/api/models/<repo>/paths-info/<revision>.
 # Files marked `content` are stored without LFS: SHA-256 and size of the content served at the resolve URL.
@@ -10,39 +10,6 @@ source:
   repo: DeepBeepMeep/Wan2.1
   revision: 378286d397e160409d4d453e0c9336d54780ac74
 files:
-  # UMT5-XXL text encoder, one file per text_encoder_quantization, plus its tokenizer.
-  - name: models_t5_umt5-xxl-enc-bf16.safetensors
-    subfolder: umt5-xxl/
-    variant: bf16
-    url: https://huggingface.co/DeepBeepMeep/Wan2.1/resolve/378286d397e160409d4d453e0c9336d54780ac74/umt5-xxl/models_t5_umt5-xxl-enc-bf16.safetensors
-    sha256: ec346c46bef27b0cca2a02c08757f60632b297cd9d21e759491765b0c6463869
-    size_bytes: 11361847677
-  - name: models_t5_umt5-xxl-enc-quanto_int8.safetensors
-    subfolder: umt5-xxl/
-    variant: int8
-    url: https://huggingface.co/DeepBeepMeep/Wan2.1/resolve/378286d397e160409d4d453e0c9336d54780ac74/umt5-xxl/models_t5_umt5-xxl-enc-quanto_int8.safetensors
-    sha256: 5e4961851c78838931990549810ed51c9036081b2ad80bf464c4e2603c5f922c
-    size_bytes: 6733337738
-  - name: special_tokens_map.json
-    subfolder: umt5-xxl/
-    url: https://huggingface.co/DeepBeepMeep/Wan2.1/resolve/378286d397e160409d4d453e0c9336d54780ac74/umt5-xxl/special_tokens_map.json
-    sha256: 7b8a9f5040adb67b5805abdfd42c1f8d0f3d0e711f10726580eb3789cd0ad61d  # content
-    size_bytes: 6623
-  - name: spiece.model
-    subfolder: umt5-xxl/
-    url: https://huggingface.co/DeepBeepMeep/Wan2.1/resolve/378286d397e160409d4d453e0c9336d54780ac74/umt5-xxl/spiece.model
-    sha256: e3909a67b780650b35cf529ac782ad2b6b26e6d1f849d3fbb6a872905f452458
-    size_bytes: 4548313
-  - name: tokenizer.json
-    subfolder: umt5-xxl/
-    url: https://huggingface.co/DeepBeepMeep/Wan2.1/resolve/378286d397e160409d4d453e0c9336d54780ac74/umt5-xxl/tokenizer.json
-    sha256: 6e197b4d3dbd71da14b4eb255f4fa91c9c1f2068b20a2de2472967ca3d22602b
-    size_bytes: 16837417
-  - name: tokenizer_config.json
-    subfolder: umt5-xxl/
-    url: https://huggingface.co/DeepBeepMeep/Wan2.1/resolve/378286d397e160409d4d453e0c9336d54780ac74/umt5-xxl/tokenizer_config.json
-    sha256: ed9a3a8b0faa71a70a32847e0435fe036e6e112d4df4edb7bb48a921e344dc05  # content
-    size_bytes: 61728
   # XLM-RoBERTa CLIP image encoder and its tokenizer.
   - name: models_clip_open-clip-xlm-roberta-large-vit-huge-14-bf16.safetensors
     subfolder: xlm-roberta-large/

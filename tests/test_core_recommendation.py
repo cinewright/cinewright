@@ -36,6 +36,15 @@ def profile(name: str) -> HardwareProfile:
     return HardwareProfile.model_validate_json((PROFILES / f"{name}.json").read_text(encoding="utf-8"))
 
 
+def without(model_id: str) -> Registry:
+    """The bundled registry without `model_id`."""
+    bundled = Registry.load()
+    return Registry([model for model in bundled.all() if model.id != model_id], bundled.components())
+
+
+WAN_5B = "wan-2.2-ti2v-5b"
+
+
 def run(name: str, registry: Registry | None = None, *, country: str = "DE", free: int = PLENTY, **kwargs) -> HostRecommendation:
     return recommend(
         profile(name),
@@ -73,6 +82,9 @@ def with_geo_exclusion(model_id: str, exclusions: list[str]) -> Registry:
 
 
 # ---------------------------------------------------------------------- the rule on recorded profiles
+#
+# Tests of LTX-2.3's memory thresholds on small PCs run without Wan 2.2 TI2V 5B (`without(WAN_5B)`): the 5B model is
+# small enough to fill those PCs (test_8_gb_vram_with_32_gb_ram_gets_the_wan_5b_model_for_video).
 
 
 def test_16_gb_vram_with_64_gb_ram_gets_the_largest_quantizations_and_the_int8_text_encoder():
@@ -94,7 +106,7 @@ def test_16_gb_vram_with_64_gb_ram_gets_the_largest_quantizations_and_the_int8_t
 
 
 def test_8_gb_vram_with_32_gb_ram_counts_the_offloaded_text_encoder_against_the_ram():
-    rec = run("rtx-8gb-ram-32gb")
+    rec = run("rtx-8gb-ram-32gb", without(WAN_5B))
 
     # Offloaded weights share the RAM with the text encoder. Even LTX-2.3 Q4_K_M (12.1 GB) with its int8 Gemma 3 text
     # encoder (12.3 GB) leaves less than the 8 GB reserve of the 31.8 GB, and so do both Wan 2.2 int8 quantizations, so
@@ -108,11 +120,11 @@ def test_8_gb_vram_with_32_gb_ram_counts_the_offloaded_text_encoder_against_the_
     )
     assert rec.text_encoder_variant == "int8"
     assert "8.0 GB of VRAM" in rec.text_encoder_reason
-    assert rec.download_bytes == download(Registry.load(), [(Z_IMAGE, "bf16")], "int8")
+    assert rec.download_bytes == download(without(WAN_5B), [(Z_IMAGE, "bf16")], "int8")
 
 
 def test_offloading_needs_the_weights_and_the_text_encoder_in_ram_with_the_reserve():
-    registry = Registry.load()
+    registry = without(WAN_5B)
     q4 = next(q for q in registry.get(LTX).quantizations if q.id == "Q4_K_M")
     weights = sum(f.size_bytes for f in q4.files) // MIB
     encoder = max(f.size_bytes for c in registry.requirements(LTX) for f in c.files if f.variant == "int8") // MIB
@@ -365,7 +377,7 @@ def test_an_installed_quantization_that_does_not_run_leaves_the_pick_by_size():
     assert [(i.model_id, i.quant, i.installed) for i in rec.installs][0] == (LTX, "Q8_0", False)
 
     # On 8 GB of VRAM with 32 GB of RAM no LTX-2.3 quantization is expected to run, installed or not.
-    rec = run("rtx-8gb-ram-32gb", install_states={(LTX, "Q4_K_M"): InstallState.INSTALLED})
+    rec = run("rtx-8gb-ram-32gb", without(WAN_5B), install_states={(LTX, "Q4_K_M"): InstallState.INSTALLED})
     assert choices(rec)["t2v"] == (None, None, False) and LTX not in {i.model_id for i in rec.installs}
 
 
@@ -373,7 +385,7 @@ def test_an_installed_quantization_that_does_not_run_leaves_the_pick_by_size():
 
 
 def test_8_gb_vram_with_32_gb_ram_gets_no_video_model_for_lack_of_about_half_a_gigabyte_of_ram():
-    registry = Registry.load()
+    registry = without(WAN_5B)
     q4 = next(q for q in registry.get(LTX).quantizations if q.id == "Q4_K_M")
     weights = sum(f.size_bytes for f in q4.files) // MIB
     encoder = max(f.size_bytes for c in registry.requirements(LTX) for f in c.files if f.variant == "int8") // MIB
@@ -381,7 +393,7 @@ def test_8_gb_vram_with_32_gb_ram_gets_no_video_model_for_lack_of_about_half_a_g
     # The closest video model is LTX-2.3 Q4_K_M offloaded: its weights, its int8 text encoder and the 8 GB reserve.
     short = (weights + encoder + 8 * 1024 - host.ram_total_mb) * MIB
 
-    rec = run("rtx-8gb-ram-32gb")
+    rec = run("rtx-8gb-ram-32gb", without(WAN_5B))
 
     by_capability = {c.capability.value: c for c in rec.capabilities}
     assert (by_capability["t2v"].limit, by_capability["t2v"].missing_bytes) == ("ram", short)
@@ -422,7 +434,7 @@ def test_an_upgrade_is_not_suggested_when_the_store_with_both_quantizations_exce
 
 def smallest_ltx() -> tuple[int, int]:
     """LTX-2.3 Q4_K_M's weights and its int8 text encoder, in MB."""
-    registry = Registry.load()
+    registry = without(WAN_5B)
     q4 = next(q for q in registry.get(LTX).quantizations if q.id == "Q4_K_M")
     encoder = max(f.size_bytes for c in registry.requirements(LTX) for f in c.files if f.variant == "int8") // MIB
     return sum(f.size_bytes for f in q4.files) // MIB, encoder
@@ -431,7 +443,7 @@ def smallest_ltx() -> tuple[int, int]:
 def with_memory(vram_mb: int, ram_mb: int) -> HostRecommendation:
     host = profile("rtx-8gb-ram-32gb")
     changed = host.model_copy(update={"ram_total_mb": ram_mb, "gpus": [host.gpus[0].model_copy(update={"vram_total_mb": vram_mb})]})
-    return recommend(changed, Registry.load(), host_name="Local", country="DE", free_disk_bytes=PLENTY, free_disk_measured=True)
+    return recommend(changed, without(WAN_5B), host_name="Local", country="DE", free_disk_bytes=PLENTY, free_disk_measured=True)
 
 
 def test_too_little_vram_for_any_model_names_the_vram_that_alone_makes_one_run():
@@ -754,7 +766,7 @@ def test_a_dismissed_video_notice_stays_dismissed_after_a_restart_and_returns_wh
         recorded = profile(name).model_copy(update=changes)
         return Core(
             config,
-            registry=Registry.load(),
+            registry=without(WAN_5B),
             detect=lambda data_dir, host_id="local": recorded.model_copy(update={"host_id": host_id}),
             download_transport=httpx.MockTransport(no_network),
             free_disk=lambda path: FREE_LOCAL,
@@ -798,7 +810,7 @@ def test_a_dismissed_video_notice_shows_again_when_its_reason_goes_away_and_retu
         recorded = profile(name)
         return Core(
             config,
-            registry=Registry.load(),
+            registry=without(WAN_5B),
             detect=lambda data_dir, host_id="local": recorded.model_copy(update={"host_id": host_id}),
             download_transport=httpx.MockTransport(no_network),
             free_disk=lambda path: FREE_LOCAL,
@@ -829,3 +841,12 @@ def test_a_dismissed_video_notice_shows_again_when_its_reason_goes_away_and_retu
         assert returned is not None and returned.limit == "ram" and not returned.dismissed
     finally:
         core.close()
+
+
+def test_8_gb_vram_with_32_gb_ram_gets_the_wan_5b_model_for_video():
+    rec = run("rtx-8gb-ram-32gb")
+    picked = choices(rec)
+    assert picked["t2v"][0] == WAN_5B and picked["i2v"][0] == WAN_5B
+    assert picked["t2i"] == (Z_IMAGE, "bf16", True)
+    assert rec.video_notice is None
+    assert WAN_5B in {install.model_id for install in rec.installs}

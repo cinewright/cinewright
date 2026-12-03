@@ -49,6 +49,7 @@ MVP_MODEL_TYPES = (
     "ltx2_22B_distilled_gguf_q8_0",
     "t2v_2_2",
     "i2v_2_2",
+    "ti2v_2_2",
 )
 # Z-Image Turbo int8 with the int8 text encoder: the transformer and the root-level shared files in the store root,
 # the Qwen3 text encoder with its tokenizer and config files in Qwen3/ (upstream files_locator.locate_file).
@@ -374,7 +375,7 @@ def test_installs_in_progress_that_share_a_file_count_it_once_and_both_install(e
     env.store.run_install(second)
 
     assert set(WAN_T2V_INT8) | set(WAN_I2V_INT8) | {UMT5_INT8} <= env.placed()
-    assert env.hub.served(env.url("wan-2.1-shared", UMT5_INT8)) == 1
+    assert env.hub.served(env.url("wan-2.1-umt5", UMT5_INT8)) == 1
     assert {r["state"] for r in env.rows("SELECT state FROM installed_models")} == {"installed"}
 
 

@@ -26,6 +26,7 @@ MOCK_STAND_IN_MODELS = (
     "z_image",
     "t2v_2_2",
     "i2v_2_2",
+    "ti2v_2_2",
     "ltx2_22B_distilled",
     "ltx2_22B_distilled_gguf_q4_k_m",
     "ltx2_22B_distilled_gguf_q6_k",

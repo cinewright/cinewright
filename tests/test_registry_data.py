@@ -18,7 +18,7 @@ from cinewright.core.registry import Registry
 REGISTRY_DIR = Path(cinewright.__file__).parent / "registry"
 MODEL_FILES = sorted((REGISTRY_DIR / "models").glob("*.yaml"))
 SHARED_FILES = sorted((REGISTRY_DIR / "shared").glob("*.yaml"))
-MVP_MODEL_IDS = {"z-image-turbo", "ltx-2.3-distilled-22b", "wan-2.2-i2v-14b", "wan-2.2-t2v-14b"}
+MVP_MODEL_IDS = {"z-image-turbo", "ltx-2.3-distilled-22b", "wan-2.2-i2v-14b", "wan-2.2-t2v-14b", "wan-2.2-ti2v-5b"}
 FILE_HOSTS = {"huggingface.co", "civitai.com"}
 EXTENSIONS = {".safetensors": "safetensors", ".gguf": "gguf"}
 WANGP_NOTICE = (
@@ -376,6 +376,15 @@ WAN_14B = {
         "Wan2.1_VAE_upscale2x_imageonly_real_v1.safetensors",
     ],
 }
+# Wan 2.2 TI2V 5B (test_wan_5B in wan_handler): the UMT5 text encoder and tokenizer, and the Wan 2.2 VAE from another
+# repository instead of the CLIP image encoder and Wan 2.1 VAEs.
+WAN_5B_FILES = {
+    ("DeepBeepMeep/Wan2.1", "umt5-xxl/special_tokens_map.json"),
+    ("DeepBeepMeep/Wan2.1", "umt5-xxl/spiece.model"),
+    ("DeepBeepMeep/Wan2.1", "umt5-xxl/tokenizer.json"),
+    ("DeepBeepMeep/Wan2.1", "umt5-xxl/tokenizer_config.json"),
+    ("DeepBeepMeep/Wan2.2", "Wan2.2_VAE.safetensors"),
+}
 WAN2GP_SHARED_FILES = {
     "z_image": Z_IMAGE,
     "ltx2_22B_distilled": LTX_2_3,
@@ -384,6 +393,7 @@ WAN2GP_SHARED_FILES = {
     "ltx2_22B_distilled_gguf_q8_0": LTX_2_3,
     "t2v_2_2": WAN_14B,
     "i2v_2_2": WAN_14B,
+    "ti2v_2_2": {"repo": "DeepBeepMeep/Wan2.1", "text_encoder": WAN_14B["text_encoder"], "files": WAN_5B_FILES},
 }
 TEXT_ENCODER_VARIANTS = ("bf16", "int8")
 SHARED_EXTENSIONS = {".safetensors", ".gguf", ".json", ".txt", ".model"}
@@ -391,7 +401,8 @@ SHARED_EXTENSIONS = {".safetensors", ".gguf", ".json", ".txt", ".model"}
 
 def expected_shared_files(model_type: str, variant: str) -> set[tuple[str, str]]:
     family = WAN2GP_SHARED_FILES[model_type]
-    return {(family["repo"], path) for path in [family["text_encoder"][variant], *family["files"]]}
+    files = {item if isinstance(item, tuple) else (family["repo"], item) for item in family["files"]}
+    return {(family["repo"], family["text_encoder"][variant]), *files}
 
 
 def required_shared_files(registry: Registry, model_id: str, variant: str) -> list[tuple[str, str]]:
@@ -453,11 +464,18 @@ def test_no_resolve_main_url_in_registry():
 
 # Wan2GP's LoRA folder of each MVP model type: the family handler's `get_lora_dir` at the pinned commit (wan_handler,
 # ltx2_handler, z_image_handler). Wan 2.2 I2V shares the T2V folder (`test_i2v_2_2` excludes it from `wan_i2v`).
-LORA_DIRS = {"wan-2.2-t2v-14b": "wan", "wan-2.2-i2v-14b": "wan", "ltx-2.3-distilled-22b": "ltx2", "z-image-turbo": "z_image"}
+# Wan 2.2 TI2V 5B names none yet: its folder `wan_5B` does not fit the lower-case `lora_dir` pattern.
+LORA_DIRS = {
+    "wan-2.2-t2v-14b": "wan",
+    "wan-2.2-i2v-14b": "wan",
+    "wan-2.2-ti2v-5b": None,
+    "ltx-2.3-distilled-22b": "ltx2",
+    "z-image-turbo": "z_image",
+}
 
 
 def test_every_model_names_wan2gps_lora_folder_of_its_types():
     registry = Registry.load()
     assert {model.id: model.lora_dir for model in registry.all()} == LORA_DIRS
     for lora in registry.loras():  # every bundled LoRA lands in that folder
-        assert registry.lora_path(lora).split("/")[1] in set(LORA_DIRS.values())
+        assert registry.lora_path(lora).split("/")[1] in set(LORA_DIRS.values()) - {None}
