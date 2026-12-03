@@ -1731,11 +1731,18 @@ export interface components {
             /** Outputs */
             outputs?: string[];
             progress?: components["schemas"]["Progress"] | null;
+            /** @description The recipe run the job is a step of; its generation holds the other steps */
+            recipe?: components["schemas"]["RecipeRef"] | null;
             request: components["schemas"]["JobRequest"];
             route?: components["schemas"]["Route"] | null;
             /** Started At */
             started_at?: string | null;
             state: components["schemas"]["JobState"];
+            /**
+             * Step
+             * @description The recipe step the job runs; `variation` is its index in the recipe
+             */
+            step?: string | null;
             /**
              * Variation
              * @description Index in its generation, from 0; its seed is the first variation's plus this
@@ -1940,7 +1947,7 @@ export interface components {
             quality: components["schemas"]["QualityTier"];
             /** Quant */
             quant?: string | null;
-            /** @description Phase 2; rejected with 501 until recipes exist */
+            /** @description Run a recipe (`GET /recipes`, #12): one job per step under one generation, a step waiting for the steps whose outputs it uses. `capability` is the recipe's, `params` sets only `seed` (step i runs with seed + i), the request names no model, quantization or LoRAs and sends the inputs the recipe lists. `POST /jobs` returns the job of the recipe's output step */
             recipe?: components["schemas"]["RecipeRef"] | null;
         };
         /**
@@ -2556,6 +2563,13 @@ export interface components {
         RecipeRef: {
             /** Id */
             id: string;
+            /**
+             * Params
+             * @description Values of the recipe's parameters (`GET /recipes`); a parameter not named takes its default
+             */
+            params?: {
+                [key: string]: boolean | number | string;
+            };
             /** Version */
             version: number;
         };

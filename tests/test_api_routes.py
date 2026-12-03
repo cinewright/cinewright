@@ -82,7 +82,7 @@ def test_every_route_returns_its_declared_model_or_a_problem(client):
     job_body = {"capability": "t2i", "prompt": "a lighthouse"}
     call("POST", "/estimate", 200, schemas.Estimate, json=job_body)
     call("POST", "/jobs", 409, json=job_body)  # no worker yet: infeasible
-    call("POST", "/jobs", 501, json={**job_body, "recipe": {"id": "r", "version": 1}})
+    call("POST", "/jobs", 404, json={**job_body, "recipe": {"id": "r", "version": 1}})
     call("POST", "/jobs", 422, json={"capability": "t2i"})
 
     upload = call("POST", "/assets", 201, schemas.Asset, content=PNG, headers={"Content-Type": "image/png"})
@@ -179,8 +179,6 @@ def test_not_implemented_routes_name_feature_and_phase(client):
     ]:
         problem = assert_problem(client.request(method, API + path), 501, NOT_IMPLEMENTED)
         assert (problem.model_extra["feature"], problem.model_extra["phase"]) == (feature, phase)
-    recipe = client.post(f"{API}/jobs", json={"capability": "t2i", "prompt": "x", "recipe": {"id": "r", "version": 1}})
-    assert assert_problem(recipe, 501, NOT_IMPLEMENTED).model_extra["phase"] == "phase 2"
 
 
 def test_infeasible_submit_lists_the_router_reasons(client):

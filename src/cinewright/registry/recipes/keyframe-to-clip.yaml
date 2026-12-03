@@ -1,5 +1,6 @@
 # A sample recipe (#12): a keyframe image from the prompt, then a clip that starts on it.
-# Each step is a capability request; the router picks the model unless a step pins one.
+# Each step is a capability request; the router picks the model unless a step pins one. Both steps render 16:9, so the
+# keyframe is the clip's start frame without cropping (Z-Image's own tiers are square).
 schema: cinewright.recipe/1
 id: keyframe-to-clip
 version: 1
@@ -13,9 +14,11 @@ steps:
   - id: keyframe
     capability: t2i
     prompt: "{prompt}"
+    aspect: "16:9"
   - id: clip
     capability: i2v
     prompt: "{prompt}, {motion}"
+    aspect: "16:9"
     inputs:
       - step: keyframe
         role: start

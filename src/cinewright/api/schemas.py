@@ -781,6 +781,9 @@ class JobParams(Contract):
 class RecipeRef(Contract):
     id: str
     version: int = Field(ge=1)
+    params: dict[str, bool | int | float | str] = Field(
+        default_factory=dict, description="Values of the recipe's parameters (`GET /recipes`); a parameter not named takes its default"
+    )
 
 
 class LoraRef(Contract):
@@ -791,6 +794,7 @@ class LoraRef(Contract):
 
 
 MAX_JOB_LORAS = 4
+MAX_RECIPE_STEPS = 16  # most steps one recipe has (#12)
 
 
 class JobInput(Contract):
@@ -810,7 +814,13 @@ class JobRequest(Contract):
     data_class: DataClass = DataClass.PRIVATE
     budget_eur: float | None = Field(default=None, ge=0)
     deadline: datetime | None = None
-    recipe: RecipeRef | None = Field(default=None, description="Phase 2; rejected with 501 until recipes exist")
+    recipe: RecipeRef | None = Field(
+        default=None,
+        description="Run a recipe (`GET /recipes`, #12): one job per step under one generation, a step waiting for the steps "
+        "whose outputs it uses. `capability` is the recipe's, `params` sets only `seed` (step i runs with seed + i), the "
+        "request names no model, quantization or LoRAs and sends the inputs the recipe lists. `POST /jobs` returns the job of "
+        "the recipe's output step",
+    )
     quality: QualityTier = Field(
         default=QualityTier.BALANCED,
         description="Quality tier: the router takes resolution and steps from the model's `quality_tiers`; explicit `params` win",
@@ -910,6 +920,8 @@ class Job(Contract):
     created_at: datetime
     started_at: datetime | None = None
     finished_at: datetime | None = None
+    recipe: RecipeRef | None = Field(default=None, description="The recipe run the job is a step of; its generation holds the other steps")
+    step: str | None = Field(default=None, description="The recipe step the job runs; `variation` is its index in the recipe")
 
 
 class JobPreview(Contract):

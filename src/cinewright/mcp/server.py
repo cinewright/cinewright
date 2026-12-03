@@ -42,7 +42,7 @@ from pydantic import Field
 
 from cinewright import __version__
 from cinewright.api.deps import UPLOAD_MEDIA_TYPES
-from cinewright.api.schemas import API_PREFIX, DEFAULT_PORT, DataClass, JobRequest, JobState, MediaKind, Sha256
+from cinewright.api.schemas import API_PREFIX, DEFAULT_PORT, MAX_RECIPE_STEPS, DataClass, JobRequest, JobState, MediaKind, Sha256
 
 DEFAULT_PUBLIC_URL = f"http://127.0.0.1:{DEFAULT_PORT}"
 CLIENT_HEADER = "X-Cinewright-Client"
@@ -155,12 +155,13 @@ def _tool_functions(api: httpx.AsyncClient | None, public_url: str) -> list[Call
         return await call("POST", path, body=_body(request))
 
     async def submit(request: JobRequest, ctx: Context) -> dict[str, Any]:
-        """Start a job, or one per variation (request.count); returns the job ids, the first one's state and the generation."""
+        """Start a job, one per variation (count) or one per recipe step (recipe); returns job ids, state and generation."""
         job = await call("POST", "/jobs", body=_body(request), headers=_attribution(ctx))
         job_ids = [job["id"]]
-        if request.count > 1:
-            path = f"/jobs?generation_id={urllib.parse.quote(job['generation_id'], safe='')}&limit={request.count}"
-            job_ids = [item["id"] for item in reversed((await call("GET", path))["items"])]
+        if request.count > 1 or request.recipe is not None:
+            limit = request.count if request.recipe is None else MAX_RECIPE_STEPS
+            path = f"/jobs?generation_id={urllib.parse.quote(job['generation_id'], safe='')}&limit={limit}"
+            job_ids = [item["id"] for item in sorted((await call("GET", path))["items"], key=lambda item: item.get("variation", 0))]
         return {"job_id": job["id"], "state": job["state"], "generation_id": job["generation_id"], "job_ids": job_ids}
 
     async def upload_asset(
@@ -212,6 +213,8 @@ def _tool_functions(api: httpx.AsyncClient | None, public_url: str) -> list[Call
         path = f"/jobs/{urllib.parse.quote(job_id, safe='')}"
         job = await call("GET", path)
         status = {key: job.get(key) for key in ("id", "state", "progress", "eta_seconds", "outputs", "error")}
+        if job.get("step"):  # a step of a recipe run
+            status["step"] = job["step"]
         image = None
         if job.get("state") == JobState.RUNNING:
             response = await send("GET", f"{path}/preview", missing_ok=True)  # 404: no preview (yet), not an error
@@ -233,7 +236,7 @@ def _tool_functions(api: httpx.AsyncClient | None, public_url: str) -> list[Call
         return _result(result, image)
 
     async def list_recipes() -> dict[str, Any]:
-        """List the available recipes (multi-step workflows)."""
+        """List the recipes (multi-step workflows) with their steps, parameters and the inputs a request sends."""
         return await call("GET", "/recipes")
 
     async def list_cast() -> dict[str, Any]:

@@ -408,3 +408,28 @@ def test_a_lora_a_queued_job_uses_cannot_be_removed(lstore):
     lstore.idle()
     lease_request(lstore, {"capability": "t2i", "prompt": "a lighthouse", "loras": [{"id": STYLE.id}]})
     assert assert_problem(lstore.client.delete(f"{API}/loras/{STYLE.id}"), 409).model_extra["code"] == "in_use"
+
+
+def test_a_recipe_step_with_a_lora_lists_its_hash_and_weight_with_the_recipe_in_provenance(lstore):
+    """#12: a step names a LoRA by registry id; its output's provenance lists the LoRA's hash and weight and the recipe."""
+    lstore.install("z-image-turbo", "int8")
+    assert lstore.client.post(f"{API}/loras/{STYLE.id}/install").status_code == 202
+    lstore.idle()
+    recipe = f"""
+schema: cinewright.recipe/1
+id: styled-still
+version: 1
+name: Styled still
+steps:
+  - id: still
+    capability: t2i
+    loras: [{{id: {STYLE.id}, weight: 0.5}}]
+"""
+    (lstore.core.paths.recipes_dir / "styled-still.yaml").write_text(recipe, encoding="utf-8")
+    request = {"capability": "t2i", "prompt": "a lighthouse", "recipe": {"id": "styled-still", "version": 1}}
+    worker_id, job = lease_request(lstore, request)
+    assert job.loras == [WorkerLora(name="test-style.safetensors", sha256=sha256(WEIGHTS), weight=0.5)]
+    finish_job(lstore.core, worker_id, job.job_id, job.lease_id)
+    provenance = lstore.core.get_asset(lstore.core.get_job(job.job_id).outputs[0]).provenance
+    assert [lora.model_dump() for lora in provenance.loras] == [{"name": STYLE.name, "sha256": sha256(WEIGHTS), "weight": 0.5}]
+    assert (provenance.recipe.id, provenance.recipe.version) == ("styled-still", 1)

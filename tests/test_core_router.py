@@ -508,3 +508,12 @@ def test_the_held_model_does_not_beat_a_better_calibration_status():
     calib = [calibration(CalibrationStatus.RUNS, seconds_per_step=2.5), calibration(CalibrationStatus.SLOW, "Q8_0", seconds_per_step=2.5)]
     args = (req, req.data_class, TEST_MODELS, [LOCAL], [holding(("test_image_q8", "Q8_0"))], calib, Settings())
     assert plan(*args, installed={"local": EVERY_QUANT}).route.quant == "bf16"
+
+
+def test_recipe_steps_ignore_the_held_model_so_a_recipe_picks_the_same_route_whatever_ran_before():
+    """#12: without `prefer_held` the tie of #170 falls to registry order, held model or not."""
+    req = request(params={"steps": 6})
+    calib = [calibration(CalibrationStatus.RUNS, seconds_per_step=2.5), calibration(CalibrationStatus.RUNS, "Q8_0", seconds_per_step=2.5)]
+    for loaded in (("test_image_q8", "Q8_0"), ("test_image", "bf16"), None):
+        args = (req, req.data_class, TEST_MODELS, [LOCAL], [holding(loaded)], calib, Settings())
+        assert plan(*args, installed={"local": EVERY_QUANT}, prefer_held=False).route.quant == "bf16"
