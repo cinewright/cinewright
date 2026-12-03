@@ -1,0 +1,24 @@
+# A camera-move LoRA (#13): the camera orbits 360 degrees around the subject.
+# Trained for Wan 2.1 I2V 14B 480p. Wan2GP at the pin adapts Wan 2.1 i2v LoRAs to Wan 2.2 i2v (it drops the image
+# cross-attention keys in `preprocess_loras` for `i2v_2_2`) and applies one file to both experts (`sync_models_loras`).
+# Not measured on Wan 2.2 yet: the weight is the card's value for Wan 2.1.
+# Its prompts need the trigger phrase "0rb4it 360 degree orbit"; the preset `orbit-360` adds it.
+id: remade-360-orbit
+name: 360 Orbit
+vendor: Remade-AI
+family: Wan2.2
+description: Camera move for image-to-video; the camera circles the subject once. Trigger phrase "0rb4it 360 degree orbit".
+default_weight: 1.0
+license:
+  name: Apache-2.0
+  url: https://www.apache.org/licenses/LICENSE-2.0
+  commercial_use: true
+source:
+  provider: huggingface
+  repo: Remade-AI/360-Orbit
+  revision: f22f9e46069d752dd0ab7a54c056de4113eedd82
+files:
+  - name: 360_Orbit.safetensors
+    url: https://huggingface.co/Remade-AI/360-Orbit/resolve/f22f9e46069d752dd0ab7a54c056de4113eedd82/360_Orbit.safetensors
+    sha256: 5a99f1fd2db47344211fe6836a8664cfd5f053d03647b67c981cf163d65ffa82
+    size_bytes: 359257680

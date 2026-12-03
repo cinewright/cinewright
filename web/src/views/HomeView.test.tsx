@@ -39,10 +39,10 @@ describe('HomeView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Generate' }));
     expect(window.location.hash).toBe('#/create/video?prompt=A+lighthouse+at+dusk&quality=draft&aspect=9%3A16');
 
-    // Image switches the capability the estimate asks about; the camera moves and apps wait for their phases.
+    // Image switches the capability the estimate asks about; the camera moves point to the presets.
     fireEvent.click(within(screen.getByRole('group', { name: 'Medium' })).getByRole('button', { name: 'Image' }));
     await waitFor(() => expect((calls.filter((call) => call.path === '/api/v1/estimate').at(-1)?.body as { capability: string }).capability).toBe('t2i'));
-    expect(screen.getByText(/arrive as presets in phase 2/)).toBeTruthy();
+    expect(screen.getByText(/run from Create as presets/)).toBeTruthy();
   });
 
   it('opens Create with what Home handed over', async () => {

@@ -1,0 +1,13 @@
+# A style preset (#13) for images, by prompt alone.
+schema: cinewright.recipe/1
+id: watercolor
+version: 1
+name: Watercolor
+description: Soft watercolor painting on textured paper.
+preset:
+  category: style
+  icon: brush
+steps:
+  - id: image
+    capability: t2i
+    prompt: "{prompt}, watercolor painting, soft washes, visible paper texture"

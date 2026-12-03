@@ -1,0 +1,15 @@
+# A camera-move preset (#13): the camera circles the subject once, with the 360 Orbit LoRA.
+schema: cinewright.recipe/1
+id: orbit-360
+version: 1
+name: Orbit 360°
+description: The camera circles the subject once. Needs a start image and the 360 Orbit LoRA.
+preset:
+  category: camera
+  icon: orbit
+steps:
+  - id: clip
+    capability: i2v
+    prompt: "{prompt}, 0rb4it 360 degree orbit around the subject"
+    loras: [{id: remade-360-orbit}]
+    inputs: [{input: start, role: start}]

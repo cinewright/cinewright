@@ -1,5 +1,5 @@
 // Home (#145, design/concepts/content-first/Main.dc.html): a prompt with a media switch and settings chips that hands
-// over to Create, places to start from, the newest Library items, and the camera moves and apps that phase 2 brings.
+// over to Create, places to start from, the newest Library items, and the camera moves (presets) and the apps that phase 2 brings.
 
 import {
   AudioLines,
@@ -190,7 +190,7 @@ export function HomeView() {
             All presets
           </a>
         </div>
-        <p className="cw-muted">Dolly in, orbit, crash zoom and more arrive as presets in phase 2.</p>
+        <p className="cw-muted">Dolly in, crane up and a 360° orbit run from Create as presets: choose one under Preset.</p>
       </section>
 
       <section className="stack" aria-labelledby="recent-title">

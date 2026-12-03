@@ -16,6 +16,7 @@ import { GenerateView } from './views/GenerateView';
 import { HomeView } from './views/HomeView';
 import { LibraryView } from './views/LibraryView';
 import { PhaseTwoView } from './views/PhaseTwoView';
+import { PresetsView } from './views/PresetsView';
 import { QueueView } from './views/QueueView';
 import { SYSTEM_TABS, SystemView } from './views/SystemView';
 
@@ -40,7 +41,7 @@ export function routeOf(segments: string[]): Route {
       return { key: `create/${medium}`, title, render: () => <GenerateView medium={medium} /> };
     }
     case 'presets':
-      return { key: 'presets', title: 'Presets', render: () => <PhaseTwoView kind="presets" /> };
+      return { key: 'presets', title: 'Presets', render: () => <PresetsView /> };
     case 'apps':
       return { key: 'apps', title: 'Apps', render: () => <PhaseTwoView kind="apps" /> };
     case 'cast':

@@ -33,6 +33,7 @@ from cinewright.api.schemas import (
     JobParams,
     LoraRef,
     ModelId,
+    PresetCategory,
     QualityTier,
     RecipeParameterInfo,
     RecipeStepInfo,
@@ -80,6 +81,13 @@ class RecipeInput(_Strict):
         return self
 
 
+class RecipePreset(_Strict):
+    """Marks a one-step recipe as a preset (#13), shown as a tile in Create and in Presets."""
+
+    category: PresetCategory
+    icon: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9-]{0,39}$", description="A hint for the tile's icon")
+
+
 class RecipeStep(_Strict):
     id: StepId
     capability: Capability
@@ -115,6 +123,7 @@ class Recipe(_Strict):
     parameters: dict[ParameterName, RecipeParameter] = Field(default_factory=dict)
     steps: list[RecipeStep] = Field(min_length=1, max_length=MAX_STEPS)
     output: StepId | None = Field(default=None, description="The step whose outputs are the result; null: the one step no other uses")
+    preset: RecipePreset | None = Field(default=None, description="Makes a one-step recipe a preset (#13)")
 
     @model_validator(mode="after")
     def _graph(self) -> Recipe:
@@ -146,6 +155,8 @@ class Recipe(_Strict):
                 raise ValueError(f"steps {', '.join(sinks)} are used by no other step; name the result with `output`")
         elif self.output not in seen:
             raise ValueError(f"output {self.output} is not a step")
+        if self.preset is not None and len(self.steps) != 1:
+            raise ValueError("a preset is a recipe of one step")
         defaults = self.values({})
         for step in self.steps:  # the defaults must form valid parameters
             try:
@@ -249,6 +260,7 @@ def parse(text: str) -> Recipe:
 class Entry:
     recipe: Recipe
     bundled: bool
+    text: str  # the file as read: what an export sends
 
 
 class Recipes:
@@ -256,26 +268,28 @@ class Recipes:
 
     def __init__(self, user_directory: Path | None, bundled_directory: Path = DEFAULT_DIRECTORY) -> None:
         self.user_directory = user_directory
-        self._bundled: dict[tuple[str, int], Recipe] = {}
+        self._bundled: dict[tuple[str, int], Entry] = {}
         for path in sorted(bundled_directory.glob("*.yaml")) if bundled_directory.is_dir() else []:
+            text = path.read_text(encoding="utf-8")
             try:
-                recipe = parse(path.read_text(encoding="utf-8"))
+                recipe = parse(text)
             except RecipeError as exc:
                 raise RecipeError(f"Invalid bundled recipe {path.name}: {exc}") from None
             key = (recipe.id, recipe.version)
             if key in self._bundled:
                 raise RecipeError(f"Bundled recipe {path.name} repeats {recipe.id} version {recipe.version}.")
-            self._bundled[key] = recipe
+            self._bundled[key] = Entry(recipe, True, text)
 
     def all(self) -> list[Entry]:
         """Every recipe, by id and version; a shared file that is invalid or repeats a known id and version is skipped."""
-        entries = {key: Entry(recipe, True) for key, recipe in self._bundled.items()}
+        entries = dict(self._bundled)
         directory = self.user_directory
         for path in sorted(directory.glob("*.yaml")) if directory is not None and directory.is_dir() else []:
             try:
                 if path.stat().st_size > MAX_RECIPE_BYTES:
                     raise RecipeError(f"larger than {MAX_RECIPE_BYTES // 1024} KiB")
-                recipe = parse(path.read_text(encoding="utf-8"))
+                text = path.read_text(encoding="utf-8")
+                recipe = parse(text)
             except (OSError, UnicodeDecodeError, RecipeError) as exc:
                 log.warning("Skipped the recipe file %s: %s", path.name, exc)
                 continue
@@ -283,8 +297,30 @@ class Recipes:
             if key in entries:
                 log.warning("Skipped the recipe file %s: recipe %s version %s exists already.", path.name, *key)
                 continue
-            entries[key] = Entry(recipe, False)
+            entries[key] = Entry(recipe, False, text)
         return [entries[key] for key in sorted(entries)]
 
+    def entry(self, recipe_id: str, version: int) -> Entry | None:
+        return next((entry for entry in self.all() if (entry.recipe.id, entry.recipe.version) == (recipe_id, version)), None)
+
     def get(self, recipe_id: str, version: int) -> Recipe | None:
-        return next((entry.recipe for entry in self.all() if (entry.recipe.id, entry.recipe.version) == (recipe_id, version)), None)
+        entry = self.entry(recipe_id, version)
+        return entry.recipe if entry is not None else None
+
+    def add(self, text: str) -> tuple[Entry, str]:
+        """Store a shared recipe file (an import) as `<id>-v<version>.yaml` in the shared folder; returns it and the name.
+
+        Raises `RecipeError` for an invalid file, `FileExistsError` when the id and version exist already.
+        """
+        if self.user_directory is None:
+            raise RecipeError("this core has no folder for shared recipes")
+        if len(text.encode("utf-8")) > MAX_RECIPE_BYTES:
+            raise RecipeError(f"larger than {MAX_RECIPE_BYTES // 1024} KiB")
+        recipe = parse(text)
+        if self.entry(recipe.id, recipe.version) is not None:
+            raise FileExistsError(f"Recipe {recipe.id} version {recipe.version} exists already; raise its version to import it.")
+        name = f"{recipe.id}-v{recipe.version}.yaml"
+        self.user_directory.mkdir(parents=True, exist_ok=True)
+        with (self.user_directory / name).open("x", encoding="utf-8", newline="\n") as file:  # never overwrite a file
+            file.write(text)
+        return Entry(recipe, False, text), name

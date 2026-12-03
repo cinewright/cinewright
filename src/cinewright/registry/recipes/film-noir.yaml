@@ -1,0 +1,13 @@
+# A style preset (#13) for images, by prompt alone.
+schema: cinewright.recipe/1
+id: film-noir
+version: 1
+name: Film noir
+description: High-contrast black and white with hard shadows.
+preset:
+  category: style
+  icon: film
+steps:
+  - id: image
+    capability: t2i
+    prompt: "{prompt}, film noir, high-contrast black and white photograph, hard shadows, venetian blind light"

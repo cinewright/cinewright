@@ -817,9 +817,10 @@ class JobRequest(Contract):
     recipe: RecipeRef | None = Field(
         default=None,
         description="Run a recipe (`GET /recipes`, #12): one job per step under one generation, a step waiting for the steps "
-        "whose outputs it uses. `capability` is the recipe's, `params` sets only `seed` (step i runs with seed + i), the "
-        "request names no model, quantization or LoRAs and sends the inputs the recipe lists. `POST /jobs` returns the job of "
-        "the recipe's output step",
+        "whose outputs it uses. `capability` is the recipe's and the request sends the inputs the recipe lists and no LoRAs; "
+        "step i runs with seed + i. A model pin, its quantization and `params` other than `seed` apply to the output step where "
+        "it sets none (#13); `count` above 1 only for a recipe of one step (a preset). `POST /jobs` returns the job of the "
+        "recipe's output step, or the first variation's",
     )
     quality: QualityTier = Field(
         default=QualityTier.BALANCED,
@@ -1400,6 +1401,19 @@ class RecipeStepInfo(Contract):
     uses: list[str] = Field(default_factory=list, description="The earlier steps whose outputs it takes as inputs")
 
 
+class RecipeImport(Contract):
+    """A recipe or preset file to import (`POST /recipes`, #13)."""
+
+    text: str = Field(min_length=1, max_length=256 * 1024, description="The YAML file's content")
+
+
+class RecipeImported(Contract):
+    """The result of `POST /recipes`: the stored recipe and the file name it got in the data folder's `recipes`."""
+
+    recipe: RecipeSummary
+    file: str
+
+
 class RecipeSummary(Contract):
     id: str
     name: str
@@ -1427,12 +1441,37 @@ class CastList(Contract):
     items: list[CastSummary]
 
 
+class PresetCategory(StrEnum):
+    """What a preset does (#13): a camera move, a look, or an effect."""
+
+    CAMERA = "camera"
+    STYLE = "style"
+    EFFECT = "effect"
+
+
 class PresetSummary(Contract):
+    """A preset (#13): a one-step recipe with fixed parameters, run from Create with one click."""
+
     id: str
     name: str
     recipe: RecipeRef
     duration_s: float | None = None
     fps: int | None = None
+    description: str | None = None
+    category: PresetCategory | None = None
+    icon: str | None = Field(default=None, description="A hint for the tile's icon, e.g. `dolly-in`; clients fall back to their own")
+    capability: Capability | None = Field(default=None, description="The capability a request with this preset sends")
+    needs_start_frame: bool = Field(default=False, description="A request sends an input with the role `start`")
+    models: list[ModelId] = Field(
+        default_factory=list, description="The registry models it runs with; a client hides it while another model is pinned"
+    )
+    loras: list[ModelId] = Field(default_factory=list, description="The registry LoRAs it applies")
+    runs_here: bool = Field(
+        default=False,
+        description="One of its models is installed on this computer and not measured as unable to run, and its LoRAs are installed",
+    )
+    usage_count: int = Field(default=0, ge=0, description="How often it ran on this core")
+    bundled: bool = Field(default=True, description="Ships with the application; false for a file in the data folder's `recipes`")
 
 
 class PresetList(Contract):

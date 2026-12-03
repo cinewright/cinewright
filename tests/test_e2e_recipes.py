@@ -142,3 +142,21 @@ def test_an_mcp_agent_lists_and_runs_the_sample_recipe(live_core: LiveCore, work
     assert seen["status"]["step"] == "clip" and seen["status"]["outputs"]
     steps = [live_core.http.get(f"{API}/jobs/{job_id}").json()["step"] for job_id in seen["job_ids"]]
     assert steps == ["keyframe", "clip"]  # in the recipe's order
+
+
+def test_a_bundled_preset_is_listed_and_its_outputs_record_it(live_core: LiveCore, worker):
+    listed = live_core.http.get(f"{API}/presets").json()["items"]
+    noir = next(item for item in listed if item["id"] == "film-noir")
+    assert (noir["recipe"]["id"], noir["recipe"]["version"], noir["runs_here"]) == ("film-noir", 1, True)
+    request = {"capability": "t2i", "prompt": "A harbour at night", "recipe": noir["recipe"], "count": 2}
+    response = live_core.http.post(f"{API}/jobs", json=request)
+    assert response.status_code == 202, response.text
+    first = Job.model_validate(response.json())
+    jobs = run_steps(live_core, first)
+    assert len(jobs) == 2
+    for job in jobs:
+        ended = wait_for_end(live_core, job.id)
+        assert ended.state == JobState.SUCCEEDED, ended.error
+        for sha256 in ended.outputs:
+            record = Provenance.model_validate(live_core.http.get(f"{API}/assets/{sha256}/provenance").json())
+            assert (record.recipe.id, record.recipe.version) == ("film-noir", 1)
