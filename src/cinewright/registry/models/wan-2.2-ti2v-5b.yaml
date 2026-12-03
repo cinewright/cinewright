@@ -1,0 +1,88 @@
+# Wan2.2 TextImage2video 5B (dense 5B, one expert). Source of truth: Wan2GP defaults/ti2v_2_2.json at the pinned commit
+# (38758d3c73366422efcf609abb63cab8385f3552) and the headless probe of that commit (.claude/skills/add-model/probe_wan2gp.py).
+# Hashes and sizes: Hugging Face API (LFS oid = sha256) for DeepBeepMeep/Wan2.2 at the revision below, read on
+# 2026-12-03 (then on the main branch).
+#
+# One file per quantization (URLs). The shared engine files (text encoder, Wan 2.2 VAE) are in `requires`; unlike the
+# 14B models it loads no CLIP image encoder and no Wan 2.1 VAE.
+id: wan-2.2-ti2v-5b
+name: Wan2.2 TextImage2video 5B
+vendor: Wan-AI
+# Its own family: LoRAs trained for the 14B models do not fit the 5B model.
+family: Wan2.2 5B
+# Wan2GP capabilities: text_to_video and image_to_video (a start image; image_prompt_types_allowed TSVL, so no end
+# frame). video_to_video / continuation is not mapped yet. It makes no soundtrack and offers no image mode.
+capabilities: [t2v, i2v]
+limits:
+  # Wan2GP resolution choices for a 1920x1088 pixel budget, VAE block size 32, 4K presets off.
+  resolutions: [
+    1920x1088, 1088x1920, 1440x1440, 1536x1024, 1024x1536, 1920x832, 832x1920, 2048x768, 1024x1792, 1088x1088,
+    1024x1024, 1280x704, 704x1280, 1600x384, 1280x544, 544x1280, 1088x832, 832x1088, 960x960, 960x544,
+    544x960, 832x608, 608x832, 704x704, 832x480, 480x832, 672x384, 384x672, 512x512, 576x320,
+    320x576, 448x448, 448x256, 256x448, 320x320,
+  ]
+  # Wan2GP frame slider maximum for sliding-window models (737).
+  max_frames: 737
+  # Wan2GP frames_minimum and frames_steps of ti2v_2_2: frame counts are 5 + 4n.
+  min_frames: 5
+  frames_step: 4
+  # Wan2GP fps of the 5B model.
+  fps: [24]
+  # 737 frames / 24 fps, rounded down.
+  max_duration_s: 30.0
+license:
+  # Hugging Face card of Wan-AI/Wan2.2-TI2V-5B: license apache-2.0. Its components (UMT5-XXL, Wan 2.2 VAE) ship in the
+  # same Apache-2.0 release; checked with the add-model skill on 2026-12-03.
+  name: Apache-2.0
+  url: https://www.apache.org/licenses/LICENSE-2.0
+  commercial_use: true
+  geo_exclusions: []
+quantizations:
+  # Wan2GP picks the file by the transformer_quantization override that the Wan2GP adapter sets for each job:
+  # bf16 = first URL, int8 = the quanto bf16 int8 file.
+  - id: bf16
+    format: safetensors
+    files:
+      - name: wan2.2_text2video_5B_mbf16.safetensors
+        url: https://huggingface.co/DeepBeepMeep/Wan2.2/resolve/c3308829fe5145559c1dbd48e5ef1f23c367d4bc/wan2.2_text2video_5B_mbf16.safetensors
+        sha256: f9316a53fa10c15565126437ebe38a13bd6c75b08002f4b8cb881b95b583ea50
+        size_bytes: 10136156303
+  - id: int8
+    format: safetensors
+    files:
+      - name: wan2.2_text2video_5B_quanto_mbf16_int8.safetensors
+        url: https://huggingface.co/DeepBeepMeep/Wan2.2/resolve/c3308829fe5145559c1dbd48e5ef1f23c367d4bc/wan2.2_text2video_5B_quanto_mbf16_int8.safetensors
+        sha256: 463076f7625d8c7fc8912011cf5d02db7f0a8ae666e1758cd835e5a8517ef0e0
+        size_bytes: 5231471198
+# Shared engine files every quantization needs (registry/shared/). The text encoder file follows Wan2GP's
+# text_encoder_quantization setting, not the quantization above.
+requires: [wan-2.1-umt5, wan-2.2-vae]
+prompt_dialect:
+  style: natural
+  notes: Describe the subject, action, setting, framing, light and camera movement.
+defaults:
+  # Wan2GP default settings for ti2v_2_2: 50 steps, guidance_scale 5, 121 frames. Its default resolution 1280x720 is not
+  # on the 32-pixel grid; Wan2GP's own choice for it is 1280x704.
+  steps: 50
+  guidance: 5
+  resolution: 1280x704
+  frames: 121
+  fps: 24
+# Quality tiers (#136) at the model's 16:9 aspect: balanced is the default above (the model's native 720p); draft also
+# runs fewer steps.
+quality_tiers:
+  draft: {resolution: 832x480, steps: 30}
+  balanced: {resolution: 1280x704}
+  best: {resolution: 1920x1088}
+# Below the other video models: Auto takes it when it is the one that fits (a silent clip, or no other video model
+# installed), not ahead of them on runtime alone, because the 14B models and LTX-2 give better pictures.
+preference: -1
+source:
+  provider: huggingface
+  repo: DeepBeepMeep/Wan2.2
+  revision: c3308829fe5145559c1dbd48e5ef1f23c367d4bc
+engines:
+  - {engine: wan2gp, model_type: ti2v_2_2, quant: bf16}
+  - {engine: wan2gp, model_type: ti2v_2_2, quant: int8}
+# No lora_dir yet: Wan2GP keeps this type's LoRAs in `wan_5B` (wan_handler.get_lora_dir), which the lower-case
+# `lora_dir` pattern does not allow, and no LoRA for the 5B model is in the registry. Without it, no LoRA fits.

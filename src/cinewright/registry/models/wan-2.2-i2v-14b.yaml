@@ -65,7 +65,7 @@ quantizations:
         size_bytes: 14904660417
 # Shared engine files every quantization needs (registry/shared/). The text encoder file follows Wan2GP's
 # text_encoder_quantization setting, not the quantization above.
-requires: [wan-2.1-shared]
+requires: [wan-2.1-umt5, wan-2.1-shared]
 prompt_dialect:
   style: natural
   notes: The start image sets the appearance; describe the motion, action and camera movement.
