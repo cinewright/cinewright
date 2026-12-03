@@ -60,6 +60,8 @@ For Wan2GP, the file lists come from the family handler at the pinned commit (`q
 
 ## Adding a model
 
+Which model enters the catalog, and the QA it must pass before merging, follow the `add-model` Claude Code skill (`.claude/skills/add-model/SKILL.md`): hard licence criteria, research, the owner's decision, then the steps below.
+
 1. Find the engine's model definition at the pinned commit (Wan2GP: `defaults/<model_type>.json`, plus whatever it references) and the engine metadata (Wan2GP `WanGPSession.get_model_metadata()` / `get_default_settings()`).
 2. Create `models/<id>.yaml`. Map the engine's capabilities to the `Capability` values, copy limits and defaults, and add one quantization and one engine binding per variant.
 3. Find the shared files the family handler and `preload_URLs` / `VAE_URLs` name. Reuse an existing shared component when the files match, otherwise create `shared/<id>.yaml`, one per upstream repository. Add the ids to `requires`.
