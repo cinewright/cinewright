@@ -1295,6 +1295,12 @@ export interface components {
             model_name: string;
             /** Quant */
             quant: string;
+            /**
+             * Sound
+             * @description A clip of this capability carries a soundtrack (`params.audio`, #149)
+             * @default false
+             */
+            sound: boolean;
             /** @description null = not calibrated on any host */
             status: components["schemas"]["CalibrationStatus"] | null;
         };
@@ -1886,6 +1892,11 @@ export interface components {
         };
         /** JobParams */
         JobParams: {
+            /**
+             * Audio
+             * @description Sound with the clip (#149): true runs t2v or i2v on a model whose clips carry a soundtrack (LTX-2), false on one whose clips are silent; null lets the model decide. A model with sound always adds it, so false excludes it. The job's and the estimate's `params` say what the clip gets
+             */
+            audio?: boolean | null;
             /** Duration S */
             duration_s?: number | null;
             /**

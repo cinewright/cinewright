@@ -5,7 +5,8 @@ Pure functions over snapshots the core passes in. Check order for every candidat
 
 1. policy: the host accepts the job's data class (biometric data never leaves local hosts), and
    the model licence has no geo exclusion for the configured country (`EU` covers EU members)
-2. feasibility: capability, pinned quantization, model limits (resolution; for a clip also frames, on the
+2. feasibility: capability, sound (`params.audio`, #149: true needs a clip on a model with `sound`, false one without;
+   an image has none), pinned quantization, model limits (resolution; for a clip also frames, on the
    model's grid, fps and duration, which a still image skips), every LoRA of the request fits the model (its family,
    #45), the quantization and every LoRA installed on the host (only for hosts whose installs the core passes in: the
    local model store), an online worker on the host that serves the engine model, calibration not `wont_run`
@@ -166,7 +167,22 @@ def effective_params(request: JobRequest, model: ModelDescriptor, seed: int | No
     extra.update(request.params.extra)
     if seed is not None:
         params["seed"] = seed
+    params["audio"] = None if request.capability in IMAGE_CAPABILITIES else model.sound  # what the clip gets (#149)
     return JobParams.model_validate({**params, "extra": extra})
+
+
+def _sound_problem(request: JobRequest, model: ModelDescriptor) -> str | None:
+    """Why `model` cannot give the sound `params.audio` asks for (#149); None when it can or the request leaves it open."""
+    wanted = request.params.audio
+    if wanted is None:
+        return None
+    if request.capability in IMAGE_CAPABILITIES:
+        return f"an image has no sound, so {request.capability} cannot run with audio" if wanted else None
+    if wanted and not model.sound:
+        return f"{model.id} makes clips without sound"
+    if not wanted and model.sound:
+        return f"{model.id} always adds sound to its clips"
+    return None
 
 
 def _limit_problem(params: JobParams, model: ModelDescriptor, capability: Capability) -> str | None:
@@ -333,6 +349,10 @@ def plan(
             continue
         if request.capability not in model.capabilities:
             reasons.append(f"feasibility: {model.id} does not offer {request.capability}")
+            continue
+        sound = _sound_problem(request, model)
+        if sound:
+            reasons.append(f"feasibility: {sound}")
             continue
         unfit = [lora for lora in loras if model.lora_dir is None or lora.family != model.family]
         if unfit:

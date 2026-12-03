@@ -92,6 +92,12 @@ function asEstimate(error: unknown): Estimate | null {
 
 const ASPECTS: readonly (Schemas['Aspect'] | null)[] = [null, '16:9', '9:16', '1:1', '21:9'];
 const LENGTHS: readonly (number | null)[] = [null, 3, 5, 10];
+// Sound with the clip (#149): the model's own choice, or one the router must honour (true: LTX-2; false: a silent model).
+const SOUNDS: readonly { value: boolean | null; label: string }[] = [
+  { value: null, label: 'Model' },
+  { value: true, label: 'With sound' },
+  { value: false, label: 'Silent' },
+];
 const TIERS: readonly { id: Schemas['QualityTier']; label: string; hint: string }[] = [
   { id: 'draft', label: 'Draft', hint: 'For trying ideas' },
   { id: 'balanced', label: 'Balanced', hint: 'The model default' },
@@ -136,6 +142,8 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
   const [startError, setStartError] = useState<unknown>();
   const lastSubmitted = useRef<JobRequest | null>(null);
   const [count, setCount] = useState(1);
+  // Sound with the clip (#149): null lets the model decide; LTX-2 always adds it, Wan makes silent clips.
+  const [sound, setSound] = useState<boolean | null>(null);
   const [presetId, setPresetId] = useState('');
   const [generationId, setGenerationId] = useState<string | null>(null);
   const tracked = useTrackedJob();
@@ -215,6 +223,7 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
     if (!stillImage) {
       if (typeof frames === 'number') params.frames = frames;
       if (fps) params.fps = Number(fps);
+      if (sound !== null) params.audio = sound;
     }
     return {
       capability: selectedCapability,
@@ -249,6 +258,7 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
     count,
     keptQuant,
     activePreset,
+    sound,
   ]);
 
   // Remix (the request that made a Library asset, with a new seed) or Animate (an image as the start of image-to-video):
@@ -287,6 +297,7 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
           setResolution(params.resolution ?? '');
           setFramesText(params.frames != null ? String(params.frames) : '');
           setFps(params.fps != null ? String(params.fps) : '');
+          setSound(params.audio ?? null);
           setPriority(request.priority ?? 'interactive');
           setDataClass(request.data_class ?? 'private');
           setQuality(request.quality ?? 'balanced');
@@ -559,6 +570,18 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
               </div>
             </fieldset>
           )}
+          {stillImage ? null : (
+            <fieldset className="choice">
+              <legend className="cw-field__label">Sound</legend>
+              <div className="seg">
+                {SOUNDS.map((choice) => (
+                  <button key={choice.label} type="button" aria-pressed={sound === choice.value} onClick={() => edit(setSound)(choice.value)}>
+                    {choice.label}
+                  </button>
+                ))}
+              </div>
+            </fieldset>
+          )}
           <fieldset className="choice">
             <legend className="cw-field__label">Quality</legend>
             <div className="tiers">
@@ -828,6 +851,12 @@ function EstimateDetails({ estimate }: { estimate: Estimate }) {
         <dd>{route?.engine ?? DASH}</dd>
         <dt>Cost</dt>
         <dd>{formatEur(estimate.cost_eur)}</dd>
+        {estimate.params?.audio != null ? (
+          <>
+            <dt>Sound</dt>
+            <dd>{estimate.params.audio ? 'With sound' : 'Silent'}</dd>
+          </>
+        ) : null}
       </dl>
       <div>
         <div className="text-caption cw-muted">ETA</div>
