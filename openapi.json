@@ -1358,6 +1358,12 @@
             },
             "title": "Preempt",
             "type": "array"
+          },
+          "release": {
+            "default": false,
+            "description": "Another engine on this host waits for the GPU (#170): free the model the engine holds and its GPU memory, then confirm with a heartbeat whose `loaded_model` is null. Sent only while the worker runs no job",
+            "title": "Release",
+            "type": "boolean"
           }
         },
         "title": "HeartbeatAck",

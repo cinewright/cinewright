@@ -1533,6 +1533,12 @@ export interface components {
              * @description Batch job ids the worker must stop for an interactive job and fail with code `preempted` (retryable); the core queues them again without counting the attempt
              */
             preempt?: string[];
+            /**
+             * Release
+             * @description Another engine on this host waits for the GPU (#170): free the model the engine holds and its GPU memory, then confirm with a heartbeat whose `loaded_model` is null. Sent only while the worker runs no job
+             * @default false
+             */
+            release: boolean;
         };
         /** Host */
         Host: {

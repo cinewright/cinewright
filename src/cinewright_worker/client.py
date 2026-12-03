@@ -57,10 +57,11 @@ class WorkerClient:
         self.token = registered["token"]
         return registered
 
-    def heartbeat(self, health: dict[str, Any]) -> dict[str, list[str]]:
-        """`POST /worker/heartbeat`; returns the job ids the core wants cancelled (`cancel`) and preempted (`preempt`)."""
+    def heartbeat(self, health: dict[str, Any]) -> dict[str, Any]:
+        """`POST /worker/heartbeat`; returns the job ids the core wants cancelled (`cancel`) and preempted (`preempt`), and
+        whether it wants the engine's model released (`release`)."""
         ack = self._json("POST", "/heartbeat", {"health": health}) or {}
-        return {"cancel": list(ack.get("cancel", [])), "preempt": list(ack.get("preempt", []))}
+        return {"cancel": list(ack.get("cancel", [])), "preempt": list(ack.get("preempt", [])), "release": bool(ack.get("release"))}
 
     def lease(self, wait_seconds: float, loaded_model: dict[str, str] | None = None) -> dict[str, Any] | None:
         """`POST /worker/lease` long-poll; returns the `WorkerJob` or None when no job came up.

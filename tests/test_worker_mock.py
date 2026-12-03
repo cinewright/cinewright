@@ -131,3 +131,19 @@ def test_unknown_model_is_refused():
     with pytest.raises(EngineError) as raised:
         MockAdapter().prepare("ltx2_22B_distilled", "bf16")
     assert raised.value.code == "model_unavailable"
+
+
+def test_the_mock_holds_one_model_and_releases_it_only_while_idle(tmp_path):
+    """#170: like Wan2GP, the mock holds the model of its last job; `release` frees it, but never during a job."""
+    adapter = MockAdapter(step_seconds=0.05, load_seconds=0.01)
+    adapter.release()  # nothing held: nothing to do
+    assert adapter.releases == []
+    engine_job_id = adapter.submit(make_job(tmp_path, steps=6))
+    with pytest.raises(EngineError) as raised:
+        adapter.release()
+    assert raised.value.code == "engine_busy"
+    status = wait_terminal(adapter, engine_job_id)
+    assert status.load_seconds == 0.01
+    assert adapter.health().loaded_model == ("mock-image", "bf16")
+    adapter.release()
+    assert (adapter.releases, adapter.health().loaded_model) == ([("mock-image", "bf16")], None)

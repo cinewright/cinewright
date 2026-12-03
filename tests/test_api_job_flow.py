@@ -262,7 +262,7 @@ def test_cancel_queued_and_running_jobs(client):
     )
     assert ack.json() == {"cancel_requested": True, "preempt_requested": False}
     heartbeat = client.post(f"{API}/worker/heartbeat", json={"health": {"state": "busy"}}, headers=auth).json()
-    assert heartbeat == {"cancel": [running.id], "preempt": []}
+    assert heartbeat == {"cancel": [running.id], "preempt": [], "release": False}
     stopped = client.post(
         f"{API}/worker/jobs/{running.id}/fail",
         json={"lease_id": granted.lease_id, "error": {"code": "cancelled", "message": "Cancelled at step 2"}},

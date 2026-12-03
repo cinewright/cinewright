@@ -56,6 +56,7 @@ class FakeCore:
         self.heartbeat_cancel: list[str] = []
         self.preempt_on_events = False  # until the worker reports a failure, as the core stops asking once the job is queued
         self.heartbeat_preempt: list[str] = []
+        self.heartbeat_release = False  # ask the worker to free its engine's model (#170)
         self.events_at_failure: list[int] = []  # how many events had arrived when each failure was reported
         self.events_status: int | None = None  # force an error status on the events endpoint
         self.complete_failures: list[int | str] = []  # per complete call: an error status, or "reset" (no response)
@@ -136,7 +137,7 @@ class FakeCore:
             return 401, problem(401, "Unauthorized"), "application/problem+json"
         if method == "POST" and path == "/heartbeat":
             self.heartbeats.append(parse(schemas.Heartbeat, body, request))
-            ack = schemas.HeartbeatAck(cancel=self.heartbeat_cancel, preempt=self.heartbeat_preempt)
+            ack = schemas.HeartbeatAck(cancel=self.heartbeat_cancel, preempt=self.heartbeat_preempt, release=self.heartbeat_release)
             return 200, ack.model_dump(mode="json"), "application/json"
         if method == "POST" and path == "/lease":
             lease_request = parse(schemas.LeaseRequest, body, request)
@@ -361,6 +362,44 @@ def test_the_worker_reports_the_model_its_engine_holds_and_the_load_time_of_each
     assert adapter.loads == [("mock-image", "bf16"), ("mock-video", "bf16")]
     # The heartbeat body names the held model too.
     assert loop._health()["loaded_model"] == {"engine_model": "mock-video", "quant": "bf16"}
+
+
+def test_a_release_request_frees_the_engines_model_and_the_next_heartbeat_confirms_it(core, tmp_path):
+    adapter = MockAdapter()
+    core.queue.append(make_job(params={"steps": 1}))
+    stop = threading.Event()
+    _, thread, _ = start_loop(core, tmp_path, adapter=adapter, stop_event=stop)
+    deadline = time.monotonic() + 10
+    while not core.completed:
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    assert adapter.loaded == ("mock-image", "bf16")
+    core.heartbeat_release = True
+    while not adapter.releases:
+        assert time.monotonic() < deadline, "the worker did not release"
+        time.sleep(0.02)
+    core.heartbeat_release = False
+    while core.heartbeats[-1].health.loaded_model is not None:
+        assert time.monotonic() < deadline, "no heartbeat confirmed the release"
+        time.sleep(0.02)
+    stop.set()
+    thread.join(timeout=10)
+    assert adapter.releases == [("mock-image", "bf16")] and adapter.loaded is None
+
+
+def test_a_release_request_during_a_job_waits_for_the_job(core, tmp_path):
+    adapter = MockAdapter(step_seconds=0.05)
+    core.heartbeat_release = True  # asked all along, also while the job runs
+    core.queue.append(make_job(params={"steps": 10}))
+    stop = threading.Event()
+    _, thread, _ = start_loop(core, tmp_path, adapter=adapter, stop_event=stop)
+    deadline = time.monotonic() + 10
+    while not adapter.releases:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    stop.set()
+    thread.join(timeout=10)
+    assert core.completed and not core.failed  # the job was not disturbed; the release came after it
 
 
 def test_an_adapter_that_reports_no_extras_completes_without_them(core, tmp_path):

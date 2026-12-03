@@ -195,6 +195,10 @@ class Scheduler:
         )
         return tx.conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
 
+    def next_candidate(self, tx: Tx, worker: WorkerRecord) -> sqlite3.Row | None:
+        """The first queued job the worker serves and may lease now, in lease order (without bundling); None if none."""
+        return next((row for row, route in self._ready(tx) if self.serves(worker, route)), None)
+
     @staticmethod
     def _ready(tx: Tx, priority: Priority | None = None) -> list[tuple[sqlite3.Row, Route]]:
         """Queued jobs a worker may lease now (no retry backoff left), in lease order: interactive first, then oldest."""

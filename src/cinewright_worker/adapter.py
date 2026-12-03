@@ -112,5 +112,12 @@ class EngineAdapter(Protocol):
     def health(self) -> EngineHealth:
         """Engine state and current VRAM use."""
 
+    def release(self) -> None:
+        """Free the model the engine holds and its GPU memory, so another engine on the host can use the GPU (#170).
+
+        Blocks until the memory is free; does nothing when the engine holds no model or has not started. Raise
+        `EngineError("engine_busy")` while a job runs: the worker never asks then.
+        """
+
     def translate_prompt(self, intent: str, engine_model: str) -> str:
         """Translate a user intent into the model's prompt dialect."""

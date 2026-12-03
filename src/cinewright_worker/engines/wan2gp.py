@@ -541,6 +541,20 @@ class Wan2GPAdapter:
         loaded = getattr(wgp, "wan_model", None) is not None and not getattr(wgp, "reload_needed", True)
         return held if loaded and getattr(wgp, "transformer_type", None) == held[0] else None
 
+    def release(self) -> None:
+        """Free Wan2GP's model with `session.close()`, which runs `release_model()` under Wan2GP's generation lock."""
+        session = self._session
+        if session is None:  # not started: nothing loaded, and CUDA must not be touched before Wan2GP set it up
+            return
+        with self._lock:
+            if any(record.status.state in ("queued", "running") for record in self._jobs.values()):
+                raise EngineError("engine_busy", "Wan2GP runs a job and cannot release its model now.")
+        try:
+            session.close()
+        except Exception as exc:  # noqa: BLE001 - reported as the engine's failure, the model may still be loaded
+            raise EngineError("engine_failed", f"Wan2GP could not release its model: {exc}") from exc
+        self._held = None
+
     def translate_prompt(self, intent: str, engine_model: str) -> str:
         """Return the intent unchanged: the core translates the prompt into the model's dialect before it leases
         the job (`cinewright.core.dialect.translate_prompt`), since the worker has no registry."""

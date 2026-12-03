@@ -436,6 +436,7 @@ class FakeSession:
     def __init__(self, init_kwargs: dict, wgp: FakeWgp) -> None:
         self.init_kwargs = init_kwargs
         self.wgp = wgp
+        self.closed = 0
         self.hf_hub_offline = os.environ.get("HF_HUB_OFFLINE")
         self.submitted: list[tuple[dict, FakeJob]] = []
 
@@ -455,6 +456,11 @@ class FakeSession:
 
     def get_default_settings(self, model_type: str) -> dict:
         return defaults_of(model_type)
+
+    def close(self) -> None:
+        """shared.api's `close()`: `release_model()` under the generation lock."""
+        self.closed += 1
+        self.wgp.wan_model, self.wgp.reload_needed = None, True
 
     def submit_task(self, settings: dict) -> FakeJob:
         """Record the task as Wan2GP runs it, validated at submission rather than when generation starts."""
@@ -892,6 +898,24 @@ def test_a_loading_phase_after_the_first_step_is_no_model_switch(fake_api, wgp, 
     handle.finish(success=True, files=[str(tmp_path / "clip.mp4")])
     assert wait_state(adapter, engine_job_id, ("succeeded",)).load_seconds is None
     assert adapter.health().loaded_model == ("i2v_2_2", "bf16")
+
+
+def test_release_frees_wan2gps_model_through_session_close_and_never_during_a_job(fake_api, wgp, adapter, tmp_path):
+    adapter.release()  # not started: no session, no CUDA, nothing to do
+    assert fake_api == []
+    (tmp_path / "job").mkdir()
+    engine_job_id = adapter.submit(make_job(tmp_path / "job"))
+    with pytest.raises(EngineError) as raised:
+        adapter.release()
+    assert raised.value.code == "engine_busy" and fake_api[0].closed == 0
+    _, handle = fake_api[0].submitted[0]
+    wgp.wan_model, wgp.transformer_type, wgp.reload_needed = object(), "i2v_2_2", False
+    (tmp_path / "clip.mp4").write_bytes(b"mp4")
+    handle.finish(success=True, files=[str(tmp_path / "clip.mp4")])
+    wait_state(adapter, engine_job_id, ("succeeded",))
+    assert adapter.health().loaded_model == ("i2v_2_2", "bf16")
+    adapter.release()
+    assert fake_api[0].closed == 1 and adapter.health().loaded_model is None
 
 
 def test_a_load_that_fails_leaves_no_model_held(fake_api, wgp, adapter, tmp_path):
