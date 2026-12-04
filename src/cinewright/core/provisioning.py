@@ -66,6 +66,13 @@ ROOT_MARKER = "wgp.py"  # lies directly in the Wan2GP root
 LOG_NAME = "provisioning.log"  # in <data dir>/logs: the output of uv and of the probe
 CHUNK = 1024 * 1024
 DOWNLOAD_TIMEOUT_S = 60.0
+# A download that receives less than STALL_MIN_BYTES within STALL_WINDOW_S (100 KiB/s over a minute), or nothing for
+# DOWNLOAD_TIMEOUT_S, is on a stalled connection: CDN edges sometimes slow one connection to a trickle that never trips
+# the read timeout. The downloader drops it and resumes from its `.part` file on a new one; it gives up after
+# STALL_RESUMES stalled connections in a row that each added less than STALL_MIN_BYTES.
+STALL_WINDOW_S = 60.0
+STALL_MIN_BYTES = 6 * 1024 * 1024
+STALL_RESUMES = 5
 PROGRESS_INTERVAL_S = 0.5  # at most two progress events per second within a step
 PROBE_TIMEOUT_S = 600.0  # Triton compiles its kernels on the first call
 STOP_TIMEOUT_S = 30.0
@@ -258,16 +265,35 @@ def _short(text: str, limit: int = 160) -> str:
 # --------------------------------------------------------------------------- downloads
 
 
+class _Stalled(Exception):
+    """The connection delivered too little for too long; the `.part` file keeps what arrived."""
+
+
 class Downloader:
     """HTTPS downloads into a file, checked against a pinned SHA-256 (and size, when pinned).
 
     A `.part` file left by an interrupted download is resumed with a Range request; a server that answers
-    with the whole file restarts it. Bytes that do not match the pin are deleted, never kept.
+    with the whole file restarts it. Bytes that do not match the pin are deleted, never kept. A stalled connection
+    (see STALL_WINDOW_S) is replaced by a new one that resumes the `.part` file, as long as the connections still
+    add bytes: `stall_resumes` stalls in a row without STALL_MIN_BYTES of progress end the download.
     """
 
-    def __init__(self, transport: httpx.BaseTransport | None = None, timeout: float = DOWNLOAD_TIMEOUT_S) -> None:
+    def __init__(
+        self,
+        transport: httpx.BaseTransport | None = None,
+        timeout: float = DOWNLOAD_TIMEOUT_S,
+        *,
+        stall_window_s: float = STALL_WINDOW_S,
+        stall_min_bytes: int = STALL_MIN_BYTES,
+        stall_resumes: int = STALL_RESUMES,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._transport = transport
         self._timeout = timeout
+        self._stall_window_s = stall_window_s
+        self._stall_min_bytes = stall_min_bytes
+        self._stall_resumes = stall_resumes
+        self._clock = clock
 
     def fetch(
         self,
@@ -290,6 +316,38 @@ class Downloader:
             target.unlink()
         target.parent.mkdir(parents=True, exist_ok=True)
         part = target.with_name(target.name + ".part")
+        idle = 0  # stalled connections in a row that added less than the minimum
+        while True:
+            before = part.stat().st_size if part.is_file() else 0
+            try:
+                done, digest = self._receive(url, part, size, limit, report, cancelled)
+                break
+            except (_Stalled, httpx.ReadTimeout) as exc:
+                after = part.stat().st_size if part.is_file() else 0
+                idle = idle + 1 if after - before < self._stall_min_bytes else 0
+                if idle > self._stall_resumes:
+                    raise DownloadError(f"the connection stalled {idle} times in a row") from exc
+                log.info("Download of %s stalled; resuming on a new connection", url)
+        # A dropped connection raised above (httpx checks Content-Length), so a complete answer of another size is wrong.
+        if (size is not None and done != size) or (limit is not None and done > limit) or digest.hexdigest() != sha256:
+            part.unlink(missing_ok=True)
+            raise HashMismatch(url)
+        os.replace(part, target)
+        return target
+
+    def _receive(
+        self,
+        url: str,
+        part: Path,
+        size: int | None,
+        limit: int | None,
+        report: Callable[[int], None],
+        cancelled: Callable[[], bool],
+    ) -> tuple[int, Any]:
+        """One connection: resume or start `part`; the bytes it holds afterwards and their running SHA-256.
+
+        Raises `_Stalled` or `httpx.ReadTimeout` on a stalled connection, `DownloadError` on any other failure.
+        """
         offset = part.stat().st_size if part.is_file() else 0
         if size is not None and offset >= size:  # cannot be resumed; start over
             part.unlink()
@@ -310,6 +368,7 @@ class Downloader:
                     if offset:  # the server cannot continue this part; the next attempt starts over
                         part.unlink(missing_ok=True)
                     raise DownloadError(f"HTTP {response.status_code}")
+                window_start, window_done = self._clock(), done
                 with part.open(mode) as out:
                     for chunk in response.iter_bytes():  # as received: an interruption keeps every byte
                         if cancelled():
@@ -320,14 +379,16 @@ class Downloader:
                         if limit is not None and done > limit:
                             break
                         report(done)
+                        now = self._clock()
+                        if now - window_start >= self._stall_window_s:
+                            if done - window_done < self._stall_min_bytes:
+                                raise _Stalled
+                            window_start, window_done = now, done
+        except httpx.ReadTimeout:
+            raise
         except httpx.HTTPError as exc:
             raise DownloadError(_short(str(exc)) or type(exc).__name__) from exc
-        # A dropped connection raised above (httpx checks Content-Length), so a complete answer of another size is wrong.
-        if (size is not None and done != size) or (limit is not None and done > limit) or digest.hexdigest() != sha256:
-            part.unlink(missing_ok=True)
-            raise HashMismatch(url)
-        os.replace(part, target)
-        return target
+        return done, digest
 
 
 def _range_start(response: httpx.Response) -> int | None:

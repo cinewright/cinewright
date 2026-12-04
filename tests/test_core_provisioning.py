@@ -1128,3 +1128,109 @@ def test_the_worker_reports_the_provisioned_commit(setup, monkeypatch):
     adapter.capabilities()
     assert adapter.health().engine_version == COMMIT  # registration and job provenance carry it
     assert calls[0]["cli_args"] == ["--attention", "sdpa", "--offline"]
+
+
+# ---------------------------------------------------------------------- stalled connections
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class TrickleStream(httpx.SyncByteStream):
+    """A response body that delivers `fast` bytes at once, then the rest in `chunk`-byte pieces `seconds` apart."""
+
+    def __init__(self, data: bytes, clock: FakeClock, *, fast: int = 0, chunk: int = 1000, seconds: float = 10.0) -> None:
+        self.data, self.clock, self.fast, self.chunk, self.seconds = data, clock, fast, chunk, seconds
+
+    def __iter__(self):
+        if self.fast:
+            self.clock.now += 1.0
+            yield self.data[: self.fast]
+        for start in range(self.fast, len(self.data), self.chunk):
+            self.clock.now += self.seconds
+            yield self.data[start : start + self.chunk]
+
+
+class TimeoutStream(httpx.SyncByteStream):
+    """A response body that delivers `data`, then receives nothing until the read timeout."""
+
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+
+    def __iter__(self):
+        yield self.data
+        raise httpx.ReadTimeout("timed out")
+
+
+STALL_BODY = bytes(range(256)) * 400  # 102,400 bytes
+STALL_URL = "https://example.test/model.safetensors"
+
+
+class StallServer:
+    """Serves STALL_BODY with Range support; `streams` makes the body of each next answer (None: the whole rest at once)."""
+
+    def __init__(self, streams: list) -> None:
+        self.streams = streams
+        self.ranges: list[str | None] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        ranged = request.headers.get("range")
+        self.ranges.append(ranged)
+        start = int(ranged.removeprefix("bytes=").split("-")[0]) if ranged else 0
+        headers = {"content-range": f"bytes {start}-{len(STALL_BODY) - 1}/{len(STALL_BODY)}"} if ranged else {}
+        data = STALL_BODY[start:]
+        make = self.streams.pop(0) if self.streams else None
+        if make is None:
+            return httpx.Response(206 if ranged else 200, headers=headers, content=data)
+        return httpx.Response(206 if ranged else 200, headers=headers, stream=make(data))
+
+
+def stall_downloader(server: StallServer, clock: FakeClock, resumes: int = 2) -> Downloader:
+    # 100 B/s against a minimum of 50,000 bytes per minute: the trickle stalls after six pieces.
+    return Downloader(httpx.MockTransport(server.handler), stall_window_s=60.0, stall_min_bytes=50_000, stall_resumes=resumes, clock=clock)
+
+
+def test_downloader_resumes_a_stalled_connection_on_a_new_one(tmp_path):
+    clock = FakeClock()
+    server = StallServer([lambda data: TrickleStream(data, clock)])
+    target = tmp_path / "model.safetensors"
+    seen = []
+    result = stall_downloader(server, clock).fetch(STALL_URL, target, sha256=sha256(STALL_BODY), size=len(STALL_BODY), progress=seen.append)
+    assert result == target and target.read_bytes() == STALL_BODY
+    assert server.ranges == [None, "bytes=6000-"]  # the second connection continued where the trickle stopped
+    assert seen[-1] == len(STALL_BODY)
+
+
+def test_downloader_resumes_after_a_read_timeout_in_the_middle(tmp_path):
+    server = StallServer([lambda data: TimeoutStream(data[:3000])])
+    target = tmp_path / "model.safetensors"
+    stall_downloader(server, FakeClock()).fetch(STALL_URL, target, sha256=sha256(STALL_BODY), size=len(STALL_BODY))
+    assert target.read_bytes() == STALL_BODY
+    assert server.ranges == [None, "bytes=3000-"]
+
+
+def test_downloader_gives_up_after_stalls_in_a_row_without_progress_and_keeps_the_part(tmp_path):
+    clock = FakeClock()
+    server = StallServer([lambda data: TrickleStream(data, clock)] * 10)
+    target = tmp_path / "model.safetensors"
+    with pytest.raises(DownloadError, match="stalled 3 times in a row"):
+        stall_downloader(server, clock, resumes=2).fetch(STALL_URL, target, sha256=sha256(STALL_BODY), size=len(STALL_BODY))
+    assert len(server.ranges) == 3
+    assert (tmp_path / "model.safetensors.part").stat().st_size == 18_000  # a later install continues from here
+    assert not target.exists()
+
+
+def test_downloader_keeps_resuming_while_each_stalled_connection_adds_enough(tmp_path):
+    clock = FakeClock()
+    # The connection sends 60,000 bytes fast, then trickles and stalls after 72,000: it added enough, so even with no
+    # stall without progress allowed, a new connection resumes it.
+    server = StallServer([lambda data: TrickleStream(data, clock, fast=60_000)])
+    target = tmp_path / "model.safetensors"
+    stall_downloader(server, clock, resumes=0).fetch(STALL_URL, target, sha256=sha256(STALL_BODY), size=len(STALL_BODY))
+    assert target.read_bytes() == STALL_BODY
+    assert server.ranges == [None, "bytes=72000-"]
