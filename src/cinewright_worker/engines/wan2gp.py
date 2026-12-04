@@ -69,6 +69,12 @@ FFMPEG_BINARIES = ("ffmpeg.exe", "ffprobe.exe", "ffplay.exe") if os.name == "nt"
 DEFAULT_ATTENTION = "sdpa"
 # SageAttention modes of wgp.py's --attention; provisioning records one only when its probe found it working.
 SAGE_ATTENTION_MODES = ("sage", "sage2")
+# wgp.py's --vram-allocator: PyTorch's own allocator instead of Wan2GP's default MMGP allocator (vmm_spill). On the
+# reference PC (RTX 5080, Windows 11) the MMGP allocator, with or without spilling into RAM, ran LongCat Video
+# 832x480 at 116 s per step with the GPU mostly idle, waiting in cuMemAddressReserve; PyTorch's allocator ran it
+# at 25 s per step. LTX-2, Wan 2.2 5B and Z-Image ran within about 10 % either way. Set on the command line, it
+# takes precedence over `vram_allocator` in wgp_config.json.
+VRAM_ALLOCATOR = "default"
 # Written by engine provisioning into <data dir>/engines/wan2gp/ (cinewright.core.provisioning).
 PROVISIONING_RECORD = "provisioning.json"
 # The only Wan2GP settings a job's `params.extra` may set: plain numbers and short enum tokens, plus the
@@ -116,8 +122,9 @@ def is_oom(messages: list[str]) -> bool:
 
 def wgp_args(attention: str = DEFAULT_ATTENTION) -> tuple[str, ...]:
     """wgp.py command-line arguments. `--offline` makes wgp.py set HF_HUB_OFFLINE; through shared.api that
-    comes too late for huggingface_hub, so `_ensure_session` also sets it before the import (see there)."""
-    return ("--attention", attention, "--offline")
+    comes too late for huggingface_hub, so `_ensure_session` also sets it before the import (see there).
+    wgp.py reads `--vram-allocator` when it is imported, before CUDA starts (`VRAM_ALLOCATOR`)."""
+    return ("--attention", attention, "--offline", "--vram-allocator", VRAM_ALLOCATOR)
 
 
 def read_provisioning_record(data_dir: str) -> dict[str, Any] | None:
@@ -391,7 +398,7 @@ class Wan2GPAdapter:
     name = "wan2gp"
 
     def __init__(self, root: str, data_dir: str, output_dir: str | None = None, cli_args: tuple[str, ...] | None = None) -> None:
-        """`cli_args` defaults to `--attention <mode> --offline` with the mode from the provisioning record."""
+        """`cli_args` defaults to `wgp_args` with the mode from the provisioning record."""
         self._root = Path(root).resolve()
         engine_dir = Path(data_dir).resolve() / "engines" / "wan2gp"
         self._config_path = engine_dir / "wgp_config.json"  # WanGP requires exactly this file name

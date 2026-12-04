@@ -1127,7 +1127,7 @@ def test_the_worker_reports_the_provisioned_commit(setup, monkeypatch):
     adapter = Wan2GPAdapter(root=record["root"], data_dir=str(setup.paths.root))
     adapter.capabilities()
     assert adapter.health().engine_version == COMMIT  # registration and job provenance carry it
-    assert calls[0]["cli_args"] == ["--attention", "sdpa", "--offline"]
+    assert calls[0]["cli_args"] == ["--attention", "sdpa", "--offline", "--vram-allocator", "default"]
 
 
 # ---------------------------------------------------------------------- stalled connections
