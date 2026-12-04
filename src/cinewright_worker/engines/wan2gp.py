@@ -109,6 +109,16 @@ TRANSFORMER_QUANTIZATIONS = ("int8", "fp8", "bf16")
 # Wan2GP's writer of the task setting `overrides` (`set_override`), which the adapter needs to select a quantization.
 OVERRIDES_MODULE = "shared.utils.generation_overrides"
 
+# Files a family handler's `query_model_files` lists for a model type that never loads them: (repoId, folder) of the
+# download entry, per model type. Wan2GP fetches every listed file before it loads a model, which fails offline, so
+# the adapter takes these entries out of the list (`skip_unused_files`) and the registry need not ship them.
+# longcat_video: the LongCat handler lists the chinese-wav2vec2-base speech encoder for every type except
+# longcat_avatar_v1_5, but only the avatar types load it (longcat_main.py: `audio_encoder` is None for plain video).
+# Its weights are a pickle file (`pytorch_model.bin`), which the registry refuses.
+UNUSED_ENGINE_FILES: dict[str, frozenset[tuple[str, str]]] = {
+    "longcat_video": frozenset({("DeepBeepMeep/Wan2.1", "chinese-wav2vec2-base")}),
+}
+
 
 def is_oom(messages: list[str]) -> bool:
     return any(_OOM.search(message or "") for message in messages)
@@ -356,6 +366,38 @@ def oom_message(step: DenoisingStep | None, message: str) -> str:
     return f"Out of memory {where}. Wan2GP: {message}"
 
 
+def _is_unused(entry: Any, unused: frozenset[tuple[str, str]]) -> bool:
+    if not isinstance(entry, Mapping):
+        return False
+    folders = entry.get("sourceFolderList") or ()
+    return len(folders) == 1 and (entry.get("repoId"), folders[0]) in unused
+
+
+def without_unused_files(query_model_files: Any) -> Any:
+    """Wrap a family handler's `query_model_files` so it leaves out the UNUSED_ENGINE_FILES of the model type."""
+
+    def query(computeList: Any, base_model_type: str, model_def: Any = None) -> Any:  # noqa: N803 - Wan2GP's name
+        files = query_model_files(computeList, base_model_type, model_def)
+        unused = UNUSED_ENGINE_FILES.get(base_model_type)
+        if not unused:
+            return files
+        return [entry for entry in (files if isinstance(files, list) else [files]) if not _is_unused(entry, unused)]
+
+    query.cinewright_unused_files = True  # type: ignore[attr-defined]
+    return query
+
+
+def skip_unused_files(wgp: Any) -> None:
+    """Install `without_unused_files` on the family handlers of the UNUSED_ENGINE_FILES model types, once."""
+    handlers = getattr(wgp, "model_types_handlers", None) or {}
+    for model_type in UNUSED_ENGINE_FILES:
+        handler = handlers.get(model_type)
+        current = getattr(handler, "query_model_files", None)
+        if current is None or getattr(current, "cinewright_unused_files", False):
+            continue
+        handler.query_model_files = staticmethod(without_unused_files(current))
+
+
 def _basenames(names: list[str]) -> str:
     return ", ".join(name.replace("\\", "/").rsplit("/", 1)[-1] for name in names)
 
@@ -597,6 +639,7 @@ class Wan2GPAdapter:
                     cli_args=list(self._cli_args),
                     console_output=False,
                 )
+                skip_unused_files(sys.modules.get("wgp"))
                 commit = self._provisioning.get("commit") if self._provisioning else None
                 if isinstance(commit, str) and commit:
                     self._version = commit  # the pinned commit provisioning installed, so provenance names it

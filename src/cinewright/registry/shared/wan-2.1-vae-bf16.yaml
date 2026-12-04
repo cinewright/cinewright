@@ -1,0 +1,17 @@
+# Wan 2.1 VAE in bf16, which Wan2GP loads for LongCat Video (longcat_video) besides the transformer of the chosen
+# quantization and the text encoder (wan-2.1-umt5). Source of truth: Wan2GP models/longcat/longcat_handler.py
+# (query_model_files) at the pinned commit (38758d3c73366422efcf609abb63cab8385f3552). The handler also lists the
+# chinese-wav2vec2-base speech encoder, which only the LongCat avatar types load; the Wan2GP adapter leaves it out of
+# the download list (UNUSED_ENGINE_FILES), so it is not here.
+# Hashes and sizes: Hugging Face API for the repository at the revision below, read on 2026-12-04. Files in Git LFS:
+# lfs.oid (SHA-256) and lfs.size from POST https://huggingface.co/api/models/<repo>/paths-info/<revision>.
+id: wan-2.1-vae-bf16
+source:
+  provider: huggingface
+  repo: DeepBeepMeep/Wan2.1
+  revision: 378286d397e160409d4d453e0c9336d54780ac74
+files:
+  - name: Wan2.1_VAE_bf16.safetensors
+    url: https://huggingface.co/DeepBeepMeep/Wan2.1/resolve/378286d397e160409d4d453e0c9336d54780ac74/Wan2.1_VAE_bf16.safetensors
+    sha256: 1cfb45efe23ae6c9a8ae03667922f78e5d53ce81ecb29913f91f03f62230a2c2
+    size_bytes: 253808213
