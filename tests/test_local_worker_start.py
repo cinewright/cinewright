@@ -199,7 +199,7 @@ def test_the_launch_comes_from_the_record_and_the_worker_finds_its_attention_mod
     record_path = setup.engine_dir / "provisioning.json"
     record_path.write_text(record_path.read_text(encoding="utf-8").replace('"attention": "sdpa"', '"attention": "sage2"'), "utf-8")
     adapter = Wan2GPAdapter(root=str(launch.wan2gp_root), data_dir=str(setup.paths.root))
-    assert adapter._cli_args == ("--attention", "sage2", "--offline")
+    assert adapter._cli_args == ("--attention", "sage2", "--offline", "--vram-allocator", "default")
 
     (setup.root / "wgp.py").unlink()  # the installation is gone: no launch
     assert provisioner.worker_launch() is None

@@ -620,7 +620,7 @@ def test_init_runs_once_with_cinewright_paths(fake_api, adapter, tmp_path):
     assert kwargs["root"] == (tmp_path / "wan2gp").resolve()
     assert kwargs["config_path"] == (tmp_path / "data" / "engines" / "wan2gp" / "wgp_config.json").resolve()
     assert kwargs["output_dir"] == (tmp_path / "data" / "engines" / "wan2gp" / "outputs").resolve()
-    assert kwargs["cli_args"] == ["--attention", "sdpa", "--offline"]
+    assert kwargs["cli_args"] == ["--attention", "sdpa", "--offline", "--vram-allocator", "default"]
     assert kwargs["console_output"] is False
     assert fake_api[0].hf_hub_offline == "1"  # set before shared.api (and huggingface_hub) is imported
     assert str((tmp_path / "wan2gp").resolve()) in sys.path
@@ -726,7 +726,7 @@ def test_attention_mode_comes_from_the_provisioning_record(fake_api, tmp_path, f
         write_record(tmp_path / "data", root, **fields)
     adapter = Wan2GPAdapter(root=str(root), data_dir=str(tmp_path / "data"))
     adapter.capabilities()
-    assert fake_api[0].init_kwargs["cli_args"] == ["--attention", attention, "--offline"]
+    assert fake_api[0].init_kwargs["cli_args"] == ["--attention", attention, "--offline", "--vram-allocator", "default"]
     assert adapter.health().engine_version == version
 
 
@@ -738,7 +738,7 @@ def test_an_unreadable_provisioning_record_keeps_sdpa(fake_api, tmp_path):
     record.write_text("{not json", encoding="utf-8")
     adapter = Wan2GPAdapter(root=str(root), data_dir=str(tmp_path / "data"))
     adapter.capabilities()
-    assert fake_api[0].init_kwargs["cli_args"] == ["--attention", "sdpa", "--offline"]
+    assert fake_api[0].init_kwargs["cli_args"] == ["--attention", "sdpa", "--offline", "--vram-allocator", "default"]
 
 
 def test_missing_or_unknown_models_are_refused(fake_api, adapter, tmp_path):
