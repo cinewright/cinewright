@@ -1377,3 +1377,20 @@ a.cw-btn {
   border-radius: var(--radius-sm);
   background: var(--surface-sunken);
 }
+
+/* A cast entry's mark on a photo (#14, #15): Cover, Reference or Shot. */
+.cast-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-200);
+  color: var(--ink-strong);
+  font: var(--text-caption);
+  white-space: nowrap;
+}
+
+.cast-badge--reference {
+  border-color: var(--accent-mark);
+}

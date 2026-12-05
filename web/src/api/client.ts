@@ -19,6 +19,7 @@ export type CastCreate = Schemas['CastCreate'];
 export type CastKind = Schemas['CastKind'];
 export type CastSummary = Schemas['CastSummary'];
 export type CastLora = Schemas['CastLora'];
+export type CastPatch = Schemas['CastPatch'];
 export type DataClass = Schemas['DataClass'];
 export type EngineInfo = Schemas['EngineInfo'];
 export type Estimate = Schemas['Estimate'];
@@ -325,6 +326,9 @@ export const api = {
   castConsent: (signal?: AbortSignal) => request<Schemas['CastConsentText']>('GET', '/api/v1/cast/consent', { signal }),
   /** 201 with the entry; 422 without consent for a person, 409 `cast_exists` for a taken name. */
   createCast: (spec: CastCreate) => request<CastSummary>('POST', '/api/v1/cast', { body: spec }),
+  /** Changes an entry (its reference photos: the first is the cover); each change counts its version up. 422 for a photo it may not use. */
+  updateCast: (castId: string, patch: CastPatch) =>
+    request<CastSummary>('PATCH', '/api/v1/cast/{cast_id}', { params: { cast_id: castId }, body: patch }),
   /** Deletes the entry (204); a person's consent record stays, revoked, and the photos stay in the Library. */
   deleteCast: (castId: string) => request<void>('DELETE', '/api/v1/cast/{cast_id}', { params: { cast_id: castId } }),
   deleteCastLora: (castId: string, loraId: string) =>

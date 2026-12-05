@@ -7,8 +7,10 @@
 // clip gives the frame its player shows when the entry is saved. The consent and the description work as for uploads, and an
 // item's data class bounds the entry's: a Biometric item makes a Person entry, a Private one no Public entry.
 // Each entry links to the Library filtered to it: its photos and the shots made with it.
+// "Photos" (`#/cast?entry=<id>`) curates an entry's reference photos: remove one, make one the cover, upload more, or take over
+// shots made with the entry. Only reference photos count for models that use photos and for LoRA training.
 
-import { Images, ImagePlus, Sparkles, Trash2, UserPlus } from 'lucide-react';
+import { Images, ImagePlus, Sparkles, Trash2, UserCheck, UserPlus } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
 
 import {
@@ -23,9 +25,11 @@ import {
   type Estimate,
   type JobRequest,
 } from '../api/client';
+import { CastPhotos } from '../components/CastPhotos';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { DataClassTag } from '../components/DataClassTag';
 import { EmptyState, ErrorBanner, RetryButton } from '../components/Feedback';
+import { photoCount } from '../lib/castPhotos';
 import { captureFrame, frameTime } from '../lib/frame';
 import { hashQuery, replaceHash } from '../lib/route';
 import { useApi } from '../lib/useApi';
@@ -71,7 +75,10 @@ export function trainingRequest(entry: CastSummary): JobRequest {
   };
 }
 
-function Training({ entry, onDone }: { entry: CastSummary; onDone: () => void }) {
+/** Whether a refused training lacks reference photos: the router's reason names them. */
+export const needsMorePhotos = (estimate: Estimate) => (estimate.reasons ?? []).some((reason) => reason.includes('reference photo'));
+
+function Training({ entry, onDone, onPhotos }: { entry: CastSummary; onDone: () => void; onPhotos: () => void }) {
   const [estimate, setEstimate] = useState<Estimate | null>(null);
   const [state, setState] = useState<'idle' | 'checking' | 'starting' | 'queued'>('idle');
   const [error, setError] = useState<unknown>();
@@ -117,6 +124,7 @@ function Training({ entry, onDone }: { entry: CastSummary; onDone: () => void })
             <Sparkles strokeWidth={1.5} aria-hidden="true" />
             Train a LoRA
           </button>
+          <span className="text-caption cw-muted">Trains on the {photoCount(photos)}</span>
         </div>
       ) : estimate.feasible && estimate.route ? (
         <>
@@ -136,7 +144,19 @@ function Training({ entry, onDone }: { entry: CastSummary; onDone: () => void })
         <div className="notice stack stack--tight" role="status">
           <p className="notice__head">Training is not possible here yet</p>
           <p className="notice__body">{estimate.reasons?.[estimate.reasons.length - 1] ?? 'No model can train this entry.'}</p>
+          {needsMorePhotos(estimate) ? (
+            <p className="notice__body">
+              Only reference photos count, not the images made with {entry.name}. Open Photos to use your best shots as references or to
+              upload more.
+            </p>
+          ) : null}
           <div className="form-row">
+            {needsMorePhotos(estimate) ? (
+              <button type="button" className="cw-btn cw-btn--secondary cw-btn--sm" onClick={onPhotos}>
+                <UserCheck strokeWidth={1.5} aria-hidden="true" />
+                Choose photos
+              </button>
+            ) : null}
             <button type="button" className="cw-btn cw-btn--ghost cw-btn--sm" onClick={() => setEstimate(null)}>
               Close
             </button>
@@ -409,7 +429,15 @@ export function CastView() {
   const [confirm, setConfirm] = useState<CastSummary | null>(null);
   const [confirmLora, setConfirmLora] = useState<{ entry: CastSummary; lora: CastLora } | null>(null);
   const [deleteError, setDeleteError] = useState<unknown>();
-  const items = cast.data?.items ?? [];
+  const [open, setOpen] = useState<string | null>(() => hashQuery().get('entry'));
+  const [changed, setChanged] = useState<Record<string, CastSummary>>({});
+  // An entry the Photos panel changed shows its new state until the list reloads.
+  const items = (cast.data?.items ?? []).map((entry) => changed[entry.id] ?? entry);
+  const opened = items.find((entry) => entry.id === open) ?? null;
+  const showPhotos = (entry: CastSummary | null) => {
+    setOpen(entry?.id ?? null);
+    replaceHash(entry ? `#/cast?entry=${encodeURIComponent(entry.id)}` : '#/cast');
+  };
 
   const remove = (entry: CastSummary) => {
     setConfirm(null);
@@ -459,6 +487,13 @@ export function CastView() {
           }}
         />
       ) : null}
+      {opened ? (
+        <CastPhotos
+          entry={opened}
+          onChanged={(entry) => setChanged((current) => ({ ...current, [entry.id]: entry }))}
+          onClose={() => showPhotos(null)}
+        />
+      ) : null}
       {cast.error ? <ErrorBanner title="Could not load the cast" error={cast.error} action={<RetryButton onClick={cast.reload} />} /> : null}
       {deleteError ? <ErrorBanner title="The cast member was not deleted" error={deleteError} /> : null}
 
@@ -505,8 +540,12 @@ export function CastView() {
                 ))}
               </ul>
             ) : null}
-            <Training entry={entry} onDone={cast.reload} />
+            <Training key={`${entry.id}-${entry.version}`} entry={entry} onDone={cast.reload} onPhotos={() => showPhotos(entry)} />
             <div className="form-row">
+              <button type="button" className="cw-btn cw-btn--secondary cw-btn--sm" aria-pressed={open === entry.id} onClick={() => showPhotos(entry)}>
+                <UserCheck strokeWidth={1.5} aria-hidden="true" />
+                Photos · {entry.references?.length ?? 0}
+              </button>
               <a className="cw-btn cw-btn--secondary cw-btn--sm" href={libraryHref(entry)}>
                 <Images strokeWidth={1.5} aria-hidden="true" />
                 Show in Library

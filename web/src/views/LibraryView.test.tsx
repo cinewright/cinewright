@@ -193,6 +193,38 @@ describe('LibraryView', () => {
     await waitFor(() => expect(calls.some((call) => call.path === '/api/v1/assets' && call.query.cast === undefined)).toBe(true));
   });
 
+  it('badges cast images and takes a shot over as a reference photo', async () => {
+    const ROOK = 'a'.repeat(32);
+    const REF = '7'.repeat(64);
+    const SHOT = '8'.repeat(64);
+    const image = (sha256: string, cast: boolean): Asset => {
+      const base = asset(sha256, '2026-11-25T12:00:00Z');
+      return {
+        ...base,
+        media_type: 'image/png',
+        provenance: { ...base.provenance, asset: { ...base.provenance.asset, media_type: 'image/png' }, cast: cast ? [{ id: ROOK, name: 'Rook', kind: 'fictional', version: 1 }] : null },
+      } as Asset;
+    };
+    let patched: unknown;
+    let references = [REF];
+    renderAt(`#/library/${SHOT}`, {
+      'GET /api/v1/assets': () => ({ items: [image(REF, false), image(SHOT, true)], next_cursor: null }),
+      [`GET /api/v1/assets/${SHOT}`]: () => image(SHOT, true),
+      'GET /api/v1/cast': () => ({ items: [{ id: ROOK, name: 'Rook', kind: 'fictional', data_class: 'private', references, shots: 1, version: 1 }] }),
+      [`PATCH /api/v1/cast/${ROOK}`]: (body) => {
+        patched = body;
+        references = (body as { references: string[] }).references;
+        return { id: ROOK, name: 'Rook', references };
+      },
+    });
+    expect(await screen.findByText('Reference')).toBeTruthy();
+    expect(screen.getByText('Shot').getAttribute('title')).toBe('Made with Rook');
+    const detail = await screen.findByRole('complementary', { name: 'Selected asset' });
+    fireEvent.click(await within(detail).findByRole('button', { name: 'Use as reference of Rook' }));
+    await waitFor(() => expect(patched).toEqual({ references: [REF, SHOT] }));
+    expect(await within(detail).findByRole('button', { name: "Remove from Rook's references" })).toBeTruthy();
+  });
+
   it('starts a cast member from a clip with the time its player shows', async () => {
     renderAt(`#/library/${LINKED_SHA}`);
     const detail = await screen.findByRole('complementary', { name: 'Selected asset' });

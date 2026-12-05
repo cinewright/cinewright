@@ -170,7 +170,10 @@ def test_a_training_needs_enough_images_and_steps_within_the_limit(tcore, tclien
     register(tcore, TRAINER, "test_trainable_train")
     single = entry(tclient, images=1, name="Single")
     few = tclient.post(f"{API}/estimate", json=train_request(single["id"])).json()
-    assert "feasibility: training test-trainable needs at least 2 reference images, the entry has 1" in few["reasons"]
+    assert (
+        "feasibility: training test-trainable needs at least 2 reference photos of the entry; it has 1 "
+        "(images made with it count only once they are reference photos)"
+    ) in few["reasons"]
     rook = entry(tclient)
     long = tclient.post(f"{API}/estimate", json=train_request(rook["id"], training={"steps": 51})).json()
     assert "feasibility: test-trainable trains at most 50 steps" in long["reasons"]
