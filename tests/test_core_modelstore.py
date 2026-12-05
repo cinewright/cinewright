@@ -50,6 +50,7 @@ MVP_MODEL_TYPES = (
     "t2v_2_2",
     "i2v_2_2",
     "ti2v_2_2",
+    "longcat_video",
 )
 # Z-Image Turbo int8 with the int8 text encoder: the transformer and the root-level shared files in the store root,
 # the Qwen3 text encoder with its tokenizer and config files in Qwen3/ (upstream files_locator.locate_file).

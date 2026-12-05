@@ -1,0 +1,85 @@
+# LongCat Video 13.6B (Meituan). Source of truth: Wan2GP defaults/longcat_video.json and models/longcat/longcat_handler.py
+# at the pinned commit (38758d3c73366422efcf609abb63cab8385f3552) and the headless probe of that commit
+# (.claude/skills/add-model/probe_wan2gp.py).
+# Hashes and sizes: Hugging Face API (LFS oid = sha256) for DeepBeepMeep/LongCat at the revision below, read on
+# 2026-12-04 (then on the main branch).
+#
+# One file per quantization (URLs). The shared engine files (text encoder, Wan 2.1 VAE in bf16) are in `requires`.
+id: longcat-video
+name: LongCat Video 13.6B
+vendor: Meituan
+family: LongCat
+# Wan2GP capabilities: text_to_video and image_to_video (a start image; image_prompt_types_allowed TSVL, so no end
+# frame). video_to_video / video_continuation is not mapped yet. It makes no soundtrack and offers no image mode.
+capabilities: [t2v, i2v]
+limits:
+  # Wan2GP resolution choices for a 1920x1088 pixel budget, VAE block size 16, 4K presets off.
+  resolutions: [
+    1920x1088, 1088x1920, 1440x1440, 1536x1024, 1024x1536, 1920x832, 832x1920, 2048x768, 1024x1792, 1088x1088,
+    1024x1024, 1280x720, 720x1280, 1600x400, 1280x544, 544x1280, 1104x832, 832x1104, 960x960, 960x544,
+    544x960, 832x624, 624x832, 720x720, 832x480, 480x832, 672x384, 384x672, 512x512, 576x320,
+    320x576, 448x448, 448x256, 256x448, 320x320,
+  ]
+  # Wan2GP frame slider maximum for sliding-window models (737).
+  max_frames: 737
+  # Wan2GP frames_minimum and frames_steps of longcat_video: frame counts are 5 + 4n.
+  min_frames: 5
+  frames_step: 4
+  # Wan2GP fps of longcat_video (longcat_handler.query_model_def).
+  fps: [15]
+  # 737 frames / 15 fps, rounded down.
+  max_duration_s: 49.0
+license:
+  # LICENSE of meituan-longcat/LongCat-Video (Hugging Face card: license mit), read on 2026-12-04. Its components
+  # (UMT5-XXL text encoder, Wan 2.1 VAE) are Wan-AI's Apache-2.0 releases; checked with the add-model skill.
+  name: MIT
+  url: https://huggingface.co/meituan-longcat/LongCat-Video/blob/main/LICENSE
+  commercial_use: true
+  geo_exclusions: []
+quantizations:
+  # Wan2GP picks the file by the transformer_quantization override that the Wan2GP adapter sets for each job:
+  # bf16 = first URL, int8 = the quanto bf16 int8 file.
+  - id: bf16
+    format: safetensors
+    files:
+      - name: longcat_video_bf16.safetensors
+        url: https://huggingface.co/DeepBeepMeep/LongCat/resolve/e99c5444ad0e7f6d6027a293469e0f93be772415/longcat_video_bf16.safetensors
+        sha256: 6acd8a88754723aa1f0bb8ecf54a39de5cded33c4e6df9487b840ddbce95b9b7
+        size_bytes: 27162261571
+  - id: int8
+    format: safetensors
+    files:
+      - name: longcat_video_quanto_bf16_int8.safetensors
+        url: https://huggingface.co/DeepBeepMeep/LongCat/resolve/e99c5444ad0e7f6d6027a293469e0f93be772415/longcat_video_quanto_bf16_int8.safetensors
+        sha256: bb90cc4204bb5a52f48ee973a19502c502e0a825d049341c2ad843ad554832dd
+        size_bytes: 13722981145
+# Shared engine files every quantization needs (registry/shared/). The text encoder file follows Wan2GP's
+# text_encoder_quantization setting, not the quantization above.
+requires: [wan-2.1-umt5, wan-2.1-vae-bf16]
+prompt_dialect:
+  style: natural
+  notes: Describe the subject, action, setting, framing, light and camera movement.
+defaults:
+  # Wan2GP default settings for longcat_video: 50 steps, guidance_scale 4, 832x480, 93 frames.
+  steps: 50
+  guidance: 4
+  resolution: 832x480
+  frames: 93
+  fps: 15
+# Quality tiers (#136) at the model's 16:9 aspect: balanced is the default above; draft also runs fewer steps.
+quality_tiers:
+  draft: {resolution: 672x384, steps: 30}
+  balanced: {resolution: 832x480}
+  best: {resolution: 1280x720}
+# Below the other video models and below Wan 2.2 5B (-1): Auto and the recommendation take it when it is the one that
+# fits or is installed. Where both silent models fit, the smaller and faster 5B model goes first.
+preference: -2
+source:
+  provider: huggingface
+  repo: DeepBeepMeep/LongCat
+  revision: e99c5444ad0e7f6d6027a293469e0f93be772415
+engines:
+  - {engine: wan2gp, model_type: longcat_video, quant: bf16}
+  - {engine: wan2gp, model_type: longcat_video, quant: int8}
+# Wan2GP LoRA folder of this model type: the family handler's get_lora_dir at the pinned commit.
+lora_dir: longcat

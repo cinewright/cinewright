@@ -52,6 +52,7 @@ from cinewright_worker.engines.wan2gp import (
     accepted_extra,
     is_oom,
     oom_message,
+    skip_unused_files,
 )
 from cinewright_worker.engines.wan2gp import build_settings as adapter_build_settings
 
@@ -619,10 +620,45 @@ def test_init_runs_once_with_cinewright_paths(fake_api, adapter, tmp_path):
     assert kwargs["root"] == (tmp_path / "wan2gp").resolve()
     assert kwargs["config_path"] == (tmp_path / "data" / "engines" / "wan2gp" / "wgp_config.json").resolve()
     assert kwargs["output_dir"] == (tmp_path / "data" / "engines" / "wan2gp" / "outputs").resolve()
-    assert kwargs["cli_args"] == ["--attention", "sdpa", "--offline"]
+    assert kwargs["cli_args"] == ["--attention", "sdpa", "--offline", "--vram-allocator", "default"]
     assert kwargs["console_output"] is False
     assert fake_api[0].hf_hub_offline == "1"  # set before shared.api (and huggingface_hub) is imported
     assert str((tmp_path / "wan2gp").resolve()) in sys.path
+
+
+# The download entries the LongCat family handler's query_model_files returns at the pinned commit.
+LONGCAT_TOKENIZER = {"repoId": "DeepBeepMeep/Wan2.1", "sourceFolderList": ["umt5-xxl"], "fileList": [["tokenizer.json"]]}
+LONGCAT_WAV2VEC = {
+    "repoId": "DeepBeepMeep/Wan2.1",
+    "sourceFolderList": ["chinese-wav2vec2-base"],
+    "fileList": [["config.json", "pytorch_model.bin", "preprocessor_config.json", "readme.txt"]],
+}
+LONGCAT_VAE = {"repoId": "DeepBeepMeep/Wan2.1", "sourceFolderList": [""], "fileList": [["Wan2.1_VAE_bf16.safetensors"]]}
+
+
+def longcat_handler() -> type:
+    def query_model_files(computeList, base_model_type, model_def=None):  # noqa: N803 - Wan2GP's name
+        return [LONGCAT_TOKENIZER, LONGCAT_WAV2VEC, LONGCAT_VAE]
+
+    return type("family_handler", (), {"query_model_files": staticmethod(query_model_files)})
+
+
+def test_longcat_video_does_not_fetch_the_speech_encoder_only_the_avatar_types_load(fake_api, adapter, wgp, monkeypatch):
+    handler = longcat_handler()
+    types_ = {"longcat_video": handler, "longcat_avatar": handler}
+    monkeypatch.setattr(wgp, "model_types_handlers", types_, raising=False)
+    adapter.capabilities()  # starts the session
+    assert handler.query_model_files([], "longcat_video", {}) == [LONGCAT_TOKENIZER, LONGCAT_VAE]
+    assert handler.query_model_files([], "longcat_avatar", {}) == [LONGCAT_TOKENIZER, LONGCAT_WAV2VEC, LONGCAT_VAE]
+    wrapped = handler.query_model_files
+    skip_unused_files(wgp)  # a second install wraps nothing again
+    assert handler.query_model_files is wrapped
+
+
+def test_a_checkout_without_the_family_handlers_starts_as_before(fake_api, adapter, wgp):
+    assert not hasattr(wgp, "model_types_handlers")
+    adapter.capabilities()
+    assert len(fake_api) == 1
 
 
 @pytest.mark.parametrize("present", [(), FFMPEG_BINARIES[:2]])
@@ -690,7 +726,7 @@ def test_attention_mode_comes_from_the_provisioning_record(fake_api, tmp_path, f
         write_record(tmp_path / "data", root, **fields)
     adapter = Wan2GPAdapter(root=str(root), data_dir=str(tmp_path / "data"))
     adapter.capabilities()
-    assert fake_api[0].init_kwargs["cli_args"] == ["--attention", attention, "--offline"]
+    assert fake_api[0].init_kwargs["cli_args"] == ["--attention", attention, "--offline", "--vram-allocator", "default"]
     assert adapter.health().engine_version == version
 
 
@@ -702,7 +738,7 @@ def test_an_unreadable_provisioning_record_keeps_sdpa(fake_api, tmp_path):
     record.write_text("{not json", encoding="utf-8")
     adapter = Wan2GPAdapter(root=str(root), data_dir=str(tmp_path / "data"))
     adapter.capabilities()
-    assert fake_api[0].init_kwargs["cli_args"] == ["--attention", "sdpa", "--offline"]
+    assert fake_api[0].init_kwargs["cli_args"] == ["--attention", "sdpa", "--offline", "--vram-allocator", "default"]
 
 
 def test_missing_or_unknown_models_are_refused(fake_api, adapter, tmp_path):
