@@ -85,6 +85,7 @@ class WorkerInfo:
     engine: str
     models: frozenset[str]
     loaded: tuple[str, str] | None = None  # (engine model, quantization) its engine holds, as last reported; None = none
+    scorer: str | None = None  # the scorer it rates quality-loop candidates with (#16); None = it scores none
 
 
 @dataclass(frozen=True)
@@ -405,6 +406,12 @@ def plan(
                     served = ", ".join(f"{b.engine} {b.model_type}" for b in bindings)
                     reasons.append(f"feasibility: no online worker on {host.id} serves {served}")
                     continue
+                serving = [w for w in workers if w.host_id == host.id and w.engine == binding.engine and binding.model_type in w.models]
+                scorer = next((w.scorer for w in serving if w.scorer), None)
+                if request.candidates > 1 and scorer is None:
+                    served = f"{binding.engine} {binding.model_type}"
+                    reasons.append(f"feasibility: no worker on {host.id} that serves {served} scores candidates")
+                    continue
                 measured = calibration_for(calibration, host.id, model.id, quant.id, params.resolution)
                 if measured.failed is not None:
                     detail = f" ({measured.failed.detail})" if measured.failed.detail else ""
@@ -423,7 +430,8 @@ def plan(
                 status = measured.status
                 scale = frame_scale(params, model, request.capability)
                 steps_eta = measured.eta(params.steps, scale)
-                serving = [w for w in workers if w.host_id == host.id and w.engine == binding.engine and binding.model_type in w.models]
+                if steps_eta is not None:
+                    steps_eta *= request.candidates  # one generation per candidate; scoring is not measured yet
                 held = any(worker.loaded == (binding.model_type, quant.id) for worker in serving)
                 load, switch_reason = _model_load(serving, binding.model_type, model.id, quant.id, host.id, load_times, steps_eta)
                 eta = steps_eta + load if steps_eta is not None and load is not None else steps_eta
@@ -433,9 +441,10 @@ def plan(
                     *([f"feasibility: {model.id} {quant.id} is installed on {host.id}"] if host_installed is not None else []),
                     *(f"feasibility: LoRA {lora.id} fits {model.id}{installed_on}" for lora in loras),
                     f"feasibility: a worker on {host.id} serves {binding.engine} {binding.model_type}",
+                    *([f"feasibility: the worker scores {request.candidates} candidates with {scorer}"] if request.candidates > 1 else []),
                     _calibration_reason(host.id, measured),
                     f"cost: €{cost:.2f} on {host.id}" if cost is not None else f"cost: unknown on {host.id}",
-                    _runtime_reason(steps_eta, measured, scale, params.frames, model.defaults.get("frames")),
+                    _runtime_reason(steps_eta, measured, scale, params.frames, model.defaults.get("frames"), request.candidates),
                     switch_reason,
                 ]
                 route = Route(model_id=model.id, quant=quant.id, host_id=host.id, engine=binding.engine, reasons=route_reasons)
@@ -505,10 +514,12 @@ def _calibration_reason(host_id: str, measured: Measured) -> str:
     )
 
 
-def _runtime_reason(eta: float | None, measured: Measured, scale: float, frames: int | None, benchmarked: Any) -> str:
+def _runtime_reason(eta: float | None, measured: Measured, scale: float, frames: int | None, benchmarked: Any, candidates: int = 1) -> str:
     if eta is None:
         return "runtime: unknown until calibrated"
     notes = []
+    if candidates > 1:
+        notes.append(f"{candidates} candidates generated one after another, scoring not included")
     if measured.source is not None and not measured.exact:
         notes.append(f"estimated from the calibration at {measured.source.resolution} by pixel count")
     if scale != 1.0:
