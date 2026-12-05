@@ -101,7 +101,7 @@ def get_asset_poster(core: Core, sha256: str = ShaPath) -> FileResponse:
 )
 def get_asset_last_frame(core: Core, sha256: str = ShaPath) -> FileResponse:
     """The last frame of a clip at its own size, as a PNG: the frame an image-to-video job with this clip as its `start`
-    input continues from (#148). Made with the engine's ffmpeg on the first request; 409 while the engine is not ready,
+    input continues from (#148). Made with the core's ffmpeg on the first request; 409 while it has no ffmpeg yet,
     422 for an asset that is no clip or a file ffmpeg cannot read."""
     path = core.last_frame_path(sha256)
     return FileResponse(path, media_type="image/png", headers={"Content-Security-Policy": CONTENT_SECURITY_POLICY})

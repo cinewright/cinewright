@@ -119,11 +119,11 @@ class Store:
         return next(f.url for f in shared.files if f.path == path)
 
     def write_config(self, config: dict[str, Any]) -> None:
-        self.core.models.config_path.parent.mkdir(parents=True, exist_ok=True)
-        self.core.models.config_path.write_bytes(json.dumps(config, indent=4).encode())
+        self.core.models.engine_hooks[0].config_path.parent.mkdir(parents=True, exist_ok=True)
+        self.core.models.engine_hooks[0].config_path.write_bytes(json.dumps(config, indent=4).encode())
 
     def config(self) -> dict[str, Any]:
-        return json.loads(self.core.models.config_path.read_text(encoding="utf-8"))
+        return json.loads(self.core.models.engine_hooks[0].config_path.read_text(encoding="utf-8"))
 
     def quant(self, model_id: str, quant: str) -> dict[str, Any]:
         response = self.client.get(f"{API}/models/{model_id}")
@@ -515,10 +515,10 @@ def test_when_the_config_merge_fails_the_quota_still_removes_the_least_recently_
         def refuse(path: Path, data: object) -> None:
             raise PermissionError(13, "Permission denied", str(path))
 
-        monkeypatch.setattr("cinewright.core.modelstore._write_json", refuse)
+        monkeypatch.setattr("cinewright.core.store_engines.write_json", refuse)
     else:
-        store.core.models.config_path.parent.mkdir(parents=True, exist_ok=True)
-        store.core.models.config_path.write_bytes(b"[]")
+        store.core.models.engine_hooks[0].config_path.parent.mkdir(parents=True, exist_ok=True)
+        store.core.models.engine_hooks[0].config_path.write_bytes(b"[]")
     restarts, events = store.supervisor.restarts, len(store.events)
 
     state = store.install(*LTX_Q4)
@@ -740,7 +740,7 @@ def test_an_install_whose_wgp_config_cannot_be_written_still_ends_installed_and_
     def refuse(path: Path, data: object) -> None:
         raise PermissionError(13, "Permission denied", str(path))
 
-    monkeypatch.setattr("cinewright.core.modelstore._write_json", refuse)
+    monkeypatch.setattr("cinewright.core.store_engines.write_json", refuse)
 
     state = store.install("z-image-turbo", "int8")
 
@@ -757,7 +757,7 @@ def test_an_unexpected_error_from_the_wgp_config_merge_still_ends_the_install_an
     def broken(path: Path, store_root: Path, variant: str) -> object:
         raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
 
-    monkeypatch.setattr("cinewright.core.modelstore.merge_wgp_config", broken)
+    monkeypatch.setattr("cinewright.core.store_engines.merge_wgp_config", broken)
 
     state = store.install("z-image-turbo", "int8")
 
@@ -769,7 +769,7 @@ def test_an_unexpected_error_from_the_wgp_config_merge_still_ends_the_install_an
 
 def test_wgp_config_written_by_wan2gp_after_an_install_is_merged_when_the_worker_registers(store):
     store.install("z-image-turbo", "int8")  # WanGP has not started yet: no config to merge into
-    assert not store.core.models.config_path.exists() and store.supervisor.restarts == 1
+    assert not store.core.models.engine_hooks[0].config_path.exists() and store.supervisor.restarts == 1
 
     store.write_config(OTHER_KEYS)  # WanGP's first start wrote its defaults
     registration = WorkerRegistration(host_id="local", engine="wan2gp", models=["z_image"], health={"state": "ready"})
