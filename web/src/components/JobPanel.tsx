@@ -54,6 +54,8 @@ export interface TrackedJob {
   lastStateSeq: number;
   /** Seq of the latest progress event applied, so a reload answered after newer progress keeps the live progress. */
   lastProgressSeq: number;
+  /** `upscale` for the upscale step of tier best (#147): queued, it waits for its render. */
+  step?: string | null;
 }
 
 function fromJob(job: Job): TrackedJob {
@@ -67,6 +69,7 @@ function fromJob(job: Job): TrackedJob {
     lastSeq: 0,
     lastStateSeq: 0,
     lastProgressSeq: 0,
+    step: job.step ?? null,
   };
 }
 
@@ -199,7 +202,7 @@ function stateLabel(job: TrackedJob): string {
     case 'awaiting_approval':
       return 'Awaiting approval';
     case 'queued':
-      return 'Queued';
+      return job.step === 'upscale' ? 'Waiting for the render' : 'Queued';
     case 'leased':
       return 'Starting';
     case 'running':
