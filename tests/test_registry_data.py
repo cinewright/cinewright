@@ -26,6 +26,8 @@ MVP_MODEL_IDS = {
     "wan-2.2-ti2v-5b",
     "longcat-video",
     "seedvr2-3b",
+    "seedvr2-7b",
+    "relayvsr",
     "qwen-image-edit-2511",
     "flux2-klein-4b",
 }
@@ -472,6 +474,8 @@ WAN2GP_SHARED_FILES = {
     "ti2v_2_2": {"repo": "DeepBeepMeep/Wan2.1", "text_encoder": WAN_14B["text_encoder"], "files": WAN_5B_FILES},
     "longcat_video": {"repo": "DeepBeepMeep/Wan2.1", "text_encoder": WAN_14B["text_encoder"], "files": LONGCAT_FILES},
     "seedvr2": SEEDVR2,
+    "seedvr2_7b": SEEDVR2,
+    "relayvsr": {"repo": "DeepBeepMeep/Wan2.1", "text_encoder": None, "files": []},  # its four files are its own
     "qwen_image_edit_plus2_20B": QWEN_EDIT,
     "flux2_klein_4b": FLUX2_KLEIN_4B,
 }
@@ -557,6 +561,8 @@ LORA_DIRS = {
     "ltx-2.3-distilled-22b": "ltx2",
     "z-image-turbo": "z_image",
     "seedvr2-3b": None,  # an upscaler takes no LoRAs
+    "seedvr2-7b": None,
+    "relayvsr": None,
     "qwen-image-edit-2511": "qwen",
     "flux2-klein-4b": "flux2_klein_4b",
 }

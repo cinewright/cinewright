@@ -1,0 +1,70 @@
+# RelayVSR, a fast generative upscaler for images and clips (#147): every 15 frames a one-step model built on Wan 2.2 5B
+# generates a detailed keyframe, and a small decoder carries its detail to every frame. Its memory grows with the size of
+# the source, not with the clip's length; Wan2GP suggests sources up to about 540p at x4, larger ones at x2.
+# Source of truth: Wan2GP postprocessing/relayvsr/wgp_bridge.py and runtime.py at the pinned commit
+# (38758d3c73366422efcf609abb63cab8385f3552). Wan2GP runs it as a post-processing plugin, not as a model type: the
+# binding's model_type is the plugin's method key (`relayvsr`), which the Wan2GP adapter passes as `spatial_upsampling` of a
+# media post-processing task. Ratios up to x2 use the native x2 checkpoints (RelayVSR_X2_*, Wan2GP's default
+# configuration), ratios above x2 the native x4 ones; other ratios are resized from their output. Both sets are installed,
+# as every offered factor must run, and the adapter checks the files of the requested factor before it submits.
+# Hashes and sizes: read from the files at the revision below on the reference PC, 2026-12-05.
+id: relayvsr
+name: RelayVSR
+vendor: kopper
+family: RelayVSR
+# Upscales an image or a clip (the plugin's media: video, image). A clip keeps its frames, fps and sound.
+capabilities: [upscale]
+limits:
+  resolutions: []
+  max_frames: null
+  min_frames: null
+  frames_step: null
+  fps: []
+  max_duration_s: null
+  # The plugin's UPSAMPLING_RATIOS.
+  scales: [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0]
+license:
+  # LICENSE of kopper/RelayVSR: Apache-2.0 (read 2026-12-05); its keyframe model builds on Wan 2.2 TI2V 5B (Apache-2.0).
+  # DeepBeepMeep converted the weights (keyframes to int8 ConvRot).
+  name: Apache-2.0
+  url: https://www.apache.org/licenses/LICENSE-2.0
+  commercial_use: true
+  geo_exclusions: []
+quantizations:
+  # Wan2GP offers the keyframe models in int8 ConvRot only; the decoders are bf16.
+  - id: int8
+    format: safetensors
+    files:
+      - name: RelayVSR_X2_keyframes_int8_convrot.safetensors
+        subfolder: RelayVSR/
+        url: https://huggingface.co/DeepBeepMeep/Wan2.1/resolve/1487f0040dafa89a042bd50ad783c285f7c2b9d9/RelayVSR/RelayVSR_X2_keyframes_int8_convrot.safetensors
+        sha256: 3b145b6bc8e1c9c23a63facef641c39cacf1f5be2f6e1663cc573e9d13227c2f
+        size_bytes: 5165689310
+      - name: RelayVSR_X2_decoder_bf16.safetensors
+        subfolder: RelayVSR/
+        url: https://huggingface.co/DeepBeepMeep/Wan2.1/resolve/1487f0040dafa89a042bd50ad783c285f7c2b9d9/RelayVSR/RelayVSR_X2_decoder_bf16.safetensors
+        sha256: b80ce84591e6e6e158de93b9649d4811b6440178c760ba0908cde5b759c4705c
+        size_bytes: 62316152
+      - name: RelayVSR_keyframes_int8_convrot.safetensors
+        subfolder: RelayVSR/
+        url: https://huggingface.co/DeepBeepMeep/Wan2.1/resolve/1487f0040dafa89a042bd50ad783c285f7c2b9d9/RelayVSR/RelayVSR_keyframes_int8_convrot.safetensors
+        sha256: 9a1113a71e67a66e9a0755e4f470b7a0efae3a00e59e817a999bacd4ae29b425
+        size_bytes: 5166574045
+      - name: RelayVSR_decoder_bf16.safetensors
+        subfolder: RelayVSR/
+        url: https://huggingface.co/DeepBeepMeep/Wan2.1/resolve/1487f0040dafa89a042bd50ad783c285f7c2b9d9/RelayVSR/RelayVSR_decoder_bf16.safetensors
+        sha256: 1b008590f63fe7b90889bba85b074f8f4f6dc0c7c4f5e182c378a6663ff30508
+        size_bytes: 62316152
+requires: []
+prompt_dialect:
+  style: natural
+  notes: Upscaling takes no prompt; the job's prompt is recorded only.
+defaults:
+  # The plugin's default_spatial_upsampling (relayvsr*4).
+  scale: 4.0
+source:
+  provider: huggingface
+  repo: DeepBeepMeep/Wan2.1
+  revision: 1487f0040dafa89a042bd50ad783c285f7c2b9d9
+engines:
+  - {engine: wan2gp, model_type: relayvsr, quant: int8}

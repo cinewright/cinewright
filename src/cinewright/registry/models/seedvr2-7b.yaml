@@ -1,0 +1,50 @@
+# SeedVR2 7B, the larger SeedVR2 upscaler for images and clips (#147): about 2.4x the parameters of 3B, closer to the source
+# on degraded real footage, slightly slower. Source of truth: Wan2GP postprocessing/seedvr2/wgp_bridge.py at the pinned
+# commit (38758d3c73366422efcf609abb63cab8385f3552). Wan2GP runs it as a post-processing plugin, not as a model type: the
+# binding's model_type is the plugin's method key for 7B (`seedvr2_7b`, UPSAMPLING_7B_VALUE_PREFIX), which the Wan2GP
+# adapter passes as `spatial_upsampling` of a media post-processing task. A method Wan2GP's configuration hides stays usable.
+# Hash and size: read from the file at the revision below on the reference PC, 2026-12-05.
+id: seedvr2-7b
+name: SeedVR2 7B
+vendor: ByteDance-Seed
+family: SeedVR2
+# Upscales an image or a clip (the plugin's media: video, image). A clip keeps its frames, fps and sound.
+capabilities: [upscale]
+limits:
+  resolutions: []
+  max_frames: null
+  min_frames: null
+  frames_step: null
+  fps: []
+  max_duration_s: null
+  # The plugin's UPSAMPLING_RATIOS.
+  scales: [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0]
+license:
+  # Model card of ByteDance-Seed/SeedVR2-7B: "SeedVR and SeedVR2 are licensed under the Apache 2.0." (licence metadata
+  # apache-2.0; the LICENSE of ByteDance-Seed/SeedVR2-3B, read for 3B, is the same text).
+  name: Apache-2.0
+  url: https://www.apache.org/licenses/LICENSE-2.0
+  commercial_use: true
+  geo_exclusions: []
+quantizations:
+  # Wan2GP offers 7B in int8 only (TRANSFORMER_FILENAMES["7b"], ConvRot int8).
+  - id: int8
+    format: safetensors
+    files:
+      - name: SeedVR2_7B_int8_convrot.safetensors
+        subfolder: SeedVR2/
+        url: https://huggingface.co/DeepBeepMeep/MiniMax-H3/resolve/723c8f701466a72d676b76bc4215b6c2b5ba01e5/SeedVR2/SeedVR2_7B_int8_convrot.safetensors
+        sha256: ba0bd4b0a51050fa0c7efdf8ca4433dc679b9a63333f450b7ff8ad5fe33ef873
+        size_bytes: 8333663912
+requires: [seedvr2-shared]
+prompt_dialect:
+  style: natural
+  notes: Upscaling takes no prompt; the job's prompt is recorded only.
+defaults:
+  scale: 2.0
+source:
+  provider: huggingface
+  repo: DeepBeepMeep/MiniMax-H3
+  revision: 723c8f701466a72d676b76bc4215b6c2b5ba01e5
+engines:
+  - {engine: wan2gp, model_type: seedvr2_7b, quant: int8}

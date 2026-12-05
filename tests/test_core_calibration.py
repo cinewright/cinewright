@@ -127,6 +127,8 @@ def test_benchmarks_run_the_fixed_steps_or_the_model_s_locked_schedule():
         "longcat-video": BENCHMARK_STEPS,
         "z-image-turbo": BENCHMARK_STEPS,
         "seedvr2-3b": BENCHMARK_STEPS,  # never benchmarked: no capability a benchmark measures
+        "seedvr2-7b": BENCHMARK_STEPS,
+        "relayvsr": BENCHMARK_STEPS,
         "qwen-image-edit-2511": BENCHMARK_STEPS,
         "flux2-klein-4b": BENCHMARK_STEPS,
     }
