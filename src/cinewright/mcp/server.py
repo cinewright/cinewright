@@ -240,6 +240,10 @@ def _tool_functions(api: httpx.AsyncClient | None, public_url: str) -> list[Call
         """List the recipes (multi-step workflows) with their steps, parameters and the inputs a request sends."""
         return await call("GET", "/recipes")
 
+    async def list_apps() -> dict[str, Any]:
+        """List the apps (ready-made workflows): inputs, prompt, typed parameters, output. Run one with submit and its recipe."""
+        return await call("GET", "/apps")
+
     async def list_cast() -> dict[str, Any]:
         """List the cast entries (characters, real people, products, pets, places, styles) to name in submit's request.cast."""
         listed = await call("GET", "/cast")
@@ -262,6 +266,7 @@ def _tool_functions(api: httpx.AsyncClient | None, public_url: str) -> list[Call
         search_library,
         remix_request,
         list_recipes,
+        list_apps,
         list_cast,
         list_loras,
     ]

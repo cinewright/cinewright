@@ -1,4 +1,4 @@
-"""Hosts, approvals and the phase 2 libraries (recipes, cast, presets)."""
+"""Hosts, approvals and the phase 2 libraries (recipes, cast, presets, apps)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from fastapi.responses import PlainTextResponse
 from cinewright.api.deps import Core
 from cinewright.api.problems import PROBLEM_RESPONSE
 from cinewright.api.schemas import (
+    AppList,
     ApprovalList,
     CastConsentText,
     CastCreate,
@@ -146,3 +147,11 @@ def delete_cast(core: Core, cast_id: str = CAST_ID) -> Response:
 @router.get("/presets", response_model=PresetList, tags=["library"], operation_id="listPresets")
 def list_presets(core: Core) -> PresetList:
     return core.list_presets()
+
+
+@router.get("/apps", response_model=AppList, tags=["library"], operation_id="listApps")
+def list_apps(core: Core) -> AppList:
+    """Apps (#150): ready-made workflows, each a recipe with typed inputs and an output description, the featured one first.
+    Run one with `POST /jobs`: `recipe` (with the parameters in `recipe.params`), the app's `capability`, the prompt (the
+    app's `prompt.default` when the user writes none) and its inputs by role."""
+    return core.list_apps()

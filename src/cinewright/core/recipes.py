@@ -27,6 +27,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from cinewright.api.schemas import (
     MAX_JOB_LORAS,
     MAX_RECIPE_STEPS,
+    AppCategory,
+    AppInput,
+    AppMedia,
+    AppOutput,
+    AppParameter,
+    AppPrompt,
     Aspect,
     Capability,
     InputRole,
@@ -63,8 +69,74 @@ class _Strict(BaseModel):
 
 
 class RecipeParameter(_Strict):
+    """A named value with a default. Its type is the default's; `choices`, `minimum` and `maximum` narrow it, and `label`
+    names it in an app's form (#150)."""
+
     default: Scalar
     description: str | None = Field(default=None, max_length=500)
+    label: str | None = Field(default=None, min_length=1, max_length=80)
+    choices: list[Scalar] = Field(default_factory=list, max_length=40)
+    minimum: float | None = None
+    maximum: float | None = None
+
+    @model_validator(mode="after")
+    def _typed(self) -> RecipeParameter:
+        for choice in self.choices:
+            if not _same_type(choice, self.default):
+                raise ValueError(f"the choice {choice!r} is not of the default's type ({type(self.default).__name__})")
+        numeric = isinstance(self.default, int | float) and not isinstance(self.default, bool)
+        if (self.minimum is not None or self.maximum is not None) and not numeric:
+            raise ValueError("minimum and maximum apply to numbers only")
+        if self.minimum is not None and self.maximum is not None and self.minimum > self.maximum:
+            raise ValueError("minimum is above maximum")
+        problem = self.problem(self.default)
+        if problem:
+            raise ValueError(f"the default {problem}")
+        return self
+
+    def problem(self, value: Scalar) -> str | None:
+        """Why `value` is not a valid value of this parameter, or None."""
+        if not _same_type(value, self.default):
+            return f"{value!r} is not of the type {type(self.default).__name__}"
+        if self.choices and value not in self.choices:
+            return f"{value!r} is none of {', '.join(repr(choice) for choice in self.choices)}"
+        if self.minimum is not None and value < self.minimum:  # type: ignore[operator]
+            return f"{value!r} is below {self.minimum:g}"
+        if self.maximum is not None and value > self.maximum:  # type: ignore[operator]
+            return f"{value!r} is above {self.maximum:g}"
+        return None
+
+    def info(self, name: str) -> AppParameter:
+        default = self.default
+        if self.choices:
+            kind = "choice"
+        elif isinstance(default, bool):
+            kind = "toggle"
+        elif isinstance(default, int):
+            kind = "integer"
+        elif isinstance(default, float):
+            kind = "number"
+        else:
+            kind = "text"
+        return AppParameter(
+            name=name,
+            label=self.label or name.replace("_", " ").capitalize(),
+            kind=kind,
+            default=default,
+            choices=list(self.choices),
+            minimum=self.minimum,
+            maximum=self.maximum,
+            description=self.description,
+        )
+
+
+def _same_type(value: Scalar, default: Scalar) -> bool:
+    """A value fits a parameter whose default is `default`: the same type, and an integer where a float is."""
+    if isinstance(default, bool) or isinstance(value, bool):
+        return isinstance(default, bool) and isinstance(value, bool)
+    if isinstance(default, float):
+        return isinstance(value, int | float)
+    return type(value) is type(default)
 
 
 class RecipeInput(_Strict):
@@ -86,6 +158,46 @@ class RecipePreset(_Strict):
 
     category: PresetCategory
     icon: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9-]{0,39}$", description="A hint for the tile's icon")
+
+
+class RecipeAppPrompt(_Strict):
+    label: str | None = Field(default=None, min_length=1, max_length=80, description="null: the app asks for no text")
+    placeholder: str | None = Field(default=None, max_length=200)
+    default: str | None = Field(default=None, min_length=1, max_length=4000, description="Sent when the user writes none")
+
+    @model_validator(mode="after")
+    def _sends_text(self) -> RecipeAppPrompt:
+        if self.label is None and self.default is None:
+            raise ValueError("an app that asks for no text names the prompt it sends as `default`")
+        return self
+
+
+class RecipeAppInput(_Strict):
+    role: InputRole
+    label: str = Field(min_length=1, max_length=80)
+    media: list[AppMedia] = Field(default_factory=lambda: ["image"], min_length=1, max_length=2)
+    cast: bool = Field(default=False, description="A cast entry's cover image may fill it")
+
+
+class RecipeAppOutput(_Strict):
+    description: str = Field(min_length=1, max_length=200)
+
+
+class RecipeApp(_Strict):
+    """Makes a recipe an app (#150): its typed inputs, the text it asks for and what it makes, shown in Apps."""
+
+    category: AppCategory
+    icon: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9-]{0,39}$", description="A hint for the card's icon")
+    featured: bool = False
+    prompt: RecipeAppPrompt
+    inputs: list[RecipeAppInput] = Field(default_factory=list)
+    output: RecipeAppOutput
+
+
+# Where a step takes a clip as its start input: image-to-video continues it from its last frame (#148), an upscale
+# enlarges it (#147). Anywhere else a clip is refused, so an app input that offers clips must only reach these.
+CLIP_CAPABILITIES = frozenset({Capability.I2V, Capability.UPSCALE})
+VIDEO_CAPABILITIES = frozenset({Capability.T2V, Capability.I2V, Capability.V2V})
 
 
 class RecipeStep(_Strict):
@@ -124,6 +236,7 @@ class Recipe(_Strict):
     steps: list[RecipeStep] = Field(min_length=1, max_length=MAX_STEPS)
     output: StepId | None = Field(default=None, description="The step whose outputs are the result; null: the one step no other uses")
     preset: RecipePreset | None = Field(default=None, description="Makes a one-step recipe a preset (#13)")
+    app: RecipeApp | None = Field(default=None, description="Makes the recipe an app (#150)")
 
     @model_validator(mode="after")
     def _graph(self) -> Recipe:
@@ -157,6 +270,8 @@ class Recipe(_Strict):
             raise ValueError(f"output {self.output} is not a step")
         if self.preset is not None and len(self.steps) != 1:
             raise ValueError("a preset is a recipe of one step")
+        if self.app is not None:
+            self._check_app(self.app)
         defaults = self.values({})
         for step in self.steps:  # the defaults must form valid parameters
             try:
@@ -164,6 +279,41 @@ class Recipe(_Strict):
             except ValidationError as exc:
                 raise ValueError(f"step {step.id}: invalid params: {exc.errors()[0]['msg']}") from None
         return self
+
+    def _check_app(self, app: RecipeApp) -> None:
+        if self.preset is not None:
+            raise ValueError("a recipe is a preset or an app, not both")
+        roles = [item.role for item in app.inputs]
+        if len(set(roles)) != len(roles):
+            raise ValueError("an app lists each input role once")
+        if sorted(roles) != sorted(self.request_inputs):
+            wanted = ", ".join(role.value for role in self.request_inputs) or "none"
+            raise ValueError(f"app.inputs must describe the inputs the steps take from the request: {wanted}")
+        for item in app.inputs:
+            if "video" not in item.media:
+                continue
+            for step in self.steps:
+                for used in step.inputs:
+                    if used.input == item.role and (used.role != InputRole.START or step.capability not in CLIP_CAPABILITIES):
+                        raise ValueError(
+                            f"app input {item.role.value} offers clips, but step {step.id} takes it as {used.role.value} of "
+                            f"{step.capability}; a clip is only the start of i2v or upscale"
+                        )
+
+    def app_output_media(self) -> list[AppMedia]:
+        """What the result is: a clip or an image by the output step's capability; an upscale keeps its input's media."""
+        step = self.output_step
+        if step.capability == Capability.UPSCALE:
+            start = next((item for item in step.inputs if item.role == InputRole.START), None)
+            if start is not None and start.input is not None and self.app is not None:
+                described = next((item for item in self.app.inputs if item.role == start.input), None)
+                if described is not None:
+                    return list(described.media)
+            if start is not None and start.step is not None:
+                source = next(other for other in self.steps if other.id == start.step)
+                return ["video"] if source.capability in VIDEO_CAPABILITIES else ["image"]
+            return ["image", "video"]
+        return ["video"] if step.capability in VIDEO_CAPABILITIES else ["image"]
 
     @staticmethod
     def _check_placeholders(step_id: str, text: str, known: set[str]) -> None:
@@ -199,6 +349,10 @@ class Recipe(_Strict):
         unknown = sorted(set(given) - set(self.parameters))
         if unknown:
             raise RecipeError(f"Recipe {self.id} has no parameter {', '.join(unknown)}.")
+        for name, value in given.items():
+            problem = self.parameters[name].problem(value)
+            if problem:
+                raise RecipeError(f"Recipe {self.id}: the parameter {name}: {problem}.")
         return {name: given.get(name, parameter.default) for name, parameter in self.parameters.items()}
 
     def step_prompt(self, step: RecipeStep, prompt: str, values: Mapping[str, Scalar]) -> str:
@@ -230,6 +384,17 @@ class Recipe(_Strict):
             steps=[RecipeStepInfo(id=step.id, capability=step.capability, model=step.model, uses=step.uses) for step in self.steps],
             output=self.output_step.id,
             bundled=bundled,
+        )
+
+    def app_parts(self) -> tuple[AppPrompt, list[AppInput], list[AppParameter], AppOutput]:
+        """The app's prompt, inputs, typed parameters and output as the API lists them (#150); only for an app."""
+        assert self.app is not None
+        app = self.app
+        return (
+            AppPrompt(label=app.prompt.label, placeholder=app.prompt.placeholder, default=app.prompt.default),
+            [AppInput(role=item.role, label=item.label, media=list(item.media), cast=item.cast) for item in app.inputs],
+            [parameter.info(name) for name, parameter in self.parameters.items()],
+            AppOutput(media=self.app_output_media(), description=app.output.description),
         )
 
 

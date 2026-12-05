@@ -1708,6 +1708,89 @@ class PresetList(Contract):
     items: list[PresetSummary]
 
 
+class AppCategory(StrEnum):
+    """What an app is for (#150), the Apps view's filter."""
+
+    FILM = "film"
+    SOCIAL = "social"
+    MARKETING = "marketing"
+    AUDIO = "audio"
+    UTILITY = "utility"
+
+
+AppMedia = Literal["image", "video"]
+
+
+class AppPrompt(Contract):
+    """The text an app asks for (#150). Every request sends a prompt: the user's text, else `default`."""
+
+    label: str | None = Field(default=None, max_length=80, description="The text field's label; null: the app asks for no text")
+    placeholder: str | None = Field(default=None, max_length=200)
+    default: str | None = Field(
+        default=None, max_length=4000, description="Sent as the prompt when the user writes none; null: the user must write one"
+    )
+
+
+class AppInput(Contract):
+    """An asset an app takes (#150): one input of the request, by role."""
+
+    role: InputRole = Field(description="The role the request sends it with")
+    label: str = Field(description="What the user brings, e.g. `Photo`")
+    media: list[AppMedia] = Field(description="Images, clips or both; a clip only where every step that takes it takes clips")
+    cast: bool = Field(
+        default=False,
+        description="A cast entry's cover image may fill it; the client then names the entry in the request's `cast` as well",
+    )
+
+
+class AppParameter(Contract):
+    """A typed value an app asks for (#150): a recipe parameter with its type, choices and bounds."""
+
+    name: str = Field(description="The parameter's name in `recipe.params`")
+    label: str
+    kind: Literal["text", "integer", "number", "toggle", "choice"]
+    default: bool | int | float | str
+    choices: list[bool | int | float | str] = Field(default_factory=list, description="The values allowed; empty: any of its type")
+    minimum: float | None = None
+    maximum: float | None = None
+    description: str | None = None
+
+
+class AppOutput(Contract):
+    media: list[AppMedia] = Field(description="What the result is: an image, a clip, or (for an upscale) what the input was")
+    description: str = Field(description="What the user gets, e.g. `A 5-second clip`")
+
+
+class AppSummary(Contract):
+    """An app (#150): a recipe with a typed input schema and an output description. It runs as the recipe does: `POST /jobs`
+    (MCP `submit`) with `recipe`, `capability`, the prompt, the inputs by role and the parameters in `recipe.params`."""
+
+    id: str
+    name: str
+    recipe: RecipeRef
+    description: str | None = None
+    category: AppCategory
+    icon: str | None = Field(default=None, description="A hint for the card's icon; clients fall back to their own")
+    featured: bool = Field(default=False, description="Shown large at the top of the Apps view")
+    capability: Capability = Field(description="The capability a request with this app sends")
+    prompt: AppPrompt
+    inputs: list[AppInput] = Field(default_factory=list)
+    parameters: list[AppParameter] = Field(default_factory=list)
+    output: AppOutput
+    steps: list[RecipeStepInfo] = Field(default_factory=list)
+    duration_s: float | None = Field(default=None, description="The clip length the output step sets; null: the model's default")
+    runs_here: bool = Field(
+        default=False, description="Every step has a model installed on this computer, not measured as unable to run, with its LoRAs"
+    )
+    missing: list[Capability] = Field(default_factory=list, description="Capabilities of steps that no model installed here runs")
+    usage_count: int = Field(default=0, ge=0, description="How often it ran on this core")
+    bundled: bool = Field(default=True, description="Ships with the application; false for a file in the data folder's `recipes`")
+
+
+class AppList(Contract):
+    items: list[AppSummary]
+
+
 # --------------------------------------------------------------------------- settings, licences
 
 

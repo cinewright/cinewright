@@ -49,8 +49,10 @@ from cinewright.api.schemas import (
     AgentCreated,
     AgentList,
     Alternative,
+    AppList,
     Approval,
     ApprovalList,
+    AppSummary,
     Asset,
     AssetList,
     AssetPatch,
@@ -179,7 +181,7 @@ from cinewright.core.modelstore import (
 )
 from cinewright.core.provisioning import ENGINE_ID as WAN2GP
 from cinewright.core.provisioning import EngineProvisioner, ProvisioningStatus, bundled_uv
-from cinewright.core.recipes import MAX_STEPS, Recipe, RecipeError, Recipes, RecipeStep
+from cinewright.core.recipes import MAX_STEPS, Entry, Recipe, RecipeError, Recipes, RecipeStep
 from cinewright.core.registry import Registry
 from cinewright.core.scheduler import (
     ACTIVE_STATES,
@@ -2483,40 +2485,58 @@ class Core:
         with self.db.transaction() as conn:
             casting.delete(conn, cast_id, self.clock())
 
-    def list_presets(self) -> PresetList:
-        """The newest version of each recipe marked as a preset (#13), with the models it runs with and whether it runs here."""
-        installed = self.models.installed()
-        installed_loras = self.models.installed_loras()
-        wont_run = {
-            (row.model_id, row.quant)
-            for row in self._calibration_rows()
-            if row.host_id == LOCAL_HOST_ID and row.status == CalibrationStatus.WONT_RUN
-        }
-        usage = {
+    def _recipe_usage(self) -> dict[tuple[str, int], int]:
+        """How many runs (generations) used each recipe version on this core."""
+        return {
             (row["recipe_id"], row["version"]): row["runs"]
             for row in self.db.query(
                 "SELECT json_extract(recipe, '$.id') AS recipe_id, json_extract(recipe, '$.version') AS version, "
                 "COUNT(DISTINCT generation_id) AS runs FROM jobs WHERE recipe IS NOT NULL GROUP BY recipe_id, version"
             )
         }
+
+    def _newest_recipes(self) -> list[Entry]:
+        """The newest version of each recipe; an earlier one stays for remixes of its outputs, not as a tile or card."""
+        entries = self.recipes.all()
+        newest = {entry.recipe.id: entry.recipe.version for entry in entries}  # all() sorts by id, version
+        return [entry for entry in entries if entry.recipe.version == newest[entry.recipe.id]]
+
+    def _local_models(self) -> set[tuple[str, str]]:
+        """The quantizations installed here and not measured as unable to run."""
+        wont_run = {
+            (row.model_id, row.quant)
+            for row in self._calibration_rows()
+            if row.host_id == LOCAL_HOST_ID and row.status == CalibrationStatus.WONT_RUN
+        }
+        return {key for key in self.models.installed() if key not in wont_run}
+
+    def _step_models(self, step: RecipeStep) -> list[str]:
+        """The registry models a recipe step runs with: its capability, its pin, the family of every LoRA it names, and an
+        end frame where it takes one."""
+        loras = [self.registry.lora(lora.id) for lora in step.loras]
+        needs_end = any(item.role == InputRole.END for item in step.inputs)
+        return [
+            model.id
+            for model in self.registry.all()
+            if step.capability in model.capabilities
+            and (step.model is None or model.id == step.model)
+            and all(lora is not None and lora.family == model.family for lora in loras)
+            and (not needs_end or model.end_frame)
+        ]
+
+    def list_presets(self) -> PresetList:
+        """The newest version of each recipe marked as a preset (#13), with the models it runs with and whether it runs here."""
+        local_models = self._local_models()
+        installed_loras = self.models.installed_loras()
+        usage = self._recipe_usage()
         items = []
-        newest = {entry.recipe.id: entry.recipe.version for entry in self.recipes.all()}  # all() sorts by id, version
-        for entry in self.recipes.all():
+        for entry in self._newest_recipes():
             recipe = entry.recipe
-            if recipe.preset is None or recipe.version != newest[recipe.id]:
-                continue  # an earlier version stays for remixes of its outputs, not as a tile
+            if recipe.preset is None:
+                continue
             step = recipe.steps[0]
-            loras = [self.registry.lora(lora.id) for lora in step.loras]
-            models = [
-                model.id
-                for model in self.registry.all()
-                if step.capability in model.capabilities
-                and (step.model is None or model.id == step.model)
-                and all(lora is not None and lora.family == model.family for lora in loras)
-            ]
-            local = any(
-                (model_id, quant) in installed and (model_id, quant) not in wont_run for model_id, quant in installed if model_id in models
-            )
+            models = self._step_models(step)
+            local = any(model_id in models for model_id, _ in local_models)
             params = recipe.step_params(step, recipe.values({}))
             items.append(
                 PresetSummary(
@@ -2539,6 +2559,52 @@ class Core:
                 )
             )
         return PresetList(items=items)
+
+    def list_apps(self) -> AppList:
+        """The newest version of each recipe marked as an app (#150): its typed inputs and output, and whether every step
+        has a model here. An app runs as its recipe does (`POST /jobs` with `recipe`)."""
+        local_models = self._local_models()
+        installed_loras = self.models.installed_loras()
+        usage = self._recipe_usage()
+        items = []
+        for entry in self._newest_recipes():
+            recipe = entry.recipe
+            if recipe.app is None:
+                continue
+            missing: list[Capability] = []
+            loras_here = True
+            for step in recipe.steps:
+                models = self._step_models(step)
+                if not any(model_id in models for model_id, _ in local_models) and step.capability not in missing:
+                    missing.append(step.capability)
+                loras_here = loras_here and all(lora.id in installed_loras for lora in step.loras)
+            prompt, inputs, parameters, output = recipe.app_parts()
+            summary = recipe.summary(entry.bundled)
+            output_step = recipe.output_step
+            items.append(
+                AppSummary(
+                    id=recipe.id,
+                    name=recipe.name,
+                    recipe=RecipeRef(id=recipe.id, version=recipe.version),
+                    description=recipe.description,
+                    category=recipe.app.category,
+                    icon=recipe.app.icon,
+                    featured=recipe.app.featured,
+                    capability=output_step.capability,
+                    prompt=prompt,
+                    inputs=inputs,
+                    parameters=parameters,
+                    output=output,
+                    steps=summary.steps,
+                    duration_s=recipe.step_params(output_step, recipe.values({})).duration_s,
+                    runs_here=not missing and loras_here,
+                    missing=missing,
+                    usage_count=usage.get((recipe.id, recipe.version), 0),
+                    bundled=entry.bundled,
+                )
+            )
+        items.sort(key=lambda item: (not item.featured, item.name.lower()))
+        return AppList(items=items)
 
     def recipe_file(self, recipe_id: str, version: int) -> str:
         """A recipe's file as stored (an export, #13): a data file that names LoRAs and models by registry id only."""

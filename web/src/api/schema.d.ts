@@ -102,6 +102,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/apps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Apps
+         * @description Apps (#150): ready-made workflows, each a recipe with typed inputs and an output description, the featured one first.
+         *     Run one with `POST /jobs`: `recipe` (with the parameters in `recipe.params`), the app's `capability`, the prompt (the
+         *     app's `prompt.default` when the user writes none) and its inputs by role.
+         */
+        get: operations["listApps"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/assets": {
         parameters: {
             query?: never;
@@ -1178,6 +1200,167 @@ export interface components {
             peak_vram_mb?: number | null;
             route: components["schemas"]["Route"];
             status?: components["schemas"]["CalibrationStatus"] | null;
+        };
+        /**
+         * AppCategory
+         * @description What an app is for (#150), the Apps view's filter.
+         * @enum {string}
+         */
+        AppCategory: "film" | "social" | "marketing" | "audio" | "utility";
+        /**
+         * AppInput
+         * @description An asset an app takes (#150): one input of the request, by role.
+         */
+        AppInput: {
+            /**
+             * Cast
+             * @description A cast entry's cover image may fill it; the client then names the entry in the request's `cast` as well
+             * @default false
+             */
+            cast: boolean;
+            /**
+             * Label
+             * @description What the user brings, e.g. `Photo`
+             */
+            label: string;
+            /**
+             * Media
+             * @description Images, clips or both; a clip only where every step that takes it takes clips
+             */
+            media: ("image" | "video")[];
+            /** @description The role the request sends it with */
+            role: components["schemas"]["InputRole"];
+        };
+        /** AppList */
+        AppList: {
+            /** Items */
+            items: components["schemas"]["AppSummary"][];
+        };
+        /** AppOutput */
+        AppOutput: {
+            /**
+             * Description
+             * @description What the user gets, e.g. `A 5-second clip`
+             */
+            description: string;
+            /**
+             * Media
+             * @description What the result is: an image, a clip, or (for an upscale) what the input was
+             */
+            media: ("image" | "video")[];
+        };
+        /**
+         * AppParameter
+         * @description A typed value an app asks for (#150): a recipe parameter with its type, choices and bounds.
+         */
+        AppParameter: {
+            /**
+             * Choices
+             * @description The values allowed; empty: any of its type
+             */
+            choices?: (boolean | number | string)[];
+            /** Default */
+            default: boolean | number | string;
+            /** Description */
+            description?: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "text" | "integer" | "number" | "toggle" | "choice";
+            /** Label */
+            label: string;
+            /** Maximum */
+            maximum?: number | null;
+            /** Minimum */
+            minimum?: number | null;
+            /**
+             * Name
+             * @description The parameter's name in `recipe.params`
+             */
+            name: string;
+        };
+        /**
+         * AppPrompt
+         * @description The text an app asks for (#150). Every request sends a prompt: the user's text, else `default`.
+         */
+        AppPrompt: {
+            /**
+             * Default
+             * @description Sent as the prompt when the user writes none; null: the user must write one
+             */
+            default?: string | null;
+            /**
+             * Label
+             * @description The text field's label; null: the app asks for no text
+             */
+            label?: string | null;
+            /** Placeholder */
+            placeholder?: string | null;
+        };
+        /**
+         * AppSummary
+         * @description An app (#150): a recipe with a typed input schema and an output description. It runs as the recipe does: `POST /jobs`
+         *     (MCP `submit`) with `recipe`, `capability`, the prompt, the inputs by role and the parameters in `recipe.params`.
+         */
+        AppSummary: {
+            /**
+             * Bundled
+             * @description Ships with the application; false for a file in the data folder's `recipes`
+             * @default true
+             */
+            bundled: boolean;
+            /** @description The capability a request with this app sends */
+            capability: components["schemas"]["Capability"];
+            category: components["schemas"]["AppCategory"];
+            /** Description */
+            description?: string | null;
+            /**
+             * Duration S
+             * @description The clip length the output step sets; null: the model's default
+             */
+            duration_s?: number | null;
+            /**
+             * Featured
+             * @description Shown large at the top of the Apps view
+             * @default false
+             */
+            featured: boolean;
+            /**
+             * Icon
+             * @description A hint for the card's icon; clients fall back to their own
+             */
+            icon?: string | null;
+            /** Id */
+            id: string;
+            /** Inputs */
+            inputs?: components["schemas"]["AppInput"][];
+            /**
+             * Missing
+             * @description Capabilities of steps that no model installed here runs
+             */
+            missing?: components["schemas"]["Capability"][];
+            /** Name */
+            name: string;
+            output: components["schemas"]["AppOutput"];
+            /** Parameters */
+            parameters?: components["schemas"]["AppParameter"][];
+            prompt: components["schemas"]["AppPrompt"];
+            recipe: components["schemas"]["RecipeRef"];
+            /**
+             * Runs Here
+             * @description Every step has a model installed on this computer, not measured as unable to run, with its LoRAs
+             * @default false
+             */
+            runs_here: boolean;
+            /** Steps */
+            steps?: components["schemas"]["RecipeStepInfo"][];
+            /**
+             * Usage Count
+             * @description How often it ran on this core
+             * @default 0
+             */
+            usage_count: number;
         };
         /** Approval */
         Approval: {
@@ -3780,6 +3963,56 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    listApps: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppList"];
+                };
             };
             /** @description Not Found */
             404: {

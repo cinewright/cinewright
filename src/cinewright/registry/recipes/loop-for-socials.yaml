@@ -1,0 +1,28 @@
+# An app (#150): a photo becomes a seamless vertical loop. One image-to-video step that takes the photo as its start and
+# its end frame, so the clip ends where it began and plays as a loop; it needs a model that takes an end frame (#148).
+schema: cinewright.recipe/1
+id: loop-for-socials
+version: 1
+name: Loop for socials
+description: A photo becomes a seamless loop, cut for 9:16.
+app:
+  category: social
+  icon: repeat
+  prompt:
+    label: What moves
+    placeholder: Steam rises from the cup, the curtains sway
+    default: subtle natural motion
+  inputs:
+    - role: start
+      label: Photo
+      media: [image]
+  output:
+    description: A vertical 9:16 clip that ends on its first frame
+steps:
+  - id: loop
+    capability: i2v
+    prompt: "{prompt}, the camera stays still, the motion returns to where it began, seamless loop"
+    aspect: "9:16"
+    inputs:
+      - {input: start, role: start}
+      - {input: start, role: end}

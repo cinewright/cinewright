@@ -222,6 +222,384 @@
         "title": "Alternative",
         "type": "object"
       },
+      "AppCategory": {
+        "description": "What an app is for (#150), the Apps view's filter.",
+        "enum": [
+          "film",
+          "social",
+          "marketing",
+          "audio",
+          "utility"
+        ],
+        "title": "AppCategory",
+        "type": "string"
+      },
+      "AppInput": {
+        "additionalProperties": false,
+        "description": "An asset an app takes (#150): one input of the request, by role.",
+        "properties": {
+          "cast": {
+            "default": false,
+            "description": "A cast entry's cover image may fill it; the client then names the entry in the request's `cast` as well",
+            "title": "Cast",
+            "type": "boolean"
+          },
+          "label": {
+            "description": "What the user brings, e.g. `Photo`",
+            "title": "Label",
+            "type": "string"
+          },
+          "media": {
+            "description": "Images, clips or both; a clip only where every step that takes it takes clips",
+            "items": {
+              "enum": [
+                "image",
+                "video"
+              ],
+              "type": "string"
+            },
+            "title": "Media",
+            "type": "array"
+          },
+          "role": {
+            "$ref": "#/components/schemas/InputRole",
+            "description": "The role the request sends it with"
+          }
+        },
+        "required": [
+          "role",
+          "label",
+          "media"
+        ],
+        "title": "AppInput",
+        "type": "object"
+      },
+      "AppList": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AppSummary"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "AppList",
+        "type": "object"
+      },
+      "AppOutput": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "description": "What the user gets, e.g. `A 5-second clip`",
+            "title": "Description",
+            "type": "string"
+          },
+          "media": {
+            "description": "What the result is: an image, a clip, or (for an upscale) what the input was",
+            "items": {
+              "enum": [
+                "image",
+                "video"
+              ],
+              "type": "string"
+            },
+            "title": "Media",
+            "type": "array"
+          }
+        },
+        "required": [
+          "media",
+          "description"
+        ],
+        "title": "AppOutput",
+        "type": "object"
+      },
+      "AppParameter": {
+        "additionalProperties": false,
+        "description": "A typed value an app asks for (#150): a recipe parameter with its type, choices and bounds.",
+        "properties": {
+          "choices": {
+            "description": "The values allowed; empty: any of its type",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "title": "Choices",
+            "type": "array"
+          },
+          "default": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Default"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "kind": {
+            "enum": [
+              "text",
+              "integer",
+              "number",
+              "toggle",
+              "choice"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "maximum": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maximum"
+          },
+          "minimum": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minimum"
+          },
+          "name": {
+            "description": "The parameter's name in `recipe.params`",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "kind",
+          "default"
+        ],
+        "title": "AppParameter",
+        "type": "object"
+      },
+      "AppPrompt": {
+        "additionalProperties": false,
+        "description": "The text an app asks for (#150). Every request sends a prompt: the user's text, else `default`.",
+        "properties": {
+          "default": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sent as the prompt when the user writes none; null: the user must write one",
+            "title": "Default"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The text field's label; null: the app asks for no text",
+            "title": "Label"
+          },
+          "placeholder": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Placeholder"
+          }
+        },
+        "title": "AppPrompt",
+        "type": "object"
+      },
+      "AppSummary": {
+        "additionalProperties": false,
+        "description": "An app (#150): a recipe with a typed input schema and an output description. It runs as the recipe does: `POST /jobs`\n(MCP `submit`) with `recipe`, `capability`, the prompt, the inputs by role and the parameters in `recipe.params`.",
+        "properties": {
+          "bundled": {
+            "default": true,
+            "description": "Ships with the application; false for a file in the data folder's `recipes`",
+            "title": "Bundled",
+            "type": "boolean"
+          },
+          "capability": {
+            "$ref": "#/components/schemas/Capability",
+            "description": "The capability a request with this app sends"
+          },
+          "category": {
+            "$ref": "#/components/schemas/AppCategory"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "duration_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The clip length the output step sets; null: the model's default",
+            "title": "Duration S"
+          },
+          "featured": {
+            "default": false,
+            "description": "Shown large at the top of the Apps view",
+            "title": "Featured",
+            "type": "boolean"
+          },
+          "icon": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A hint for the card's icon; clients fall back to their own",
+            "title": "Icon"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/AppInput"
+            },
+            "title": "Inputs",
+            "type": "array"
+          },
+          "missing": {
+            "description": "Capabilities of steps that no model installed here runs",
+            "items": {
+              "$ref": "#/components/schemas/Capability"
+            },
+            "title": "Missing",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "output": {
+            "$ref": "#/components/schemas/AppOutput"
+          },
+          "parameters": {
+            "items": {
+              "$ref": "#/components/schemas/AppParameter"
+            },
+            "title": "Parameters",
+            "type": "array"
+          },
+          "prompt": {
+            "$ref": "#/components/schemas/AppPrompt"
+          },
+          "recipe": {
+            "$ref": "#/components/schemas/RecipeRef"
+          },
+          "runs_here": {
+            "default": false,
+            "description": "Every step has a model installed on this computer, not measured as unable to run, with its LoRAs",
+            "title": "Runs Here",
+            "type": "boolean"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/RecipeStepInfo"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "usage_count": {
+            "default": 0,
+            "description": "How often it ran on this core",
+            "minimum": 0.0,
+            "title": "Usage Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "recipe",
+          "category",
+          "capability",
+          "prompt",
+          "output"
+        ],
+        "title": "AppSummary",
+        "type": "object"
+      },
       "Approval": {
         "additionalProperties": false,
         "properties": {
@@ -6292,6 +6670,61 @@
         "summary": "Decline",
         "tags": [
           "approvals"
+        ]
+      }
+    },
+    "/api/v1/apps": {
+      "get": {
+        "description": "Apps (#150): ready-made workflows, each a recipe with typed inputs and an output description, the featured one first.\nRun one with `POST /jobs`: `recipe` (with the parameters in `recipe.params`), the app's `capability`, the prompt (the\napp's `prompt.default` when the user writes none) and its inputs by role.",
+        "operationId": "listApps",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Implemented"
+          }
+        },
+        "summary": "List Apps",
+        "tags": [
+          "library"
         ]
       }
     },

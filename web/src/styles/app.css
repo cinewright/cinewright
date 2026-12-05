@@ -1321,3 +1321,11 @@ a.cw-btn {
 
 /* Cast (#14): the cover photo fills the card's frame */
 .cast__cover { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
+
+/* Apps (#150): the featured app spans the row, its frame beside the text; the others use the preset grid. */
+.app-featured { list-style: none; margin: 0; padding: 0; }
+.app-card--featured { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: var(--space-4); align-items: start; }
+.app-card .kv { margin: 0; }
+@media (max-width: 720px) {
+  .app-card--featured { grid-template-columns: 1fr; }
+}

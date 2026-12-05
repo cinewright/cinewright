@@ -1,0 +1,30 @@
+# An app (#150): one reference image becomes a character sheet. One image-edit step (i2i, #108) that keeps the subject of
+# the reference; the reference may be a cast entry's cover image (#14), whose entry then joins the job.
+schema: cinewright.recipe/1
+id: character-sheet
+version: 1
+name: Character sheet
+description: One reference becomes front, side and back views and expressions.
+app:
+  category: film
+  icon: contact
+  prompt:
+    label: Notes
+    placeholder: Keep the red scarf, cartoon style
+    default: same outfit and style as the reference
+  inputs:
+    - role: start
+      label: Reference
+      media: [image]
+      cast: true
+  output:
+    description: One image with the character from several sides
+steps:
+  - id: sheet
+    capability: i2i
+    prompt: >-
+      A character sheet of the same character as in the image: full body front view, side view and back view next to
+      each other, and three head close-ups with different expressions, plain light grey background, even studio light,
+      consistent design; {prompt}
+    aspect: "16:9"
+    inputs: [{input: start, role: start}]
