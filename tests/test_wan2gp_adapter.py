@@ -1270,6 +1270,7 @@ def test_an_i2i_job_on_an_edit_model_sends_its_image_as_the_main_reference(fake_
     settings, handle = fake_api[0].submitted[0]
     # The photo is the first reference image in mode "KI": the main subject or scene the edit keeps.
     assert (settings["image_refs"], settings["video_prompt_type"]) == ([str(image)], "KI")
+    assert settings["remove_background_images_ref"] == 0  # else Wan2GP loads rembg's u2net, which is not installed
     assert (settings["image_start"], settings["image_end"], settings["image_guide"]) == (None, None, None)
     assert settings["image_mode"] == 1
     assert (settings["resolution"], settings["num_inference_steps"]) == ("1024x1024", 30)
