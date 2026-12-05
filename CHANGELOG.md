@@ -1,5 +1,57 @@
 # Changelog
 
+## [0.5.0](https://github.com/cinewright/cinewright/compare/v0.4.0...v0.5.0) (2026-12-05)
+
+
+### Features
+
+* add cast entries with reference images and consent ([#191](https://github.com/cinewright/cinewright/issues/191)) ([95a972d](https://github.com/cinewright/cinewright/commit/95a972d2ce373af5cb99c633e03358fe3b7796c0))
+* add simple apps and the Apps view ([#201](https://github.com/cinewright/cinewright/issues/201)) ([779bb0c](https://github.com/cinewright/cinewright/commit/779bb0c3f1825518ee5b05d47ba588c9e085e0d8))
+* ask for sound with a clip and route to models that make it ([#179](https://github.com/cinewright/cinewright/issues/179)) ([c7d38c1](https://github.com/cinewright/cinewright/commit/c7d38c15b4f2dbd0d0821651d534b9db281307af))
+* count model switches in estimates and bundle jobs by the model the engine holds ([#173](https://github.com/cinewright/cinewright/issues/173)) ([7134efc](https://github.com/cinewright/cinewright/commit/7134efc61f299dd7e379e9bed849015ec6963a1f))
+* end an image-to-video clip on an end frame ([#181](https://github.com/cinewright/cinewright/issues/181)) ([eec8cbe](https://github.com/cinewright/cinewright/commit/eec8cbe3f59dfc8a269fee505e45e75dbb6cba30))
+* end quality tier best with an upscale step where an upscaler is installed ([#205](https://github.com/cinewright/cinewright/issues/205)) ([57754f4](https://github.com/cinewright/cinewright/commit/57754f49839698222d26d9b4b5c4a20a8f3c94a7))
+* enlarge the Library's preview of an image or clip in a lightbox ([#215](https://github.com/cinewright/cinewright/issues/215)) ([eb34494](https://github.com/cinewright/cinewright/commit/eb3449493f7a9813713e23a6f1c77d0632dedee6))
+* extend a clip from its last frame ([#190](https://github.com/cinewright/cinewright/issues/190)) ([baca56e](https://github.com/cinewright/cinewright/commit/baca56e3bf70cd4db9bb98be974596580dcc1762))
+* hand a host's GPU to one engine process at a time ([#174](https://github.com/cinewright/cinewright/issues/174)) ([fd8b43f](https://github.com/cinewright/cinewright/commit/fd8b43fd5da7ab4f46d9394b6ecac55f89521924))
+* install hash-pinned LoRAs and apply them to jobs ([#171](https://github.com/cinewright/cinewright/issues/171)) ([0f78ff2](https://github.com/cinewright/cinewright/commit/0f78ff2bfd69cbeced9a1b978813659a26a878dc))
+* install llama.cpp as a local engine for image understanding (quality loop, part 2a) ([#206](https://github.com/cinewright/cinewright/issues/206)) ([d78b745](https://github.com/cinewright/cinewright/commit/d78b745ffb513fb5a37526637e0ce89a87154ff1))
+* keep the best of several candidates scored on the worker (quality loop, part 1) ([#193](https://github.com/cinewright/cinewright/issues/193)) ([7e0e0ab](https://github.com/cinewright/cinewright/commit/7e0e0ab3b2641b2b6852f9d47bdcae12c26480f1))
+* let models bind any pinned engine and build worker adapters from a table ([#194](https://github.com/cinewright/cinewright/issues/194)) ([5272e20](https://github.com/cinewright/cinewright/commit/5272e20a6beea590fd38558d3670640d6edd0dd9))
+* link Cast and Library both ways and start a cast member from a Library item ([#216](https://github.com/cinewright/cinewright/issues/216)) ([32f6334](https://github.com/cinewright/cinewright/commit/32f6334eea5c8d2509a79519d70218ab294815d9))
+* offer FLUX.2 Klein 4B for fast images and edits ([#195](https://github.com/cinewright/cinewright/issues/195)) ([71abf46](https://github.com/cinewright/cinewright/commit/71abf46cceea229c01a81b228996ca76bd959225))
+* offer LongCat Video for silent clips ([#186](https://github.com/cinewright/cinewright/issues/186)) ([c612e2b](https://github.com/cinewright/cinewright/commit/c612e2bbed473694346ef93b86ecf48b8fe97684))
+* offer Qwen Image Edit Plus (2511) for editing images by instruction ([#192](https://github.com/cinewright/cinewright/issues/192)) ([972f562](https://github.com/cinewright/cinewright/commit/972f5621160099c9b16910dfb5982508d8546e70))
+* offer RelayVSR for fast upscaling ([#198](https://github.com/cinewright/cinewright/issues/198)) ([53cf382](https://github.com/cinewright/cinewright/commit/53cf38206324b580559fa251fb9266d534c55504))
+* offer SeedVR2 7B for upscaling ([#197](https://github.com/cinewright/cinewright/issues/197)) ([18ba561](https://github.com/cinewright/cinewright/commit/18ba561c50346bba9ab045364ef78496d9b73ae7))
+* offer upscaling with SeedVR2 3B ([#196](https://github.com/cinewright/cinewright/issues/196)) ([92430cd](https://github.com/cinewright/cinewright/commit/92430cdc59cf055605428b91a5aaf7c2b5a63230))
+* offer Wan 2.2 TI2V 5B for silent clips and smaller GPUs ([#184](https://github.com/cinewright/cinewright/issues/184)) ([fdd2593](https://github.com/cinewright/cinewright/commit/fdd259320ebcad198ed8e22ae58e989c0548429d))
+* offer Wan 2.2 VACE 14B for clips that keep a cast entry's look ([#200](https://github.com/cinewright/cinewright/issues/200)) ([6581f40](https://github.com/cinewright/cinewright/commit/6581f408c698623c731e8168fd320de946ca6060))
+* read declarative recipe files and list them ([#175](https://github.com/cinewright/cinewright/issues/175)) ([1d6aab8](https://github.com/cinewright/cinewright/commit/1d6aab808941524b5c890e9e405793b082c000eb))
+* recommend a description for cast entries and warn when a reference model gets one without ([#209](https://github.com/cinewright/cinewright/issues/209)) ([6a808b6](https://github.com/cinewright/cinewright/commit/6a808b65ac903e5f3fed1d269ed912cebf107f1b))
+* refresh the video memory bar while a job runs ([#178](https://github.com/cinewright/cinewright/issues/178)) ([cc09e5b](https://github.com/cinewright/cinewright/commit/cc09e5b02baa01bff6bb3651360269afea3c669b))
+* run recipes step by step through POST /jobs and MCP submit ([#176](https://github.com/cinewright/cinewright/issues/176)) ([5b9d85d](https://github.com/cinewright/cinewright/commit/5b9d85db7ceb0170fa0b1185eb883722087910aa))
+* run several local engines, give the core its own ffmpeg and reach engines from the model store through hooks ([#202](https://github.com/cinewright/cinewright/issues/202)) ([0a78856](https://github.com/cinewright/cinewright/commit/0a78856650042e3112865b14a52a3b391acba3a8))
+* score quality-loop candidates with Qwen3.5 through llama.cpp (quality loop, part 2b) ([#208](https://github.com/cinewright/cinewright/issues/208)) ([29995f3](https://github.com/cinewright/cinewright/commit/29995f3ebed99779a59797267c7587f248b4298d))
+* show presets as tiles and import or export recipe files ([#177](https://github.com/cinewright/cinewright/issues/177)) ([6ab89c3](https://github.com/cinewright/cinewright/commit/6ab89c3f1e53eece6858258be3f2dcb0783b6439))
+* train a LoRA for a cast entry and apply it in later jobs ([#207](https://github.com/cinewright/cinewright/issues/207)) ([b6fa156](https://github.com/cinewright/cinewright/commit/b6fa156da7c90b79d1b996fca6cb702ccb275dd9))
+* train cast LoRAs with musubi-tuner as a local engine (LoRA training, part 2) ([#213](https://github.com/cinewright/cinewright/issues/213)) ([a36dd73](https://github.com/cinewright/cinewright/commit/a36dd7364275d452ea22f8f4d5aa20390fd7df01))
+
+
+### Bug Fixes
+
+* keep a worker of an earlier start out of routing, prune old worker rows and store best's measured upscale time on its job ([#212](https://github.com/cinewright/cinewright/issues/212)) ([0ef9cf6](https://github.com/cinewright/cinewright/commit/0ef9cf6ac2326cc6ccc97e4eab7ef0a36f7a5acf))
+* keep opentelemetry-api below 1.46 so FastAPI requests work ([#187](https://github.com/cinewright/cinewright/issues/187)) ([e91a46c](https://github.com/cinewright/cinewright/commit/e91a46c46ba553bc31dbc940b8a62d98c9bd9ef8))
+* load LongCat Video with the engine's int8 precision rule so clips have no coloured dots ([#199](https://github.com/cinewright/cinewright/issues/199)) ([449f7d9](https://github.com/cinewright/cinewright/commit/449f7d9bbe949566207456b67c6d637f7dcdec2e))
+* make Crane up look down on its subject ([#180](https://github.com/cinewright/cinewright/issues/180)) ([73c0180](https://github.com/cinewright/cinewright/commit/73c0180358962fa62b403d20f90db8639f287ad7))
+* record the size an image or clip was made at in its provenance ([#204](https://github.com/cinewright/cinewright/issues/204)) ([9421c6f](https://github.com/cinewright/cinewright/commit/9421c6fbe2633a251ec4a420c63ce1ceb6d68f7e))
+* record whether a clip has sound in its provenance ([#182](https://github.com/cinewright/cinewright/issues/182)) ([bba2c58](https://github.com/cinewright/cinewright/commit/bba2c589281aa3ceeb6cd680028585f2e222190a))
+* resume a stalled download on a new connection instead of hanging ([#188](https://github.com/cinewright/cinewright/issues/188)) ([8f5cede](https://github.com/cinewright/cinewright/commit/8f5cede7b93961436bb4d0180b96e79862858f2c))
+* run Wan2GP with PyTorch's VRAM allocator so LongCat keeps the GPU busy ([#189](https://github.com/cinewright/cinewright/issues/189)) ([bd9374c](https://github.com/cinewright/cinewright/commit/bd9374c8c695734f09d7ee46a4e88c62ea60b44e))
+* send a job's whole prompt to Wan2GP as one generation so cast jobs run ([#203](https://github.com/cinewright/cinewright/issues/203)) ([1160093](https://github.com/cinewright/cinewright/commit/11600931bf08cd55f392583bddca95a43d98bd54))
+* show an upscale's factor in the Library and say that best's upscale waits for its render ([#210](https://github.com/cinewright/cinewright/issues/210)) ([688d01c](https://github.com/cinewright/cinewright/commit/688d01c70d16bbf5f105b12072f17fb2660e6a7e))
+* turn a duration into frames, read a busy worker's model from its job and estimate best's upscale time ([#211](https://github.com/cinewright/cinewright/issues/211)) ([19f0575](https://github.com/cinewright/cinewright/commit/19f0575d05447778724546ff45b5c24e12b50ccf))
+
 ## [0.4.0](https://github.com/cinewright/cinewright/compare/v0.3.0...v0.4.0) (2026-12-02)
 
 
