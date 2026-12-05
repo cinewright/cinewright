@@ -490,7 +490,7 @@ def test_the_estimate_adds_the_load_time_when_the_worker_holds_another_model():
 def test_the_estimate_leaves_the_load_time_out_when_the_worker_holds_the_model():
     result = switch_plan(("test_image", "bf16"), {("local", "test-image", "bf16"): 40.0}, quant="bf16")
     assert (result.eta_seconds, result.load_seconds) == (15.0, None)
-    assert result.reasons[-1] == "runtime: the worker on local holds test-image bf16, so no model load"
+    assert result.reasons[-1] == "runtime: the worker on local holds test_image bf16, so no model load"
 
 
 def test_a_load_time_not_measured_yet_keeps_the_steps_estimate_and_says_so():

@@ -317,7 +317,7 @@ def test_the_estimate_reads_a_busy_workers_model_from_the_job_it_runs(upscale_co
     )
     started(upscale_core, both_worker, lease_or_submit(upscale_core, both_worker, balanced))
     # The heartbeat still reports no model (Wan2GP mid-load); the running job says what the worker holds next.
-    assert "runtime: the worker on local holds test-image bf16, so no model load" in upscale_core.estimate(balanced).reasons
+    assert "runtime: the worker on local holds test_image bf16, so no model load" in upscale_core.estimate(balanced).reasons
 
 
 def lease_or_submit(core, worker_id, request):
@@ -336,5 +336,8 @@ def test_the_estimate_of_best_scales_the_latest_upscale_on_this_pc(upscale_core,
     estimate = upscale_core.estimate(best())
     width, height = (int(side) for side in estimate.params.resolution.split("x"))
     expected = 30 * (width * height * 4) / 10_000  # x2: four times the render's pixels
-    reason = next(reason for reason in estimate.reasons if reason.startswith("upscale step: about"))
-    assert reason == f"upscale step: about {expected:.0f} s, scaled by output size from the latest image upscale on local (30 s)"
+    reason = next(reason for reason in estimate.reasons if reason.startswith("upscale step: runtime: about"))
+    assert reason == f"upscale step: runtime: about {expected:.0f} s, scaled by output size from the latest image upscale on local (30 s)"
+    assert "upscale step: runtime: unknown until calibrated" not in estimate.reasons  # the measurement replaces it
+    queued = upscale_core.submit_job(best(), ClientKind.UI, None)  # the upscale step carries the time as well
+    assert queued.eta_seconds == pytest.approx(expected, rel=0.01)
