@@ -49,6 +49,7 @@ class Capability(StrEnum):
     AUDIO = "audio"
     TTS = "tts"
     UPSCALE = "upscale"
+    UNDERSTAND = "understand"
     LORA_TRAINING = "lora_training"
 
 
@@ -537,6 +538,24 @@ class ModelDescriptor(Contract):
         """An upscale model: it enlarges an input image or clip and offers nothing else (#147)."""
         return self.capabilities == [Capability.UPSCALE]
 
+    @property
+    def understander(self) -> bool:
+        """A vision-language model: it rates or describes images against a text and offers nothing else (#16)."""
+        return self.capabilities == [Capability.UNDERSTAND]
+
+    @property
+    def input_sized(self) -> bool:
+        """A model without quality tiers: an upscaler (its output follows its input) or a vision-language model (no media out)."""
+        return self.upscaler or self.understander
+
+    @model_validator(mode="after")
+    def _understand_alone(self) -> Self:
+        if Capability.UNDERSTAND in self.capabilities and not self.understander:
+            raise ValueError("a vision-language model offers understand only")
+        if self.understander and self.quality_tiers:
+            raise ValueError("a vision-language model has no quality_tiers: it makes no image or clip")
+        return self
+
     @model_validator(mode="after")
     def _upscale_alone(self) -> Self:
         if Capability.UPSCALE in self.capabilities and not self.upscaler:
@@ -552,7 +571,7 @@ class ModelDescriptor(Contract):
 
     @model_validator(mode="after")
     def _tiers(self) -> Self:
-        if self.upscaler:
+        if self.input_sized:
             return self
         missing = [tier.value for tier in QualityTier if tier not in self.quality_tiers]
         if missing:

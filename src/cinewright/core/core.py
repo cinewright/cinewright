@@ -182,10 +182,12 @@ from cinewright.core.modelstore import (
     disk_free,
     plan_files,
     store_path,
+    write_json,
 )
 from cinewright.core.provisioning import EngineProvisioner, ProvisioningStatus
 from cinewright.core.recipes import MAX_STEPS, Entry, Recipe, RecipeError, Recipes, RecipeStep
 from cinewright.core.registry import Registry
+from cinewright.core.release_engines import ReleaseProvisioner
 from cinewright.core.scheduler import (
     ACTIVE_STATES,
     LEASE_SECONDS,
@@ -201,6 +203,9 @@ from cinewright.core.supervisor import WorkerLaunch, WorkerSupervisor
 from cinewright.core.tools import FfmpegTool
 from cinewright.core.updates import Updater, read_status
 from cinewright.db.database import Database
+
+LLAMACPP = "llamacpp"  # the engine id of llama.cpp, which runs the scorers of the quality loop (#16)
+SCORER_CONFIG = "scorer.json"  # in <data dir>/engines/; the worker reads it (`cinewright_worker.scoring.CONFIG_NAME`)
 
 log = logging.getLogger(__name__)
 
@@ -435,6 +440,54 @@ class Core:
     def _engine_ffmpegs(self) -> list[Path | None]:
         return [engine.provisioner.ffmpeg() for engine in self.engines.values()]
 
+    def _scorer_config(self) -> dict[str, str | None] | None:
+        """The vision-language model the local workers score candidates with (#16), or None.
+
+        Needs a ready llama.cpp engine and an installed quantization of a model that offers `understand`; of several it
+        takes the largest (the user decides by what they install), then the higher `preference`.
+        """
+        engine = self.engines.get(LLAMACPP)
+        provisioner = engine.provisioner if engine is not None else None
+        root = provisioner.ready_root() if isinstance(provisioner, ReleaseProvisioner) else None
+        if root is None or provisioner is None:
+            return None
+        choices = []
+        for model_id, quant_id in self.models.installed():
+            model = self.registry.get(model_id)
+            quant = next((q for q in model.quantizations if q.id == quant_id), None) if model is not None else None
+            if model is None or quant is None or not model.understander:
+                continue
+            if not any(binding.engine == LLAMACPP and binding.quant == quant_id for binding in model.engines):
+                continue
+            projectors = [file for component in self.registry.requirements(model_id) for file in component.files]
+            if len(quant.files) != 1 or len(projectors) != 1:
+                continue
+            size = sum(file.size_bytes or 0 for file in quant.files)
+            choices.append((size, model.preference, model, quant, projectors[0]))
+        if not choices:
+            return None
+        _, _, model, quant, projector = max(choices, key=lambda choice: (choice[0], choice[1]))
+        ffmpeg = self.ffmpeg.path()
+        return {
+            "name": f"{model.name} {quant.id}",
+            "server": str(root / provisioner.pin.entry),
+            "model": str(store_path(self.models.root, quant.files[0].path)),
+            "mmproj": str(store_path(self.models.root, projector.path)),
+            "ffmpeg": str(ffmpeg) if ffmpeg is not None else None,
+        }
+
+    def _write_scorer_config(self) -> None:
+        """Write `<data dir>/engines/scorer.json` for the local workers, which read it when they start; remove it without one."""
+        path = self.paths.engines_dir / SCORER_CONFIG
+        try:
+            config = self._scorer_config()
+            if config is None:
+                path.unlink(missing_ok=True)
+            else:
+                write_json(path, config)
+        except Exception:  # noqa: BLE001 - without a scorer the quality loop is offered nowhere; generation goes on
+            log.exception("Writing the scorer configuration for the local workers failed")
+
     def stop_leasing(self) -> None:
         """Grant no more leases, the first step of a shutdown; waiting long-polls return without a job."""
         self._leasing = False
@@ -493,6 +546,7 @@ class Core:
             launch = engine.provisioner.worker_launch()
             if launch is None:
                 return
+            self._write_scorer_config()
             try:
                 supervisor = self._worker_supervisor(launch)
                 supervisor.start(core_url=core_url, enrollment_token=self.enrollment_token, paths=self.paths, clock=self.clock)
@@ -512,6 +566,8 @@ class Core:
         its lease to expire while the new worker idles. Does nothing while the core supervises no worker.
         """
         supervisors = self._supervisors()
+        if supervisors:
+            self._write_scorer_config()  # read by each worker as it starts: an install may have added or removed the scorer
         for supervisor in supervisors:
             status = supervisor.status()
             if status.state == "running" and status.since is not None:
@@ -730,6 +786,8 @@ class Core:
         if status.state == "ready":
             self._start_engine_worker(engine)
             self.ffmpeg.start()  # copies the engine's ffmpeg when it is the pinned build
+            if engine.id == LLAMACPP and self._scorer_config() is not None:
+                self.restart_local_worker()  # the generation workers pick up the scorer as they start
 
     def start_provisioning(self) -> None:
         """Provision each engine in the background unless it is ready, and the core's own ffmpeg; the app's lifespan

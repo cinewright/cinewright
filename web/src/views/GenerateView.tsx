@@ -50,7 +50,7 @@ const CAPABILITIES = {
   audio: true,
   tts: true,
   lora_training: true,
-} satisfies Record<Exclude<Capability, 'upscale'>, true>; // upscale runs from the Library's Upscale action (#147)
+} satisfies Record<Exclude<Capability, 'upscale' | 'understand'>, true>; // upscale runs from the Library's Upscale action (#147); understand scores candidates (#16)
 const ALL_CAPABILITIES = Object.keys(CAPABILITIES) as Capability[];
 const DATA_CLASS_ORDER: DataClass[] = ['public', 'private', 'biometric'];
 const ESTIMATE_DELAY_MS = 300;
