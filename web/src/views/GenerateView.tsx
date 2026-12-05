@@ -457,7 +457,7 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
     api
       .submitJob(sent)
       .then((job) => {
-        setGenerationId((sent.count ?? 1) > 1 ? job.generation_id : null);
+        setGenerationId((sent.count ?? 1) > 1 || job.step ? job.generation_id : null); // a step: best's render shows while its upscale waits
         tracked.track(job);
       })
       .catch((error: unknown) => {

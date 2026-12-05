@@ -9,14 +9,16 @@ from conftest import API, PNG, TEST_INSTALLED, TEST_MODELS, assert_problem, fake
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from test_core_router import request, run, worker
-from test_recipe_runs import complete, lease
+from test_recipe_runs import complete, lease, steps
 
 from cinewright.api.schemas import (
     Capability,
     ClientKind,
     DataClass,
     EngineBinding,
+    JobFailure,
     JobRequest,
+    JobState,
     Limits,
     ModelDescriptor,
     ModelFile,
@@ -28,6 +30,7 @@ from cinewright.app import create_app
 from cinewright.core.core import Core
 from cinewright.core.modelstore import plan_files
 from cinewright.core.registry import Registry
+from cinewright.core.scheduler import RECIPE_STEP_FAILED
 
 SCALES = [1.0, 2.0, 4.0]
 UPSCALER = TEST_MODELS[0].model_copy(
@@ -201,3 +204,94 @@ def test_an_upscale_without_its_input_or_with_loras_is_refused(upscale_client, f
     inputs = [] if not fields else [{"sha256": upload(upscale_client, PNG), "role": "start"}]
     response = upscale_client.post(f"{API}/estimate", json={"capability": "upscale", "prompt": "upscale", "inputs": inputs, **fields})
     assert assert_problem(response, 422).detail == detail
+
+
+# ---------------------------------------------------------------------- tier best ends with an upscale (#147, part 2)
+
+
+def best(**fields) -> JobRequest:
+    return JobRequest.model_validate({"capability": "t2i", "prompt": "a lighthouse", "quality": "best", **fields})
+
+
+@pytest.fixture
+def both_worker(upscale_core):
+    registration = WorkerRegistration(host_id="local", engine="wan2gp", models=["test_image", "test_up"], health={"state": "ready"})
+    return upscale_core.register_worker(registration, upscale_core.enrollment_token).worker_id
+
+
+def test_best_renders_then_upscales_the_render_and_returns_the_upscale(upscale_core, both_worker):
+    job = upscale_core.submit_job(best(), ClientKind.UI, None)
+    assert (job.route.model_id, job.step, job.variation, job.state) == ("test-upscaler", "upscale", 1, "queued")
+    jobs = steps(upscale_core, job)
+    assert [(item.step, item.variation, item.request.capability) for item in jobs] == [("render", 0, "t2i"), ("upscale", 1, "upscale")]
+    render = lease(upscale_core, both_worker)
+    assert render.job_id == jobs[0].id
+    registration = WorkerRegistration(host_id="local", engine="wan2gp", models=["test_up"], health={"state": "ready"})
+    other = upscale_core.register_worker(registration, upscale_core.enrollment_token).worker_id
+    assert lease(upscale_core, other) is None  # the upscale waits for the render
+    rendered = complete(upscale_core, both_worker, render, PNG)
+    upscale = lease(upscale_core, both_worker)
+    assert (upscale.job_id, [item.sha256 for item in upscale.inputs], upscale.params.scale) == (job.id, [rendered], 2.0)
+    made = complete(upscale_core, both_worker, upscale, PNG + b"large")
+    assert upscale_core.get_job(job.id).outputs == [made]
+    assert [(parent.sha256, parent.role) for parent in upscale_core.get_asset(made).provenance.parents] == [(rendered, "start")]
+
+
+def test_each_variation_of_best_gets_its_own_upscale_step(upscale_core, both_worker):
+    job = upscale_core.submit_job(best(count=2), ClientKind.UI, None)
+    jobs = steps(upscale_core, job)
+    assert [(item.step, item.variation) for item in jobs] == [("render", 0), ("render", 1), ("upscale", 2), ("upscale", 3)]
+    assert job.id == jobs[2].id
+    needs = upscale_core.db.query("SELECT job_id, needs_job_id FROM job_needs")
+    assert sorted((row["job_id"], row["needs_job_id"]) for row in needs) == sorted([(jobs[2].id, jobs[0].id), (jobs[3].id, jobs[1].id)])
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"quality": "balanced"}, {"params": {"resolution": "512x512"}}],
+    ids=["another tier", "explicit resolution"],
+)
+def test_other_tiers_and_an_explicit_resolution_get_no_upscale_step(upscale_core, both_worker, fields):
+    job = upscale_core.submit_job(best(**fields), ClientKind.UI, None)
+    assert (job.route.model_id, job.step) == ("test-image", None)
+    assert len(steps(upscale_core, job)) == 1
+
+
+def test_best_without_an_upscaler_renders_alone_and_the_estimate_says_why(core):
+    registration = WorkerRegistration(host_id="local", engine="wan2gp", models=["test_image"], health={"state": "ready"})
+    core.register_worker(registration, core.enrollment_token)
+    job = core.submit_job(best(), ClientKind.UI, None)
+    assert (job.route.model_id, job.step) == ("test-image", None)
+    assert "upscale step: no upscaler can run here, so best renders without one" in core.estimate(best()).reasons
+
+
+def test_the_estimate_of_best_names_the_upscale_step_and_its_unmeasured_time(upscale_core, both_worker):
+    estimate = upscale_core.estimate(best(), tiers=True)
+    assert estimate.route.model_id == "test-image"
+    assert "upscale step: best ends with test-upscaler bf16 at x2" in estimate.reasons
+    assert "upscale step: its time is not measured, so the ETA covers the render only" in estimate.reasons
+    by_tier = {tier.quality: tier for tier in estimate.tiers}
+    assert any(reason.startswith("upscale step:") for reason in by_tier["best"].reasons)
+    assert not any(reason.startswith("upscale step:") for reason in by_tier["balanced"].reasons)
+
+
+def test_a_failed_render_fails_its_upscale_step_with_the_renders_ways_out(upscale_core, both_worker):
+    job = upscale_core.submit_job(best(), ClientKind.UI, None)
+    render = lease(upscale_core, both_worker)
+    error = {"code": "oom", "message": "Out of VRAM at step 2.", "retryable": False}
+    upscale_core.fail_job(both_worker, render.job_id, JobFailure(lease_id=render.lease_id, error=error))
+    failed = upscale_core.get_job(job.id)
+    assert (failed.state, failed.error.code) == (JobState.FAILED, RECIPE_STEP_FAILED)
+    assert failed.error.message == "Step render failed (oom: Out of VRAM at step 2.), so step upscale, which uses its output, did not run."
+    assert "Retry as Balanced" in [alternative.label for alternative in failed.error.alternatives]
+
+
+def test_an_upscale_step_out_of_memory_offers_the_renders_ways_out(upscale_core, both_worker):
+    job = upscale_core.submit_job(best(), ClientKind.UI, None)
+    complete(upscale_core, both_worker, lease(upscale_core, both_worker), PNG)
+    upscale = lease(upscale_core, both_worker)
+    error = {"code": "oom", "message": "Out of VRAM.", "retryable": False}
+    upscale_core.fail_job(both_worker, upscale.job_id, JobFailure(lease_id=upscale.lease_id, error=error))
+    labels = [alternative.label for alternative in upscale_core.get_job(job.id).error.alternatives]
+    assert "Retry as Balanced" in labels
+    assert not any("Upscaler" in label for label in labels)

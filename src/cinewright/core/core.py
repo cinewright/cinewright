@@ -29,7 +29,7 @@ import threading
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import EllipsisType
@@ -234,6 +234,10 @@ Detector = Callable[[Path, str], HardwareProfile]
 _JOB_SELECT = "SELECT jobs.*, agents.name AS agent_name FROM jobs LEFT JOIN agents ON agents.id = jobs.agent_id"
 _INPUT_ORDER = {InputRole.START: 0, InputRole.END: 1, InputRole.REFERENCE: 2}
 _STATUS_RANK = {CalibrationStatus.RUNS: 0, CalibrationStatus.SLOW: 1, CalibrationStatus.WONT_RUN: 2}
+# Tier best ends with an upscale step where an upscaler is installed (#147, part 2): the jobs' `step` names the two steps.
+BEST_UPSCALED_CAPABILITIES = frozenset({Capability.T2I, Capability.I2I, Capability.T2V, Capability.I2V, Capability.V2V})
+BEST_RENDER_STEP = "render"
+BEST_UPSCALE_STEP = "upscale"
 
 
 def _encode_cursor(created_at: str, key: str) -> str:
@@ -1842,12 +1846,13 @@ class Core:
                     )
                 )
             return estimate.model_copy(update={"tiers": per_tier})
-        plan, _ = self._plan(request)
+        plan = self._with_best_upscale(request, *self._plan(request))
         per_tier = []
         trains = request.capability == Capability.LORA_TRAINING
         if tiers and not trains:
             for tier in QualityTier:
-                tier_plan = plan if tier == request.quality else self._plan(request.model_copy(update={"quality": tier}))[0]
+                tier_request = request.model_copy(update={"quality": tier})
+                tier_plan = plan if tier == request.quality else self._with_best_upscale(tier_request, *self._plan(tier_request))
                 per_tier.append(
                     TierEstimate(
                         quality=tier,
@@ -1873,6 +1878,56 @@ class Core:
             cost_eur=plan.cost_eur,
             requires_approval=plan.requires_approval,
             reasons=plan.reasons,
+        )
+
+    def _best_upscale(self, request: JobRequest, plan: router.Plan, data_class: DataClass) -> tuple[JobRequest, router.Plan] | None:
+        """The upscale step tier `best` ends with (#147, part 2), planned like a recipe step: its start input is the
+        output of the job it follows. None when the request gets no such step: another tier, a recipe (its steps say
+        what they do), a capability that makes no image or clip, an explicit resolution (it wins over the tier) or no
+        route for the request itself. The step's plan may have no route: no upscaler is installed or can run here."""
+        if (
+            request.quality != QualityTier.BEST
+            or request.recipe is not None
+            or request.capability not in BEST_UPSCALED_CAPABILITIES
+            or request.params.resolution is not None
+            or plan.route is None
+        ):
+            return None
+        step_request = JobRequest(
+            capability=Capability.UPSCALE,
+            prompt=request.prompt,
+            priority=request.priority,
+            data_class=data_class,
+            quality=QualityTier.BEST,
+        )
+        return step_request, self._plan(step_request, prefer_held=False, step=True)[0]
+
+    def _with_best_upscale(self, request: JobRequest, plan: router.Plan, data_class: DataClass) -> router.Plan:
+        """The request's plan with the upscale step of tier `best` added (`_best_upscale`): its cost, load and any known
+        time add up, its reasons follow, prefixed. Upscalers are not calibrated, so the ETA usually leaves the step out,
+        which a reason says. Without an upscaler here, a reason says that best renders without the step."""
+        upscale = self._best_upscale(request, plan, data_class)
+        if upscale is None:
+            return plan
+        _, step = upscale
+        if step.route is None:
+            reasons = ["upscale step: no upscaler can run here, so best renders without one", *(f"upscale step: {r}" for r in step.reasons)]
+            return replace(plan, reasons=[*plan.reasons, *reasons])
+        scale = step.params.scale if step.params is not None else None
+        reasons = [f"upscale step: best ends with {step.route.model_id} {step.route.quant}" + (f" at x{scale:g}" if scale else "")]
+        if step.eta_seconds is None:
+            reasons.append("upscale step: its time is not measured, so the ETA covers the render only")
+        reasons += [f"upscale step: {reason}" for reason in step.reasons]
+        loads = [load for load in (plan.load_seconds, step.load_seconds) if load is not None]
+        eta = plan.eta_seconds + step.eta_seconds if plan.eta_seconds is not None and step.eta_seconds is not None else plan.eta_seconds
+        return replace(
+            plan,
+            reasons=[*plan.reasons, *reasons],
+            eta_seconds=eta,
+            load_seconds=sum(loads) if loads else None,
+            cost_eur=plan.cost_eur + step.cost_eur if plan.cost_eur is not None and step.cost_eur is not None else None,
+            requires_approval=plan.requires_approval or step.requires_approval,
+            peak_vram_mb=max((p for p in (plan.peak_vram_mb, step.peak_vram_mb) if p is not None), default=None),
         )
 
     def _alternatives(self, request: JobRequest, failed: Route | None = None) -> list[Alternative]:
@@ -2003,7 +2058,8 @@ class Core:
         return self.blobs.path(self.last_frame(sha256))
 
     def _queue_job(self, request: JobRequest, client: ClientKind, agent: str | None) -> list[str]:
-        """Route the request and store one job per variation under one generation id; returns the job ids in order.
+        """Route the request and store one job per variation under one generation id; returns the ids of the jobs that
+        make the result, in order: the variations, or with tier `best` and an upscaler here their upscale steps (#147).
 
         Variation `i` runs with the resolved seed plus `i`, its candidates (#16) with that seed plus `4 * k`
         (`candidate_seeds`); a random seed leaves room for the increments below 2**31.
@@ -2014,11 +2070,21 @@ class Core:
         if request.capability == Capability.LORA_TRAINING:  # a training makes way for interactive jobs (#15)
             request = request.model_copy(update={"priority": Priority.BATCH})
         model = self._require_model(plan.route.model_id)
+        upscale = self._best_upscale(request, plan, data_class)
+        if upscale is not None and upscale[1].route is None:
+            upscale = None  # no upscaler here: best renders without the step, as the estimate said
+        if upscale is not None and request.budget_eur is not None:
+            costs = (plan.cost_eur, upscale[1].cost_eur)
+            if None in costs or sum(c for c in costs if c is not None) * request.count > request.budget_eur:
+                raise Infeasible(
+                    f"The render and its upscale step cost more than the budget of €{request.budget_eur:.2f}, or their cost is unknown."
+                )
         room = MAX_VARIATIONS * MAX_CANDIDATES
         base_seed = request.params.seed if request.params.seed is not None else secrets.randbelow(2**31 - room)
         router.effective_params(request, model, base_seed)  # registry defaults must form valid parameters before queueing
         generation_id = uuid4().hex
         job_ids = [generation_id if variation == 0 else uuid4().hex for variation in range(request.count)]
+        upscale_ids = [uuid4().hex for _ in job_ids] if upscale is not None else []
         with self._tx() as tx:
             for sha256 in dict.fromkeys(request.input_hashes):  # an input deleted since the plan checked it (`delete_asset`)
                 if tx.conn.execute("SELECT 1 FROM assets WHERE sha256 = ?", (sha256,)).fetchone() is None:
@@ -2027,7 +2093,19 @@ class Core:
             for variation, job_id in enumerate(job_ids):
                 seed = base_seed + variation
                 self._insert_variation(tx, job_id, generation_id, variation, request, plan, data_class, seed, client, agent_id)
-        return job_ids
+            if upscale is not None:  # each variation's upscale step waits for it, after the variations in the generation
+                step_request, step_plan = upscale
+                for variation, (job_id, step_id) in enumerate(zip(job_ids, upscale_ids, strict=True)):
+                    index = request.count + variation
+                    self._insert_variation(
+                        tx, step_id, generation_id, index, step_request, step_plan, data_class, base_seed + index, client, agent_id
+                    )
+                    tx.conn.execute("UPDATE jobs SET step = ? WHERE id = ?", (BEST_RENDER_STEP, job_id))
+                    tx.conn.execute("UPDATE jobs SET step = ? WHERE id = ?", (BEST_UPSCALE_STEP, step_id))
+                    tx.conn.execute(
+                        "INSERT INTO job_needs (job_id, role, needs_job_id) VALUES (?, ?, ?)", (step_id, InputRole.START.value, job_id)
+                    )
+        return upscale_ids or job_ids
 
     def _insert_variation(
         self,
@@ -3345,7 +3423,13 @@ class Core:
 
     def _failure_alternatives(self, job_id: str) -> list[Alternative]:
         """The alternatives of a job that ran out of memory; none when its record cannot be read (no reason to fail the report)."""
-        row = self.db.query_one("SELECT request, route FROM jobs WHERE id = ?", (job_id,))
+        row = self.db.query_one("SELECT request, route, step, recipe FROM jobs WHERE id = ?", (job_id,))
+        if row is not None and row["step"] == BEST_UPSCALE_STEP and row["recipe"] is None:
+            # The upscale step of tier best: the ways out are those of the render it follows ("Retry as Balanced" drops the step).
+            row = self.db.query_one(
+                "SELECT jobs.request, jobs.route FROM job_needs JOIN jobs ON jobs.id = job_needs.needs_job_id WHERE job_needs.job_id = ?",
+                (job_id,),
+            )
         if row is None or not row["route"]:
             return []
         try:
