@@ -89,7 +89,7 @@ GB = 1024**3  # sizes in GB as the UI shows them (binary units)
 TEXT_ENCODER_VARIANTS = ("bf16", "int8")
 DEFAULT_TEXT_ENCODER_VARIANT = "int8"  # Wan2GP's own default text_encoder_quantization
 WEIGHT_EXTENSIONS = frozenset({".safetensors", ".gguf"})
-COMPANION_EXTENSIONS = frozenset({".json", ".txt", ".model"})  # non-executable; only in shared components
+COMPANION_EXTENSIONS = frozenset({".json", ".txt", ".model", ".jinja"})  # non-executable; only in shared components
 # Exact host names per registry provider: the registry's file host and the CDN hosts its downloads redirect to.
 # Observed on 2026-11-25: Hugging Face answers a file in Git LFS with a redirect to us.aws.cdn.hf.co and serves
 # other files itself (after a relative redirect). No registry file comes from CivitAI yet, so its CDN is unobserved.

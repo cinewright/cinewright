@@ -67,6 +67,7 @@ MOCK_STAND_IN_MODELS = (
     "seedvr2_7b",
     "relayvsr",
     "qwen_image_edit_plus2_20B",
+    "flux2_klein_4b",
     "ltx2_22B_distilled",
     "ltx2_22B_distilled_gguf_q4_k_m",
     "ltx2_22B_distilled_gguf_q6_k",

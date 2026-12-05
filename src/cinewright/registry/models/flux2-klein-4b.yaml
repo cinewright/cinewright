@@ -1,0 +1,77 @@
+# FLUX.2 Klein 4B, step- and guidance-distilled image generation and instruction-based editing (#108). Source of truth:
+# Wan2GP defaults/flux2_klein_4b.json and models/flux/flux_handler.py at the pinned commit
+# (38758d3c73366422efcf609abb63cab8385f3552).
+# Hashes and sizes: Hugging Face API (LFS oid = sha256) for DeepBeepMeep/Flux2 at the revision below, read on
+# 2026-12-05 (then on the main branch).
+#
+# The shared engine files (Qwen3 4B text encoder and tokenizer files, FLUX.2 VAE) are in `requires`.
+id: flux2-klein-4b
+name: Flux 2 Klein 4B
+vendor: black-forest-labs
+family: FLUX.2 Klein 4B
+# text_to_image, and editing: the Wan2GP adapter passes the i2i input image as the first reference image
+# (`image_refs`, mode "KI": the main subject or scene, which the edit keeps) and the prompt as the instruction.
+# Inpainting, several reference images and control images are not mapped.
+capabilities: [t2i, i2i]
+limits:
+  # Wan2GP resolution choices for a 1920x1088 pixel budget, VAE block size 16, 4K presets off (as for Z-Image).
+  resolutions: [
+    1920x1088, 1088x1920, 1440x1440, 1536x1024, 1024x1536, 1920x832, 832x1920, 2048x768, 1024x1792, 1088x1088,
+    1024x1024, 1280x720, 720x1280, 1600x400, 1280x544, 544x1280, 1104x832, 832x1104, 960x960, 960x544,
+    544x960, 832x624, 624x832, 720x720, 832x480, 480x832, 672x384, 384x672, 512x512, 576x320,
+    320x576, 448x448, 448x256, 256x448, 320x320,
+  ]
+  max_frames: null
+  min_frames: null
+  frames_step: null
+  fps: []
+  max_duration_s: null
+license:
+  # Hugging Face card and LICENSE.md of black-forest-labs/FLUX.2-klein-4B: apache-2.0. (The 9B Klein models carry a
+  # non-commercial licence and are not in the registry.)
+  name: Apache-2.0
+  url: https://www.apache.org/licenses/LICENSE-2.0
+  commercial_use: true
+  geo_exclusions: []
+quantizations:
+  # Wan2GP picks the file by the transformer_quantization override that the Wan2GP adapter sets for each job:
+  # bf16 = first URL, int8 = the quanto int8 file.
+  - id: bf16
+    format: safetensors
+    files:
+      - name: flux-2-klein-4b.safetensors
+        url: https://huggingface.co/DeepBeepMeep/Flux2/resolve/05915f948591ad870175c95958de0b411ad5aacc/flux-2-klein-4b.safetensors
+        sha256: ec3d4e733a771f61c052fb4856c48b336c55eaf2c65487c2a1faeb9bbda7a343
+        size_bytes: 7751105712
+  - id: int8
+    format: safetensors
+    files:
+      - name: flux-2-klein-4b_quanto_bf16_int8.safetensors
+        url: https://huggingface.co/DeepBeepMeep/Flux2/resolve/05915f948591ad870175c95958de0b411ad5aacc/flux-2-klein-4b_quanto_bf16_int8.safetensors
+        sha256: 3c4090e193ffafc6db33ebb1b37a06cde0e7d65ef92236518b09f8d4c611b060
+        size_bytes: 4072546826
+requires: [flux2-klein-qwen3, flux2-vae]
+prompt_dialect:
+  style: natural
+  notes: >-
+    For a new image, describe the finished image. For an edit, give a precise change and say what to keep, for example
+    "the same scene, but in a black suit; keep the face, pose, lighting and background". Quote exact visible text.
+defaults:
+  # Wan2GP default settings for flux2_klein_4b (definition and the Flux handler's update_default_settings): 4 steps.
+  # No guidance: the model is guidance-distilled (no guidance phases); Wan2GP keeps its embedded guidance of 1.0.
+  steps: 4
+  resolution: 1024x1024
+# Quality tiers (#136), square like the default: balanced is the default above.
+quality_tiers:
+  draft: {resolution: 720x720}
+  balanced: {resolution: 1024x1024}
+  best: {resolution: 1440x1440}
+source:
+  provider: huggingface
+  repo: DeepBeepMeep/Flux2
+  revision: 05915f948591ad870175c95958de0b411ad5aacc
+engines:
+  - {engine: wan2gp, model_type: flux2_klein_4b, quant: bf16}
+  - {engine: wan2gp, model_type: flux2_klein_4b, quant: int8}
+# Wan2GP LoRA folder of these model types: the Flux family handler's get_lora_dir at the pinned commit.
+lora_dir: flux2_klein_4b
