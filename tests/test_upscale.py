@@ -3,10 +3,13 @@ offers upscale only; the Wan2GP adapter runs it as a media post-processing task 
 
 from __future__ import annotations
 
+import io
+
 import httpx
 import pytest
-from conftest import API, PNG, TEST_INSTALLED, TEST_MODELS, assert_problem, fake_detect, mark_installed, stage
+from conftest import API, PNG, TEST_INSTALLED, TEST_MODELS, assert_problem, fake_detect, mark_installed, report, stage
 from fastapi.testclient import TestClient
+from PIL import Image
 from pydantic import ValidationError
 from test_core_router import request, run, worker
 from test_recipe_runs import complete, lease, steps
@@ -295,3 +298,43 @@ def test_an_upscale_step_out_of_memory_offers_the_renders_ways_out(upscale_core,
     labels = [alternative.label for alternative in upscale_core.get_job(job.id).error.alternatives]
     assert "Retry as Balanced" in labels
     assert not any("Upscaler" in label for label in labels)
+
+
+def png(width: int, height: int) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (width, height)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def started(core, worker_id, job) -> None:
+    report(core, worker_id, job.job_id, job.lease_id, {"kind": "log", "data": {"message": "started"}})
+
+
+def test_the_estimate_reads_a_busy_workers_model_from_the_job_it_runs(upscale_core, both_worker):
+    balanced = JobRequest.model_validate({"capability": "t2i", "prompt": "a lighthouse"})
+    assert "runtime: the worker on local holds no model, so it loads test-image bf16 first" in " ".join(
+        upscale_core.estimate(balanced).reasons
+    )
+    started(upscale_core, both_worker, lease_or_submit(upscale_core, both_worker, balanced))
+    # The heartbeat still reports no model (Wan2GP mid-load); the running job says what the worker holds next.
+    assert "runtime: the worker on local holds test-image bf16, so no model load" in upscale_core.estimate(balanced).reasons
+
+
+def lease_or_submit(core, worker_id, request):
+    core.submit_job(request, ClientKind.UI, None)
+    return lease(core, worker_id)
+
+
+def test_the_estimate_of_best_scales_the_latest_upscale_on_this_pc(upscale_core, both_worker, clock):
+    upscale_core.submit_job(best(), ClientKind.UI, None)
+    complete(upscale_core, both_worker, lease(upscale_core, both_worker), PNG)
+    upscale = lease(upscale_core, both_worker)
+    started(upscale_core, both_worker, upscale)
+    clock.advance(30)
+    complete(upscale_core, both_worker, upscale, png(100, 100))  # 10,000 output pixels in about 30 s
+
+    estimate = upscale_core.estimate(best())
+    width, height = (int(side) for side in estimate.params.resolution.split("x"))
+    expected = 30 * (width * height * 4) / 10_000  # x2: four times the render's pixels
+    reason = next(reason for reason in estimate.reasons if reason.startswith("upscale step: about"))
+    assert reason == f"upscale step: about {expected:.0f} s, scaled by output size from the latest image upscale on local (30 s)"

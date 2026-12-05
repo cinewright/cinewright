@@ -119,6 +119,7 @@ from cinewright.api.schemas import (
     PresetSummary,
     Priority,
     Progress,
+    Provenance,
     ProvenanceAsset,
     ProvenanceCast,
     ProvenanceLora,
@@ -239,6 +240,16 @@ Detector = Callable[[Path, str], HardwareProfile]
 _JOB_SELECT = "SELECT jobs.*, agents.name AS agent_name FROM jobs LEFT JOIN agents ON agents.id = jobs.agent_id"
 _INPUT_ORDER = {InputRole.START: 0, InputRole.END: 1, InputRole.REFERENCE: 2}
 _STATUS_RANK = {CalibrationStatus.RUNS: 0, CalibrationStatus.SLOW: 1, CalibrationStatus.WONT_RUN: 2}
+
+
+def _pixels(resolution: str | None) -> int | None:
+    """Width times height of a `WIDTHxHEIGHT` value; None for none."""
+    if not resolution or "x" not in resolution:
+        return None
+    width, _, height = resolution.partition("x")
+    return int(width) * int(height) if width.isdigit() and height.isdigit() else None
+
+
 # Tier best ends with an upscale step where an upscaler is installed (#147, part 2): the jobs' `step` names the two steps.
 BEST_UPSCALED_CAPABILITIES = frozenset({Capability.T2I, Capability.I2I, Capability.T2V, Capability.I2V, Capability.V2V})
 BEST_RENDER_STEP = "render"
@@ -657,17 +668,36 @@ class Core:
             if row["id"] in self._retired and replaced.get(row["host_id"], "") >= row["registered_at"]:
                 continue
             loaded = WorkerHealth.model_validate_json(row["health"]).loaded_model
+            held = (loaded.engine_model, loaded.quant) if loaded is not None else None
             workers.append(
                 router.WorkerInfo(
                     id=row["id"],
                     host_id=row["host_id"],
                     engine=row["engine"],
                     models=frozenset(json.loads(row["models"])),
-                    loaded=(loaded.engine_model, loaded.quant) if loaded is not None else None,
+                    loaded=self._busy_model(row["id"], row["engine"]) or held,
                     scorer=row["scorer"],
                 )
             )
         return workers
+
+    def _busy_model(self, worker_id: str, engine: str) -> tuple[str, str] | None:
+        """The (engine model, quantization) of the generation the worker runs now, which it holds once that job has loaded
+        it and still holds when it takes the next one; None while it runs none, or only an upscale, which keeps no model
+        of its own. A heartbeat in the middle of a load reports no model, or the one before (#170), so the estimate's
+        reason and the held-model tie go by the running job instead."""
+        row = self.db.query_one(
+            "SELECT route FROM jobs WHERE worker_id = ? AND state IN ('leased', 'running') ORDER BY started_at DESC LIMIT 1",
+            (worker_id,),
+        )
+        if row is None or not row["route"]:
+            return None
+        route = Route.model_validate_json(row["route"])
+        model = self.registry.get(route.model_id)
+        binding = self.registry.binding(route.model_id, route.quant, engine)
+        if model is None or model.upscaler or binding is None:
+            return None
+        return binding.model_type, route.quant
 
     def _load_times(self) -> dict[tuple[str, str, str], float]:
         """The latest measured model load time per (host, model, quantization) (#170)."""
@@ -1973,6 +2003,13 @@ class Core:
             return replace(plan, reasons=[*plan.reasons, *reasons])
         scale = step.params.scale if step.params is not None else None
         reasons = [f"upscale step: best ends with {step.route.model_id} {step.route.quant}" + (f" at x{scale:g}" if scale else "")]
+        if step.eta_seconds is None and scale and plan.params is not None:
+            clip = request.capability not in router.IMAGE_CAPABILITIES
+            measured = self._upscale_seconds(step.route, plan.params, scale, clip)
+            if measured is not None:
+                seconds, why = measured
+                step = replace(step, eta_seconds=seconds)
+                reasons.append(f"upscale step: about {seconds:.0f} s, {why}")
         if step.eta_seconds is None:
             reasons.append("upscale step: its time is not measured, so the ETA covers the render only")
         reasons += [f"upscale step: {reason}" for reason in step.reasons]
@@ -1987,6 +2024,44 @@ class Core:
             requires_approval=plan.requires_approval or step.requires_approval,
             peak_vram_mb=max((p for p in (plan.peak_vram_mb, step.peak_vram_mb) if p is not None), default=None),
         )
+
+    def _upscale_seconds(self, route: Route, params: JobParams, scale: float, clip: bool) -> tuple[float, str] | None:
+        """The time an upscale of a render with `params` by `scale` takes on the route, scaled by output pixels times
+        frames from the latest succeeded upscale of the same kind (image or clip) on the same host, model and quantization,
+        and the reason saying so; None without such a job, or when its output size or a clip's frame count is unknown.
+        Upscalers are not calibrated (#147), so jobs that ran are the only measurement; the time includes the load."""
+        size = _pixels(params.resolution)
+        frames = (params.frames or 0) if clip else 1
+        if size is None or not frames:
+            return None
+        rows = self.db.query(
+            "SELECT jobs.request, jobs.started_at, jobs.finished_at, job_outputs.media_type, job_outputs.provenance FROM jobs "
+            "JOIN job_outputs ON job_outputs.job_id = jobs.id AND job_outputs.position = 0 WHERE jobs.state = 'succeeded' "
+            "AND jobs.capability = 'upscale' AND json_extract(jobs.route, '$.host_id') = ? AND json_extract(jobs.route, '$.model_id') = ? "
+            "AND json_extract(jobs.route, '$.quant') = ? ORDER BY jobs.finished_at DESC LIMIT 20",
+            (route.host_id, route.model_id, route.quant),
+        )
+        for row in rows:
+            if row["media_type"].startswith("video/") != clip or not row["started_at"] or not row["finished_at"]:
+                continue
+            made = _pixels(Provenance.model_validate_json(row["provenance"]).asset.resolution) if row["provenance"] else None
+            made_frames = self._input_frames(JobRequest.model_validate_json(row["request"])) if clip else 1
+            seconds = (from_iso(row["finished_at"]) - from_iso(row["started_at"])).total_seconds()
+            if made is None or not made_frames or seconds <= 0:
+                continue
+            estimate = seconds * (size * scale * scale * frames) / (made * made_frames)
+            kind = "clip" if clip else "image"
+            return estimate, f"scaled by output size from the latest {kind} upscale on {route.host_id} ({seconds:.0f} s)"
+        return None
+
+    def _input_frames(self, request: JobRequest) -> int | None:
+        """The frame count of a job's start input as its provenance records it; None for an upload, whose frames no record names."""
+        start = next((item.sha256 for item in request.inputs if item.role == InputRole.START), None)
+        row = self.db.query_one("SELECT provenance FROM assets WHERE sha256 = ?", (start,)) if start else None
+        if row is None:
+            return None
+        params = Provenance.model_validate_json(row["provenance"]).params
+        return params.frames if params is not None else None
 
     def _alternatives(self, request: JobRequest, failed: Route | None = None) -> list[Alternative]:
         """Local ways to run a request that did not fit (#142), in this order and at most `MAX_ALTERNATIVES`: each lower
