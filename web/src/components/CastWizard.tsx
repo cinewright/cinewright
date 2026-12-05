@@ -3,11 +3,11 @@
 // nothing here bypasses the core's checks; the guide only puts them in order and keeps its place per entry.
 
 import { Check, Columns2, Images, ScanFace, Sparkles, Wand2 } from 'lucide-react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 import { api, assetContentUrl, isAbort, type CastSummary, type Estimate, type Job } from '../api/client';
 import { photoCount, references, trainingRequest } from '../lib/castPhotos';
-import { ANGLES, FRESH, MIN_TRAINING_PHOTOS, STEPS, loadWizard, saveWizard, testRequest, variantRequest, type WizardState } from '../lib/castWizard';
+import { FRESH, anglesFor, MIN_TRAINING_PHOTOS, STEPS, loadWizard, saveWizard, testRequest, variantRequest, type WizardState } from '../lib/castWizard';
 import { useDropTarget } from '../lib/dragAsset';
 import { useJobs } from '../lib/useJobs';
 import { useLikeness } from '../lib/useLikeness';
@@ -34,7 +34,8 @@ function Variants({ entry, state, update }: { entry: CastSummary; state: WizardS
   const { jobs, error: loadError } = useJobs(state.variants);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
-  const round = state.variants.slice(-ANGLES.length);
+  const angles = anglesFor(entry);
+  const round = state.variants.slice(-angles.length);
   const ended = round.filter((id) => jobs[id] && isTerminal(jobs[id]));
   const made = state.variants.filter((id) => jobs[id]?.state === 'succeeded').length;
   const running = round.length > 0 && ended.length < round.length;
@@ -42,7 +43,7 @@ function Variants({ entry, state, update }: { entry: CastSummary; state: WizardS
   const start = () => {
     setBusy(true);
     setError(undefined);
-    Promise.all(ANGLES.map((angle) => api.submitJob(variantRequest(entry, angle))))
+    Promise.all(angles.map((angle) => api.submitJob(variantRequest(entry, angle))))
       .then((submitted) => update({ variants: [...state.variants, ...submitted.map((job) => job.id)] }))
       .catch((failure: unknown) => setError(failure))
       .finally(() => setBusy(false));
@@ -51,14 +52,14 @@ function Variants({ entry, state, update }: { entry: CastSummary; state: WizardS
   return (
     <div className="stack stack--tight">
       <p className="cw-muted">
-        An image-edit model turns the cover photo of {entry.name} into {ANGLES.length} images from different angles and in different
+        An image-edit model turns the cover photo of {entry.name} into {angles.length} images from different angles and in different
         light. In the next step you keep only the ones that look like {entry.name}.
       </p>
       {round.length === 0 ? (
         <div className="form-row">
           <button type="button" className="cw-btn cw-btn--primary cw-btn--sm" disabled={busy} onClick={start}>
             <Wand2 strokeWidth={1.5} aria-hidden="true" />
-            Make {ANGLES.length} variants
+            Make {angles.length} variants
           </button>
         </div>
       ) : (
@@ -66,7 +67,7 @@ function Variants({ entry, state, update }: { entry: CastSummary; state: WizardS
           <ul className="stack stack--tight" aria-label="Variants">
             {round.map((id, index) => (
               <li key={id} className="text-caption">
-                <span className="text-label">{ANGLES[index] ?? `Variant ${index + 1}`}</span>
+                <span className="text-label">{angles[index] ?? `Variant ${index + 1}`}</span>
                 <span className="cw-muted"> · {progressText(jobs[id])}</span>
               </li>
             ))}
@@ -81,7 +82,7 @@ function Variants({ entry, state, update }: { entry: CastSummary; state: WizardS
             </button>
             {!running ? (
               <button type="button" className="cw-btn cw-btn--ghost cw-btn--sm" disabled={busy} onClick={start}>
-                Make {ANGLES.length} more
+                Make {angles.length} more
               </button>
             ) : null}
           </div>
@@ -238,7 +239,7 @@ function Choose({
           title={enough ? undefined : `Choose at least ${MIN_TRAINING_PHOTOS} photos`}
           onClick={save}
         >
-          Use {count} photos and continue
+          Use {count === 1 ? '1 photo' : `${count} photos`} and continue
         </button>
         <button type="button" className="cw-btn cw-btn--ghost cw-btn--sm" disabled={busy} onClick={() => update({ step: 'variants' })}>
           Make more variants
@@ -438,9 +439,14 @@ export function CastWizard({
   };
   const current = entry ? state.step : 'create';
   const index = STEPS.findIndex((step) => step.id === current);
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    // A step that is shorter than the last one would leave the view below the guide.
+    panel.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [current]);
 
   return (
-    <section className="panel stack" aria-label="Guided cast member">
+    <section ref={panel} className="panel stack" aria-label="Guided cast member">
       <div className="form-row">
         <h2 className="panel__title">{entry ? `Guided: ${entry.name}` : 'Guided: new cast member'}</h2>
         {entry ? (

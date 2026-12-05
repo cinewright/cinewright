@@ -430,7 +430,7 @@ describe('CastView', () => {
     expect(await screen.findByRole('button', { name: `Photo ${PHOTO.slice(0, 8)}` })).toBeTruthy();
     const keep = await screen.findByRole('button', { name: 'Variant 11111111' });
     expect(keep.getAttribute('aria-pressed')).toBe('false');
-    const next = screen.getByRole('button', { name: /Use \d photos and continue/ });
+    const next = screen.getByRole('button', { name: /Use \d photos? and continue/ });
     expect(next.hasAttribute('disabled')).toBe(true); // one photo is too few
     fireEvent.click(keep);
     fireEvent.click(screen.getByRole('button', { name: 'Variant 22222222' }));
