@@ -196,11 +196,15 @@ def update(conn: sqlite3.Connection, cast_id: str, patch: CastPatch, now: dateti
     if new_references != references:
         changes["references"] = True
     if changes:
-        columns = {key: value for key, value in changes.items() if key != "references"}
-        assignments = "".join(f"{column} = ?, " for column in columns)  # fixed column names only; values are bound
         conn.execute(
-            f"UPDATE cast_entries SET {assignments}version = version + 1, updated_at = ? WHERE id = ?",  # noqa: S608
-            (*columns.values(), to_iso(now), cast_id),
+            "UPDATE cast_entries SET name = ?, description = ?, data_class = ?, version = version + 1, updated_at = ? WHERE id = ?",
+            (
+                changes.get("name", row["name"]),
+                changes["description"] if "description" in changes else row["description"],
+                data_class.value,
+                to_iso(now),
+                cast_id,
+            ),
         )
     return get(conn, cast_id)
 
