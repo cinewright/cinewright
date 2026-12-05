@@ -6,7 +6,7 @@
 // `#/library?cast=<id>` opens the Library filtered to a cast entry (its photos and the shots made with it), and an image or a
 // clip starts a new cast entry (#14): the Cast view takes the item, for a clip the frame at the player's current time.
 
-import { FastForward, Play, RefreshCw, Star, Trash2, UserPlus } from 'lucide-react';
+import { FastForward, Maximize2, Play, RefreshCw, Star, Trash2, UserPlus } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { api, ApiError, isSha256, type Asset, type LibraryFilters, type Schemas } from '../api/client';
@@ -16,6 +16,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { DataClassTag } from '../components/DataClassTag';
 import { EmptyState, ErrorBanner, RetryButton } from '../components/Feedback';
 import { Hash } from '../components/Hash';
+import { canEnlarge, MediaLightbox } from '../components/MediaLightbox';
 import { ProvenancePanel } from '../components/ProvenancePanel';
 import { UpscaleAction, upscaleFactors } from '../components/UpscaleAction';
 import { formatBytes, formatTimestamp, shortHash } from '../lib/format';
@@ -80,6 +81,9 @@ export function LibraryView() {
   const refreshTimer = useRef<number>();
   const [confirm, setConfirm] = useState<Asset | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  // The asset shown enlarged; it counts only while that asset is still the selected one.
+  const [enlarged, setEnlarged] = useState<string | null>(null);
+  const frame = useRef<HTMLDivElement>(null);
   /** A refused deletion, shown with the asset it concerns while that asset stays selected. */
   const [deleteError, setDeleteError] = useState<{ sha256: string; title: string; error: unknown }>();
   /** Assets known to be deleted: deleted here, or a parent the core no longer has (404). */
@@ -196,6 +200,12 @@ export function LibraryView() {
   };
 
   const asset = assets.find((a) => a.sha256 === selected);
+
+  /** Shows the asset enlarged and pauses the detail pane's clip, so only one plays. */
+  function enlarge(item: Asset): void {
+    frame.current?.querySelector('video')?.pause();
+    setEnlarged(item.sha256);
+  }
   // An asset in the list is not deleted (any more), whatever was known of it before.
   const deletedParents = useMemo(() => new Set([...deleted].filter((hash) => !assets.some((item) => item.sha256 === hash))), [deleted, assets]);
 
@@ -385,8 +395,27 @@ export function LibraryView() {
           <aside className="library__detail" aria-label="Selected asset">
             {asset ? (
               <div className="stack">
-                <div className="asset__frame asset__frame--large">
+                <div
+                  ref={frame}
+                  className={`asset__frame asset__frame--large${asset.media_type.startsWith('image/') ? ' asset__frame--zoomable' : ''}`}
+                  // An image enlarges on a click; a clip keeps its clicks for the player and enlarges from the button.
+                  onClick={asset.media_type.startsWith('image/') ? () => enlarge(asset) : undefined}
+                >
                   {asset.sha256 === deleting ? null : <AssetMedia key={asset.sha256} asset={asset} controls />}
+                  {canEnlarge(asset) && asset.sha256 !== deleting ? (
+                    <button
+                      type="button"
+                      className="cw-btn cw-btn--secondary cw-btn--sm asset__enlarge"
+                      aria-label="Enlarge preview"
+                      title="Enlarge"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        enlarge(asset);
+                      }}
+                    >
+                      <Maximize2 strokeWidth={1.5} aria-hidden="true" />
+                    </button>
+                  ) : null}
                 </div>
                 {deleteError ? (
                   <ErrorBanner
@@ -465,6 +494,11 @@ export function LibraryView() {
           </aside>
         </div>
       ) : null}
+
+      <MediaLightbox
+        asset={asset && asset.sha256 === enlarged && asset.sha256 !== deleting ? asset : null}
+        onClose={() => setEnlarged(null)}
+      />
 
       {confirm ? (
         <ConfirmDialog

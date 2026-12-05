@@ -103,6 +103,7 @@ const assetPaths = (calls: ApiCall[]) => calls.map((call) => call.path).filter((
 const deletes = (calls: ApiCall[]) => calls.filter((call) => call.method === 'DELETE').map(callSummary);
 
 let load: MockInstance<() => void>;
+let pause: MockInstance<() => void>;
 
 beforeAll(() => {
   // jsdom has no modal dialogs.
@@ -115,6 +116,7 @@ beforeAll(() => {
   };
   // jsdom loads no media; a player that is removed calls load() to stop its download, also at each test's cleanup.
   load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
+  pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
 });
 
 beforeEach(() => {
@@ -620,5 +622,70 @@ describe('LibraryView', () => {
       const alert = await screen.findByRole('alert');
       expect(alert.textContent).toContain('Could not upscale');
     });
+  });
+});
+
+describe('LibraryView enlarged preview', () => {
+  const lightbox = () => screen.queryByRole('dialog', { name: 'Enlarged preview' });
+
+  it('enlarges a clip from the corner button with a player, and closes with the close button', async () => {
+    renderAt(`#/library/${NEW_SHA}`);
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-25T12:00:00Z']));
+    pause.mockClear();
+
+    // A click on the clip itself is the player's.
+    const detail = screen.getByRole('complementary', { name: 'Selected asset' });
+    fireEvent.click(detail.querySelector('.asset__frame video') as HTMLElement);
+    expect(lightbox()).toBeNull();
+
+    fireEvent.click(within(detail).getByRole('button', { name: 'Enlarge preview' }));
+    const dialog = lightbox();
+    expect(dialog).not.toBeNull();
+    expect(pause).toHaveBeenCalled();
+    const video = (dialog as HTMLElement).querySelector('video');
+    expect(video?.controls).toBe(true);
+    expect(video?.getAttribute('src')).toContain(NEW_SHA);
+
+    fireEvent.click(within(dialog as HTMLElement).getByRole('button', { name: 'Close' }));
+    expect(lightbox()).toBeNull();
+    expect(document.querySelector('.lightbox video')).toBeNull();
+  });
+
+  it('enlarges an image on a click and closes on a click beside it, not on the image', async () => {
+    renderAt(`#/library/${DERIVED_SHA}`, {
+      'GET /api/v1/assets': () => ({ items: [derived([]), ...FIRST_PAGE], next_cursor: null }),
+    });
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-26T09:00:00Z']));
+
+    const detail = screen.getByRole('complementary', { name: 'Selected asset' });
+    fireEvent.click(detail.querySelector('.asset__frame img') as HTMLElement);
+    const dialog = lightbox() as HTMLElement;
+    expect(dialog.querySelector('img')?.getAttribute('src')).toContain(DERIVED_SHA);
+
+    fireEvent.click(dialog.querySelector('img') as HTMLElement);
+    expect(lightbox()).not.toBeNull();
+    fireEvent.click(dialog);
+    expect(lightbox()).toBeNull();
+  });
+
+  it('closes with Esc', async () => {
+    renderAt(`#/library/${NEW_SHA}`);
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-25T12:00:00Z']));
+    fireEvent.click(screen.getByRole('button', { name: 'Enlarge preview' }));
+    const dialog = lightbox() as HTMLDialogElement;
+
+    // The browser closes a modal dialog on Esc and fires its close event.
+    act(() => dialog.close());
+    expect(lightbox()).toBeNull();
+  });
+
+  it('offers no enlargement for audio', async () => {
+    const base = asset(DERIVED_SHA, '2026-11-26T09:00:00Z');
+    const audio = { ...base, media_type: 'audio/wav' };
+    renderAt(`#/library/${DERIVED_SHA}`, {
+      'GET /api/v1/assets': () => ({ items: [audio, ...FIRST_PAGE], next_cursor: null }),
+    });
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-26T09:00:00Z']));
+    expect(screen.queryByRole('button', { name: 'Enlarge preview' })).toBeNull();
   });
 });

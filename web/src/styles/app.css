@@ -1330,3 +1330,50 @@ a.cw-btn {
 @media (max-width: 720px) {
   .app-card--featured { grid-template-columns: 1fr; }
 }
+
+/* The detail pane's preview: a click on an image, or the corner button, enlarges it. */
+.asset__frame--large {
+  position: relative;
+}
+
+.asset__frame--zoomable {
+  cursor: zoom-in;
+}
+
+.asset__enlarge {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+}
+
+/* An enlarged image or clip: its own size, at most 75 % of the viewport, aspect ratio kept. */
+.lightbox {
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+}
+
+.lightbox::backdrop {
+  background: color-mix(in srgb, var(--surface-000) 85%, transparent);
+}
+
+.lightbox__bar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: var(--space-2);
+}
+
+.lightbox__media > img,
+.lightbox__media > video {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 75vw;
+  max-height: 75vh;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+}
