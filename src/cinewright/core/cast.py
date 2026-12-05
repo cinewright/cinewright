@@ -318,8 +318,9 @@ def lora_families(conn: sqlite3.Connection, cast_ids: Sequence[str]) -> frozense
     """The families the named entries have a trained LoRA for."""
     if not cast_ids:
         return frozenset()
-    marks = ", ".join("?" for _ in cast_ids)
-    rows = conn.execute(f"SELECT DISTINCT family FROM cast_loras WHERE cast_id IN ({marks})", tuple(cast_ids)).fetchall()  # noqa: S608
+    rows = conn.execute(
+        "SELECT DISTINCT family FROM cast_loras WHERE cast_id IN (SELECT value FROM json_each(?))", (json.dumps(list(cast_ids)),)
+    ).fetchall()
     return frozenset(row["family"] for row in rows)
 
 
