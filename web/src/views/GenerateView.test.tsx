@@ -638,6 +638,7 @@ describe('GenerateView', () => {
     expect(within(strip).getByText('Variation 1')).toBeTruthy();
     expect(within(strip).getByText('Variation 1, upscaled')).toBeTruthy();
     expect(within(strip).getByText('Running')).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'Job' })).getByText('Waiting for the render')).toBeTruthy();
   });
 
   it('offers an end image on a model that takes one and sends it as the end frame', async () => {

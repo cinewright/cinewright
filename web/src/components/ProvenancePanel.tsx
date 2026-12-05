@@ -60,6 +60,7 @@ function parameters(params: Provenance['params']): string {
   if (!params) return DASH;
   const parts = [
     params.resolution,
+    params.scale != null ? `x${params.scale}` : null, // an upscale records its factor alone (#147)
     params.frames != null ? `${params.frames} frames` : null,
     params.fps != null ? `${params.fps} fps` : null,
     params.steps != null ? `${params.steps} steps` : null,
