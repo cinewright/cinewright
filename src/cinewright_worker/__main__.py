@@ -28,6 +28,7 @@ MOCK_STAND_IN_MODELS = (
     "i2v_2_2",
     "ti2v_2_2",
     "longcat_video",
+    "qwen_image_edit_plus2_20B",
     "ltx2_22B_distilled",
     "ltx2_22B_distilled_gguf_q4_k_m",
     "ltx2_22B_distilled_gguf_q6_k",

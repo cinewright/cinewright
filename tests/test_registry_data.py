@@ -18,7 +18,15 @@ from cinewright.core.registry import Registry
 REGISTRY_DIR = Path(cinewright.__file__).parent / "registry"
 MODEL_FILES = sorted((REGISTRY_DIR / "models").glob("*.yaml"))
 SHARED_FILES = sorted((REGISTRY_DIR / "shared").glob("*.yaml"))
-MVP_MODEL_IDS = {"z-image-turbo", "ltx-2.3-distilled-22b", "wan-2.2-i2v-14b", "wan-2.2-t2v-14b", "wan-2.2-ti2v-5b", "longcat-video"}
+MVP_MODEL_IDS = {
+    "z-image-turbo",
+    "ltx-2.3-distilled-22b",
+    "wan-2.2-i2v-14b",
+    "wan-2.2-t2v-14b",
+    "wan-2.2-ti2v-5b",
+    "longcat-video",
+    "qwen-image-edit-2511",
+}
 FILE_HOSTS = {"huggingface.co", "civitai.com"}
 EXTENSIONS = {".safetensors": "safetensors", ".gguf": "gguf"}
 WANGP_NOTICE = (
@@ -394,6 +402,33 @@ LONGCAT_FILES = {
     ("DeepBeepMeep/Wan2.1", "umt5-xxl/tokenizer_config.json"),
     ("DeepBeepMeep/Wan2.1", "Wan2.1_VAE_bf16.safetensors"),
 }
+# Qwen Image Edit Plus (2511): the Qwen2.5-VL text encoder with its tokenizer and processor files (qwen_handler), the
+# default VAE and its config (vae_variants.query_vae_files). query_vae_files also lists the 2x upscaling VAE, which the
+# Wan2GP adapter leaves out (UNUSED_ENGINE_FILES).
+QWEN_VL = "Qwen2.5-VL-7B-Instruct/"
+QWEN_EDIT = {
+    "repo": "DeepBeepMeep/Qwen_image",
+    "text_encoder": {
+        "bf16": QWEN_VL + "Qwen2.5-VL-7B-Instruct_bf16.safetensors",
+        "int8": QWEN_VL + "Qwen2.5-VL-7B-Instruct_quanto_bf16_int8.safetensors",
+    },
+    "files": [
+        *(
+            QWEN_VL + name
+            for name in (
+                "merges.txt",
+                "tokenizer_config.json",
+                "config.json",
+                "vocab.json",
+                "video_preprocessor_config.json",
+                "preprocessor_config.json",
+                "chat_template.json",
+            )
+        ),
+        "qwen_vae.safetensors",
+        "qwen_vae_config.json",
+    ],
+}
 WAN2GP_SHARED_FILES = {
     "z_image": Z_IMAGE,
     "ltx2_22B_distilled": LTX_2_3,
@@ -404,6 +439,7 @@ WAN2GP_SHARED_FILES = {
     "i2v_2_2": WAN_14B,
     "ti2v_2_2": {"repo": "DeepBeepMeep/Wan2.1", "text_encoder": WAN_14B["text_encoder"], "files": WAN_5B_FILES},
     "longcat_video": {"repo": "DeepBeepMeep/Wan2.1", "text_encoder": WAN_14B["text_encoder"], "files": LONGCAT_FILES},
+    "qwen_image_edit_plus2_20B": QWEN_EDIT,
 }
 TEXT_ENCODER_VARIANTS = ("bf16", "int8")
 SHARED_EXTENSIONS = {".safetensors", ".gguf", ".json", ".txt", ".model"}
@@ -473,7 +509,8 @@ def test_no_resolve_main_url_in_registry():
 
 
 # Wan2GP's LoRA folder of each MVP model type: the family handler's `get_lora_dir` at the pinned commit (wan_handler,
-# ltx2_handler, z_image_handler, longcat_handler). Wan 2.2 I2V shares the T2V folder (`test_i2v_2_2` excludes it from `wan_i2v`).
+# ltx2_handler, z_image_handler, longcat_handler, qwen_handler). Wan 2.2 I2V shares the T2V folder (`test_i2v_2_2` excludes it
+# from `wan_i2v`).
 # Wan 2.2 TI2V 5B names none yet: its folder `wan_5B` does not fit the lower-case `lora_dir` pattern.
 LORA_DIRS = {
     "wan-2.2-t2v-14b": "wan",
@@ -482,6 +519,7 @@ LORA_DIRS = {
     "longcat-video": "longcat",
     "ltx-2.3-distilled-22b": "ltx2",
     "z-image-turbo": "z_image",
+    "qwen-image-edit-2511": "qwen",
 }
 
 
