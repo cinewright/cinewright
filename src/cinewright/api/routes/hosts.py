@@ -17,6 +17,9 @@ from cinewright.api.schemas import (
     CastSummary,
     HostList,
     HostPatch,
+    Job,
+    LikenessList,
+    LikenessRequest,
     PresetList,
     RecipeImport,
     RecipeImported,
@@ -150,6 +153,27 @@ def delete_cast_lora(core: Core, cast_id: str = CAST_ID, lora_id: str = Path(pat
     """Delete one trained LoRA of an entry with its file (#15); a queued job that applies it runs without it."""
     core.delete_cast_lora(cast_id, lora_id)
     return Response(status_code=204)
+
+
+@router.post(
+    "/cast/{cast_id}/likeness",
+    status_code=202,
+    response_model=Job,
+    tags=["library"],
+    operation_id="checkCastLikeness",
+    responses={409: PROBLEM_RESPONSE},
+)
+def check_cast_likeness(spec: LikenessRequest, core: Core, cast_id: str = CAST_ID) -> Job:
+    """Queue a likeness check (#14): the local vision-language model rates how closely each candidate image shows the
+    entry, compared with its first four reference photos; the job runs on this computer only and makes no outputs. Its
+    scores land in `GET /cast/{cast_id}/likeness`. 409 when no such model is installed. A hint: the person decides."""
+    return core.check_likeness(cast_id, spec)
+
+
+@router.get("/cast/{cast_id}/likeness", response_model=LikenessList, tags=["library"], operation_id="listCastLikeness")
+def list_cast_likeness(core: Core, cast_id: str = CAST_ID) -> LikenessList:
+    """The latest likeness score of each image rated against the entry, best first."""
+    return core.cast_likeness(cast_id)
 
 
 @router.get("/presets", response_model=PresetList, tags=["library"], operation_id="listPresets")

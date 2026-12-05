@@ -99,6 +99,7 @@ class WorkerClient:
         measurements: dict[str, Any] | None = None,
         load_seconds: float | None = None,
         candidate: int | None = None,
+        likeness: list[float] | None = None,
     ) -> None:
         """`POST /worker/jobs/{id}/complete`; `accepted_extra` (the `params.extra` keys passed on to the engine) is sent only
         when the adapter reported them, `measurements` only for a benchmark job (which has no `outputs`), `load_seconds`
@@ -112,6 +113,8 @@ class WorkerClient:
             body["load_seconds"] = max(round(load_seconds, 3), 0.001)  # the contract wants more than 0
         if candidate is not None:  # the quality loop's kept candidate (#16)
             body["candidate"] = candidate
+        if likeness is not None:  # a likeness check's scores (#14)
+            body["likeness"] = likeness
         self._json("POST", f"/jobs/{_quote(job_id)}/complete", body)
 
     def fail(self, job_id: str, lease_id: str, code: str, message: str, retryable: bool) -> None:

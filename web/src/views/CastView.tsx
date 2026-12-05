@@ -30,6 +30,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { DataClassTag } from '../components/DataClassTag';
 import { EmptyState, ErrorBanner, RetryButton } from '../components/Feedback';
 import { needsMorePhotos, photoCount, trainingRequest } from '../lib/castPhotos';
+import { useDropTarget } from '../lib/dragAsset';
 import { captureFrame, frameTime } from '../lib/frame';
 import { hashQuery, replaceHash } from '../lib/route';
 import { useApi } from '../lib/useApi';
@@ -252,6 +253,9 @@ function NewEntry({ source, onCreated, onCancel }: { source: CastSource | null; 
   else if (saving) blocker = 'Saving';
 
   const update = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((current) => ({ ...current, [key]: value }));
+  const dropPhotos = useDropTarget(({ files }) => {
+    if (files.length > 0) setDraft((current) => ({ ...current, photos: [...current.photos, ...files].slice(0, maxPhotos) }));
+  });
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -340,10 +344,10 @@ function NewEntry({ source, onCreated, onCancel }: { source: CastSource | null; 
           {privateSource ? <span className="cw-field__hint">The Library item is Private, so the entry is too.</span> : null}
         </div>
       ) : null}
-      <div className="cw-field">
+      <div className={`cw-field drop-target${dropPhotos.active ? ' drop-target--active' : ''}`} aria-label="Photos drop area" {...dropPhotos.props}>
         <span className="cw-field__label">{source ? 'More photos' : 'Photos'}</span>
         <span className="cw-field__hint">
-          Different angles and light, the subject clearly visible, one subject per photo. {draft.photos.length} of up to {maxPhotos} photos{source ? ' besides the Library item' : ''}.
+          Different angles and light, the subject clearly visible, one subject per photo. Drop files here or add them. {draft.photos.length} of up to {maxPhotos} photos{source ? ' besides the Library item' : ''}.
         </span>
         {draft.photos.length > 0 ? (
           <ul className="text-caption cw-muted" aria-label="Chosen photos">

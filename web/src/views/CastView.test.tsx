@@ -430,7 +430,7 @@ describe('CastView', () => {
     expect(await screen.findByRole('button', { name: `Photo ${PHOTO.slice(0, 8)}` })).toBeTruthy();
     const keep = await screen.findByRole('button', { name: 'Variant 11111111' });
     expect(keep.getAttribute('aria-pressed')).toBe('false');
-    const next = screen.getByRole('button', { name: /Use \d photos and continue/ });
+    const next = screen.getByRole('button', { name: /Use \d photos? and continue/ });
     expect(next.hasAttribute('disabled')).toBe(true); // one photo is too few
     fireEvent.click(keep);
     fireEvent.click(screen.getByRole('button', { name: 'Variant 22222222' }));
@@ -479,5 +479,137 @@ describe('CastView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Back to choosing' }));
     expect(await screen.findByText('1 chosen · training needs at least 4')).toBeTruthy();
     window.localStorage.clear();
+  });
+
+  it('compares photos side by side and keeps or drops them with the keyboard', async () => {
+    const SECOND = '1'.repeat(64);
+    const SHOT = '2'.repeat(64);
+    const OTHER = '3'.repeat(64);
+    const patches: unknown[] = [];
+    let references = [PHOTO, SECOND];
+    renderView({
+      'GET /api/v1/cast': () => ({ items: [member({ references })] }),
+      'GET /api/v1/assets': () => ({ items: [libraryItem({ sha256: SHOT }), libraryItem({ sha256: OTHER })], next_cursor: null }),
+      [`PATCH /api/v1/cast/${'a'.repeat(32)}`]: (body) => {
+        patches.push(body);
+        references = (body as { references: string[] }).references;
+        return member({ references, version: patches.length + 1 });
+      },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Photos · 2' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Compare shot 22222222' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Compare photos of Rook' });
+    expect(within(dialog).getByRole('img', { name: 'Candidate 22222222' })).toBeTruthy();
+    expect(within(dialog).getByRole('img', { name: `Reference ${PHOTO.slice(0, 8)}` })).toBeTruthy(); // the cover
+    expect(within(dialog).getByText('3 of 4 · Not decided')).toBeTruthy();
+
+    expect(document.activeElement).toBe(dialog); // focus on the dialog, not its first button: Enter keeps at once
+    fireEvent.keyDown(document.activeElement as Element, { key: 'Enter' });
+    await waitFor(() => expect(patches).toEqual([{ references: [PHOTO, SECOND, SHOT] }]));
+    expect(await within(dialog).findByText('4 of 4 · Not decided')).toBeTruthy(); // moved on
+    fireEvent.keyDown(dialog, { key: 'Delete' }); // a shot that is not a reference is only marked
+    expect(within(dialog).getByRole('button', { name: 'Photo 4: Dropped' })).toBeTruthy();
+    expect(patches).toHaveLength(1);
+    const strip = within(dialog).getByRole('button', { name: 'Photo 4: Dropped' });
+    fireEvent.click(strip);
+    fireEvent.keyDown(strip, { key: 'Enter' }); // Enter on the film strip keeps the photo too
+    await waitFor(() => expect(patches[1]).toEqual({ references: [PHOTO, SECOND, SHOT, OTHER] }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Photo 4: Reference' }));
+    fireEvent.keyDown(dialog, { key: 'Delete' });
+    await waitFor(() => expect(patches[2]).toEqual({ references: [PHOTO, SECOND, SHOT] }));
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Photo 2: Reference' }));
+    expect(within(dialog).getByRole('img', { name: `Candidate ${SECOND.slice(0, 8)}` })).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'All references' }));
+    expect(within(dialog).getAllByRole('button', { name: /Compare with reference/ })).toHaveLength(2); // the others, not itself
+    fireEvent.keyDown(dialog, { key: 'Delete' });
+    await waitFor(() => expect(patches[3]).toEqual({ references: [PHOTO, SHOT] }));
+  });
+
+  it('keeps the chosen photo size', async () => {
+    window.localStorage.clear();
+    renderView({
+      'GET /api/v1/cast': () => ({ items: [member()] }),
+      'GET /api/v1/assets': () => ({ items: [], next_cursor: null }),
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Photos · 1' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'large photos' }));
+    expect(screen.getByRole('list', { name: 'Reference photos' }).className).toContain('asset-grid--large');
+    expect(window.localStorage.getItem('cinewright.castGridSize')).toBe('large');
+    window.localStorage.clear();
+  });
+
+  it('takes photos by drag and drop: files and shots in, a reference onto the cover or out', async () => {
+    const SECOND = '1'.repeat(64);
+    const SHOT = '2'.repeat(64);
+    const patches: unknown[] = [];
+    let references = [PHOTO, SECOND];
+    renderView({
+      'GET /api/v1/cast': () => ({ items: [member({ references })] }),
+      'GET /api/v1/assets': () => ({ items: [libraryItem({ sha256: SHOT })], next_cursor: null }),
+      'POST /api/v1/assets': () => ({ sha256: FRAME, media_type: 'image/png', size_bytes: 4, data_class: 'private', created_at: CREATED, provenance: {} }),
+      [`PATCH /api/v1/cast/${'a'.repeat(32)}`]: (body) => {
+        patches.push(body);
+        references = (body as { references: string[] }).references;
+        return member({ references, version: patches.length + 1 });
+      },
+    });
+    const carrying = (sha256: string, from: string) => ({
+      dataTransfer: {
+        types: ['application/x-cinewright-asset'],
+        files: [],
+        getData: (type: string) => (type === 'application/x-cinewright-asset' ? JSON.stringify({ sha256, from }) : ''),
+      },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Photos · 2' }));
+    const into = await screen.findByLabelText('Reference photos drop area');
+    fireEvent.drop(into, { dataTransfer: { types: ['Files'], files: [photo('new.png')], getData: () => '' } });
+    await waitFor(() => expect(patches[0]).toEqual({ references: [PHOTO, SECOND, FRAME] }));
+    await screen.findByRole('button', { name: 'Photos · 3' });
+    fireEvent.drop(into, carrying(SHOT, 'shot'));
+    await waitFor(() => expect(patches[1]).toEqual({ references: [PHOTO, SECOND, FRAME, SHOT] }));
+    await screen.findByRole('button', { name: 'Photos · 4' });
+    const cover = screen.getByRole('button', { name: 'Compare reference photo 1' }).closest('li') as HTMLElement;
+    fireEvent.drop(cover, carrying(FRAME, 'reference'));
+    await waitFor(() => expect(patches[2]).toEqual({ references: [FRAME, PHOTO, SECOND, SHOT] }));
+    await waitFor(() => expect(screen.getByRole('img', { name: 'Reference photo 1' }).getAttribute('src')).toContain(FRAME));
+    fireEvent.drop(screen.getByLabelText('Made with drop area'), carrying(SECOND, 'reference'));
+    await waitFor(() => expect(patches[3]).toEqual({ references: [FRAME, PHOTO, SHOT] }));
+  });
+
+  it('checks likeness with the local model, shows the scores and sorts the shots by them', async () => {
+    const SHOT = '2'.repeat(64);
+    const OTHER = '3'.repeat(64);
+    let checked: unknown;
+    let scored = false;
+    renderView({
+      'GET /api/v1/cast': () => ({ items: [member()] }),
+      'GET /api/v1/assets': () => ({ items: [libraryItem({ sha256: SHOT }), libraryItem({ sha256: OTHER })], next_cursor: null }),
+      [`POST /api/v1/cast/${'a'.repeat(32)}/likeness`]: (body) => {
+        checked = body;
+        return { id: 'likeness-1' };
+      },
+      'GET /api/v1/jobs/likeness-1': () => {
+        scored = true;
+        return { id: 'likeness-1', state: 'succeeded', outputs: [], request: {}, created_at: CREATED, generation_id: 'likeness-1', client: 'ui' };
+      },
+      [`GET /api/v1/cast/${'a'.repeat(32)}/likeness`]: () => ({
+        items: scored
+          ? [
+              { sha256: OTHER, score: 8 / 9, cast_version: 1, references: [PHOTO], scorer: 'Qwen3.5 4B Q8_0', job_id: 'likeness-1', created_at: CREATED },
+              { sha256: SHOT, score: 2 / 9, cast_version: 1, references: [PHOTO], scorer: 'Qwen3.5 4B Q8_0', job_id: 'likeness-1', created_at: CREATED },
+            ]
+          : [],
+      }),
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Photos · 1' }));
+    await screen.findByRole('button', { name: 'Compare shot 22222222' });
+    fireEvent.click(screen.getByRole('button', { name: 'Check likeness' }));
+    await waitFor(() => expect(checked).toEqual({ candidates: [SHOT, OTHER, PHOTO] }));
+    expect(await screen.findByText('Likeness 8/9')).toBeTruthy();
+    expect(screen.getByText('Likeness 2/9')).toBeTruthy();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Most alike first' }));
+    const shots = within(screen.getByRole('list', { name: 'Made with Rook' })).getAllByRole('img');
+    expect(shots.map((img) => img.getAttribute('alt'))).toEqual(['Shot 33333333', 'Shot 22222222']);
   });
 });

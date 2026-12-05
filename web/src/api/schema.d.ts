@@ -411,6 +411,32 @@ export interface paths {
         patch: operations["updateCast"];
         trace?: never;
     };
+    "/api/v1/cast/{cast_id}/likeness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Cast Likeness
+         * @description The latest likeness score of each image rated against the entry, best first.
+         */
+        get: operations["listCastLikeness"];
+        put?: never;
+        /**
+         * Check Cast Likeness
+         * @description Queue a likeness check (#14): the local vision-language model rates how closely each candidate image shows the
+         *     entry, compared with its first four reference photos; the job runs on this computer only and makes no outputs. Its
+         *     scores land in `GET /cast/{cast_id}/likeness`. 409 when no such model is installed. A hint: the person decides.
+         */
+        post: operations["checkCastLikeness"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cast/{cast_id}/loras/{lora_id}": {
         parameters: {
             query?: never;
@@ -2174,10 +2200,11 @@ export interface components {
         /**
          * InputRole
          * @description What a job input is for: the `start` frame or image, the `end` frame of a clip (#148), a `reference` image of a cast
-         *     entry (#14; the core adds those from the request's `cast`, a request does not send them).
+         *     entry (#14; the core adds those from the request's `cast`, a request does not send them), a `candidate` a likeness
+         *     check (capability `understand`) compares with the references (only in the core's likeness checks, never in a request).
          * @enum {string}
          */
-        InputRole: "start" | "end" | "reference";
+        InputRole: "start" | "end" | "reference" | "candidate";
         /**
          * InstallRefusal
          * @description An install refused before any byte was downloaded or removed (409); `detail` gives cause and consequence.
@@ -2288,6 +2315,11 @@ export interface components {
             /** Lease Id */
             lease_id: string;
             /**
+             * Likeness
+             * @description Likeness checks only: per `candidate` input, in order, how closely it shows the entry of its `reference` inputs, from 0 (not at all) to 1 (the same subject); null for other jobs
+             */
+            likeness?: number[] | null;
+            /**
              * Load Seconds
              * @description Seconds from the engine's start of the job to the end of its model load; null when the job loaded no model
              */
@@ -2373,7 +2405,8 @@ export interface components {
         };
         /**
          * JobKind
-         * @description What a job does: `generation` makes outputs; `benchmark` measures a model on the local host for calibration.
+         * @description What a job does: `generation` makes outputs (or, with capability `understand`, rates images: a likeness check,
+         *     #14); `benchmark` measures a model on the local host for calibration.
          * @enum {string}
          */
         JobKind: "generation" | "benchmark";
@@ -2567,6 +2600,63 @@ export interface components {
         LicenseNotices: {
             /** Items */
             items: components["schemas"]["LicenseNotice"][];
+        };
+        /** LikenessList */
+        LikenessList: {
+            /**
+             * Items
+             * @description The latest score of each rated image
+             */
+            items: components["schemas"]["LikenessScore"][];
+        };
+        /**
+         * LikenessRequest
+         * @description Images to rate against a cast entry's reference images (#14).
+         */
+        LikenessRequest: {
+            /**
+             * Candidates
+             * @description Images of the Library, each once; clips are not rated
+             */
+            candidates: string[];
+        };
+        /**
+         * LikenessScore
+         * @description How closely an image shows a cast entry, as the local vision-language model rated it: a hint, the eye decides.
+         */
+        LikenessScore: {
+            /**
+             * Cast Version
+             * @description The entry's version whose reference images it was compared with
+             */
+            cast_version: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Job Id */
+            job_id: string;
+            /**
+             * References
+             * @description The reference images it was compared with
+             */
+            references: string[];
+            /**
+             * Score
+             * @description 0: another subject; 1: the same subject as the reference images
+             */
+            score: number;
+            /**
+             * Scorer
+             * @description The model that rated it
+             */
+            scorer: string;
+            /**
+             * Sha256
+             * @description Lowercase hex SHA-256
+             */
+            sha256: string;
         };
         /** Limits */
         Limits: {
@@ -5130,6 +5220,124 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CastSummary"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    listCastLikeness: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cast_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LikenessList"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    checkCastLikeness: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cast_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LikenessRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
                 };
             };
             /** @description Not Found */

@@ -30,7 +30,7 @@ function ModelHashes({ hashes }: { hashes: string[] }) {
   return <CopyValue text={`${shortHash(first)} +${hashes.length - 1}`} value={value} title={title} label={label} tooltip={`${label}, one per line`} />;
 }
 
-const ROLE_WORDS: Record<InputRole, string> = { start: 'Start frame', end: 'End frame', reference: 'Reference' };
+const ROLE_WORDS: Record<InputRole, string> = { start: 'Start frame', end: 'End frame', reference: 'Reference', candidate: 'Candidate' };
 
 /** The inputs an asset was made from: role, a link to the parent in the Library (unless deleted) and its hash. */
 function Parents({ parents, deleted }: { parents: ProvenanceParent[]; deleted: ReadonlySet<string> }) {

@@ -35,7 +35,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         content = body["messages"][0]["content"]
-        image = next(part for part in content if part["type"] == "image_url")["image_url"]["url"].split(",", 1)[1]
+        # The last image is the one rated: a likeness check (#14) shows the reference images before the candidate.
+        image = [part for part in content if part["type"] == "image_url"][-1]["image_url"]["url"].split(",", 1)[1]
         digit = int(base64.b64decode(image).decode().split(":")[1])
         choice = {"message": {"role": "assistant", "content": str(digit)}}
         if mode == "logprobs" and body.get("logprobs"):

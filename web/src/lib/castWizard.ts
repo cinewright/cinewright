@@ -15,7 +15,7 @@ export const STEPS: readonly { id: WizardStep | 'create'; label: string }[] = [
   { id: 'test', label: 'Try it' },
 ];
 
-/** The angles of one round of variants: each becomes one image-edit job from the cover photo. */
+/** The angles of one round of variants for a person or character: each becomes one image-edit job from the cover. */
 export const ANGLES: readonly string[] = [
   'front view, head and shoulders',
   'three-quarter view from the left, head and shoulders',
@@ -27,6 +27,21 @@ export const ANGLES: readonly string[] = [
   'outdoors in daylight, medium shot',
 ];
 
+/** The angles for a pet, product, place or look, where faces and head-and-shoulders framing do not fit. */
+export const OBJECT_ANGLES: readonly string[] = [
+  'front view',
+  'seen from the left side',
+  'seen from the right side',
+  'seen from slightly above',
+  'close-up of the details',
+  'wide shot with more surroundings',
+  'soft window light from the side',
+  'outdoors in daylight',
+];
+
+export const anglesFor = (entry: Pick<CastSummary, 'kind'>): readonly string[] =>
+  entry.kind === 'person' || entry.kind === 'fictional' ? ANGLES : OBJECT_ANGLES;
+
 /** Fewest reference photos the trainers in the registry ask for (`training.min_images`); the estimate names the real limit. */
 export const MIN_TRAINING_PHOTOS = 4;
 
@@ -35,7 +50,10 @@ export function variantRequest(entry: CastSummary, angle: string): JobRequest {
   const cover = entry.references?.[0];
   return {
     capability: 'i2i',
-    prompt: `The same subject as in the image, ${angle}; keep the face, hair, clothes and colours exactly as they are, plain background`,
+    prompt:
+      entry.kind === 'person' || entry.kind === 'fictional'
+        ? `The same subject as in the image, ${angle}; keep the face, hair, clothes and colours exactly as they are, plain background`
+        : `The same subject as in the image, ${angle}; keep its shape, colours, markings and details exactly as they are`,
     inputs: cover ? [{ sha256: cover, role: 'start' }] : [],
     cast: [entry.id],
     cast_loras: false,

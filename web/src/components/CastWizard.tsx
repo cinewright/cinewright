@@ -2,55 +2,20 @@
 // requests as the manual way (Create with a start image and the entry, Photos, Train a LoRA, Create with the entry), so
 // nothing here bypasses the core's checks; the guide only puts them in order and keeps its place per entry.
 
-import { Check, Images, Sparkles, Wand2 } from 'lucide-react';
+import { Check, Columns2, Images, ScanFace, Sparkles, Wand2 } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 import { api, assetContentUrl, isAbort, type CastSummary, type Estimate, type Job } from '../api/client';
 import { photoCount, references, trainingRequest } from '../lib/castPhotos';
-import { ANGLES, FRESH, MIN_TRAINING_PHOTOS, STEPS, loadWizard, saveWizard, testRequest, variantRequest, type WizardState } from '../lib/castWizard';
+import { FRESH, anglesFor, MIN_TRAINING_PHOTOS, STEPS, loadWizard, saveWizard, testRequest, variantRequest, type WizardState } from '../lib/castWizard';
+import { useDropTarget } from '../lib/dragAsset';
+import { useJobs } from '../lib/useJobs';
+import { useLikeness } from '../lib/useLikeness';
+import { LikenessBadge } from './CastPhotos';
 import { formatDuration } from '../lib/format';
+import { CastCompare, GridSizeControl, useGridSize, type PhotoState } from './CastCompare';
 import { ErrorBanner } from './Feedback';
 import { isTerminal } from './JobRow';
-
-const POLL_MS = 3000;
-
-/** The jobs with these ids, loaded at once and then every few seconds until each has ended. */
-function useJobs(ids: readonly string[]): { jobs: Record<string, Job>; error: unknown } {
-  const [jobs, setJobs] = useState<Record<string, Job>>({});
-  const [error, setError] = useState<unknown>();
-  const known = useRef<Record<string, Job>>({});
-  const key = ids.join(',');
-  useEffect(() => {
-    const controller = new AbortController();
-    let timer: number | undefined;
-    const tick = () => {
-      const open = ids.filter((id) => {
-        const job = known.current[id];
-        return !job || !isTerminal(job);
-      });
-      if (open.length === 0) return;
-      Promise.all(open.map((id) => api.job(id, controller.signal)))
-        .then((loaded) => {
-          known.current = { ...known.current, ...Object.fromEntries(loaded.map((job) => [job.id, job])) };
-          setJobs(known.current);
-          setError(undefined);
-          timer = window.setTimeout(tick, POLL_MS);
-        })
-        .catch((failure: unknown) => {
-          if (isAbort(failure)) return;
-          setError(failure);
-          timer = window.setTimeout(tick, POLL_MS * 3);
-        });
-    };
-    tick();
-    return () => {
-      controller.abort();
-      window.clearTimeout(timer);
-    };
-    // `key` names the ids, so the effect restarts only when they change.
-  }, [key]);
-  return { jobs, error };
-}
 
 function progressText(job: Job | undefined): string {
   if (!job) return 'Loading';
@@ -69,7 +34,8 @@ function Variants({ entry, state, update }: { entry: CastSummary; state: WizardS
   const { jobs, error: loadError } = useJobs(state.variants);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
-  const round = state.variants.slice(-ANGLES.length);
+  const angles = anglesFor(entry);
+  const round = state.variants.slice(-angles.length);
   const ended = round.filter((id) => jobs[id] && isTerminal(jobs[id]));
   const made = state.variants.filter((id) => jobs[id]?.state === 'succeeded').length;
   const running = round.length > 0 && ended.length < round.length;
@@ -77,7 +43,7 @@ function Variants({ entry, state, update }: { entry: CastSummary; state: WizardS
   const start = () => {
     setBusy(true);
     setError(undefined);
-    Promise.all(ANGLES.map((angle) => api.submitJob(variantRequest(entry, angle))))
+    Promise.all(angles.map((angle) => api.submitJob(variantRequest(entry, angle))))
       .then((submitted) => update({ variants: [...state.variants, ...submitted.map((job) => job.id)] }))
       .catch((failure: unknown) => setError(failure))
       .finally(() => setBusy(false));
@@ -86,14 +52,14 @@ function Variants({ entry, state, update }: { entry: CastSummary; state: WizardS
   return (
     <div className="stack stack--tight">
       <p className="cw-muted">
-        An image-edit model turns the cover photo of {entry.name} into {ANGLES.length} images from different angles and in different
+        An image-edit model turns the cover photo of {entry.name} into {angles.length} images from different angles and in different
         light. In the next step you keep only the ones that look like {entry.name}.
       </p>
       {round.length === 0 ? (
         <div className="form-row">
           <button type="button" className="cw-btn cw-btn--primary cw-btn--sm" disabled={busy} onClick={start}>
             <Wand2 strokeWidth={1.5} aria-hidden="true" />
-            Make {ANGLES.length} variants
+            Make {angles.length} variants
           </button>
         </div>
       ) : (
@@ -101,7 +67,7 @@ function Variants({ entry, state, update }: { entry: CastSummary; state: WizardS
           <ul className="stack stack--tight" aria-label="Variants">
             {round.map((id, index) => (
               <li key={id} className="text-caption">
-                <span className="text-label">{ANGLES[index] ?? `Variant ${index + 1}`}</span>
+                <span className="text-label">{angles[index] ?? `Variant ${index + 1}`}</span>
                 <span className="cw-muted"> · {progressText(jobs[id])}</span>
               </li>
             ))}
@@ -116,7 +82,7 @@ function Variants({ entry, state, update }: { entry: CastSummary; state: WizardS
             </button>
             {!running ? (
               <button type="button" className="cw-btn cw-btn--ghost cw-btn--sm" disabled={busy} onClick={start}>
-                Make {ANGLES.length} more
+                Make {angles.length} more
               </button>
             ) : null}
           </div>
@@ -142,12 +108,48 @@ function Choose({
   const { jobs } = useJobs(state.variants);
   const photos = references(entry);
   const outputs = state.variants.flatMap((id) => (jobs[id]?.state === 'succeeded' ? (jobs[id]?.outputs ?? []) : []));
-  const candidates = [...new Set([...photos, ...outputs])];
+  const [uploaded, setUploaded] = useState<string[]>([]);
+  const candidates = [...new Set([...photos, ...outputs, ...uploaded])];
   const [chosen, setChosen] = useState<Set<string>>(() => new Set(photos));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
+  const [dropped, setDropped] = useState<Set<string>>(() => new Set());
+  const [size, setSize] = useGridSize();
+  const [comparing, setComparing] = useState<{ items: string[]; start: string } | null>(null);
+  const likeness = useLikeness(entry.id);
   const count = chosen.size;
   const enough = count >= MIN_TRAINING_PHOTOS;
+  // Photos dragged in from the desktop (or a Library item from another window) join the choice, chosen.
+  const drop = useDropTarget(({ asset, files }) => {
+    const add = (hashes: string[]) => {
+      setUploaded((current) => [...current, ...hashes]);
+      setChosen((current) => new Set([...current, ...hashes]));
+    };
+    if (asset) add([asset.sha256]);
+    else if (files.length > 0) {
+      setBusy(true);
+      setError(undefined);
+      Promise.all(files.map((file) => api.uploadImage(file, entry.data_class)))
+        .then((assets) => add(assets.map((item) => item.sha256)))
+        .catch((failure: unknown) => setError(failure))
+        .finally(() => setBusy(false));
+    }
+  });
+  const photoState = (sha256: string): PhotoState => (chosen.has(sha256) ? 'chosen' : dropped.has(sha256) ? 'dropped' : 'open');
+  const decide = (sha256: string, keep: boolean) => {
+    setChosen((current) => {
+      const next = new Set(current);
+      if (keep) next.add(sha256);
+      else next.delete(sha256);
+      return next;
+    });
+    setDropped((current) => {
+      const next = new Set(current);
+      if (keep) next.delete(sha256);
+      else next.add(sha256);
+      return next;
+    });
+  };
 
   const toggle = (sha256: string) =>
     setChosen((current) => {
@@ -174,19 +176,55 @@ function Choose({
   return (
     <div className="stack stack--tight">
       <p className="cw-muted">
-        Pick the photos where {entry.name} looks right: same face, hair, clothes and colours. Leave out any that drift. They become the
-        reference photos; the others stay in the Library.
+        Pick the photos where {entry.name} looks right:{' '}
+        {entry.kind === 'person' || entry.kind === 'fictional' ? 'same face, hair, clothes and colours' : 'same shape, colours, markings and details'}. Leave
+        out any that drift. They become the reference photos; the others stay in the Library.
       </p>
-      <ul className="asset-grid" aria-label="Photos to choose from">
+      <div className="form-row">
+        <GridSizeControl size={size} onChange={setSize} />
+        <button
+          type="button"
+          className="cw-btn cw-btn--secondary cw-btn--sm"
+          disabled={candidates.length < 2}
+          onClick={() => setComparing({ items: candidates, start: candidates.find((sha256) => !photos.includes(sha256)) ?? candidates[0] ?? '' })}
+        >
+          <Columns2 strokeWidth={1.5} aria-hidden="true" />
+          Compare side by side
+        </button>
+        <button
+          type="button"
+          className="cw-btn cw-btn--secondary cw-btn--sm"
+          disabled={likeness.running || candidates.length === 0}
+          title="The local vision-language model rates how closely each photo shows the subject of the cover"
+          onClick={() => likeness.check(candidates)}
+        >
+          <ScanFace strokeWidth={1.5} aria-hidden="true" />
+          {likeness.running ? 'Checking likeness' : 'Check likeness'}
+        </button>
+        <span className="text-caption cw-muted">Double-click a photo to compare it large with the cover. Drag in photos of your own.</span>
+      </div>
+      <ul
+        className={`asset-grid asset-grid--${size} drop-target${drop.active ? ' drop-target--active' : ''}`}
+        aria-label="Photos to choose from"
+        {...drop.props}
+      >
         {candidates.map((sha256) => {
           const original = photos.includes(sha256);
           const label = original ? `Photo ${sha256.slice(0, 8)}` : `Variant ${sha256.slice(0, 8)}`;
           return (
             <li key={sha256} className="asset">
-              <button type="button" className="asset__frame" aria-pressed={chosen.has(sha256)} aria-label={label} onClick={() => toggle(sha256)}>
+              <button
+                type="button"
+                className="asset__frame"
+                aria-pressed={chosen.has(sha256)}
+                aria-label={label}
+                onClick={() => toggle(sha256)}
+                onDoubleClick={() => setComparing({ items: candidates, start: sha256 })}
+              >
                 <img src={assetContentUrl(sha256)} alt="" />
                 {chosen.has(sha256) ? <Check className="cast-pick" strokeWidth={2} aria-hidden="true" /> : null}
               </button>
+              <LikenessBadge score={likeness.scores.get(sha256)} />
             </li>
           );
         })}
@@ -202,13 +240,27 @@ function Choose({
           title={enough ? undefined : `Choose at least ${MIN_TRAINING_PHOTOS} photos`}
           onClick={save}
         >
-          Use {count} photos and continue
+          Use {count === 1 ? '1 photo' : `${count} photos`} and continue
         </button>
         <button type="button" className="cw-btn cw-btn--ghost cw-btn--sm" disabled={busy} onClick={() => update({ step: 'variants' })}>
           Make more variants
         </button>
       </div>
       {error ? <ErrorBanner title="The photos were not saved" error={error} /> : null}
+      {likeness.error ? <ErrorBanner title="The likeness was not checked" error={likeness.error} /> : null}
+      {comparing ? (
+        <CastCompare
+          name={entry.name}
+          items={comparing.items}
+          anchors={photos}
+          start={comparing.start}
+          state={photoState}
+          onDecide={decide}
+          summary={`${count} chosen · training needs at least ${MIN_TRAINING_PHOTOS}`}
+          score={(sha256) => likeness.scores.get(sha256)}
+          onClose={() => setComparing(null)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -388,9 +440,14 @@ export function CastWizard({
   };
   const current = entry ? state.step : 'create';
   const index = STEPS.findIndex((step) => step.id === current);
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    // A step that is shorter than the last one would leave the view below the guide.
+    panel.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [current]);
 
   return (
-    <section className="panel stack" aria-label="Guided cast member">
+    <section ref={panel} className="panel stack" aria-label="Guided cast member">
       <div className="form-row">
         <h2 className="panel__title">{entry ? `Guided: ${entry.name}` : 'Guided: new cast member'}</h2>
         {entry ? (
