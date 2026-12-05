@@ -229,6 +229,7 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
       quality, // tier picker and variations arrive with the Create workspace (#144)
       aspect,
       count,
+      candidates: 1, // the quality loop (#16) is offered over MCP for now
       recipe: activePreset ? activePreset.recipe : null,
     };
   }, [

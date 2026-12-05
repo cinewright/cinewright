@@ -6,7 +6,8 @@ and closes the worker's standard input to ask it to stop; without the flag, stan
 
 `--engine mock` stands in for Wan2GP: it registers as engine `wan2gp` serving the Wan2GP model types
 of the bundled registry, because registry bindings name only real engines. It needs no GPU and is
-meant for tests and development; its outputs record engine version `mock-1` in their provenance.
+meant for tests and development; its outputs record engine version `mock-1` in their provenance. It scores
+quality-loop candidates (#16) with `scoring.MockScorer`; the Wan2GP worker scores none yet.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import threading
 
 from cinewright_worker.client import WorkerClient
 from cinewright_worker.loop import CORE_URL_ENV, DEFAULT_CORE_URL, ENROLLMENT_TOKEN_ENV, WorkerLoop
+from cinewright_worker.scoring import MockScorer, Scorer
 
 # Wan2GP model types bound in the bundled registry (src/cinewright/registry/models/*.yaml).
 MOCK_STAND_IN_MODELS = (
@@ -104,6 +106,7 @@ def main(argv: list[str] | None = None) -> int:
         logging.getLogger("cinewright_worker").error("%s is not set; the core passes it to the workers it starts.", ENROLLMENT_TOKEN_ENV)
         return 2
 
+    scorer: Scorer | None = None
     if args.engine == "wan2gp":
         from cinewright_worker.engines.wan2gp import Wan2GPAdapter
 
@@ -112,6 +115,7 @@ def main(argv: list[str] | None = None) -> int:
         from cinewright_worker.engines.mock import MockAdapter
 
         adapter = MockAdapter(models=MOCK_STAND_IN_MODELS, engine="wan2gp")
+        scorer = MockScorer()
 
     stop = threading.Event()
 
@@ -125,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:
         watch_stdin(stop)
 
     client = WorkerClient(os.environ.get(CORE_URL_ENV) or DEFAULT_CORE_URL)
-    return WorkerLoop(adapter, client, token, stop_event=stop, once=args.once).run()
+    return WorkerLoop(adapter, client, token, stop_event=stop, once=args.once, scorer=scorer).run()
 
 
 if __name__ == "__main__":

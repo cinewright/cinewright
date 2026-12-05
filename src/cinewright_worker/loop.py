@@ -29,13 +29,17 @@ the engine reports itself busy: an engine that did not stop a cancelled or preem
 (a long step), or one a lost lease left running, would refuse the next job with `engine_busy` and cost it an
 attempt and a retry backoff. That wait ends after `engine_idle_timeout`: an engine that hangs must not keep the
 worker from taking jobs without a trace, so it then leases anyway and the job fails visibly with `engine_busy`, and it
-does not wait again until the engine was seen idle. Tokens never appear in log lines.
+does not wait again until the engine was seen idle. A job with two or more `candidate_seeds` (quality loop, #16)
+runs the engine once per seed, has the worker's scorer rate all candidates, posts each score as a `log` event and
+uploads only the best candidate's outputs, completing with its index. Tokens never appear in log lines.
 """
 
 from __future__ import annotations
 
 import base64
+import dataclasses
 import logging
+import math
 import os
 import re
 import shutil
@@ -46,8 +50,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from cinewright_worker import benchmark
-from cinewright_worker.adapter import EngineAdapter, EngineHealth, EngineJob, EngineStatus
+from cinewright_worker import benchmark, scoring
+from cinewright_worker.adapter import EngineAdapter, EngineHealth, EngineJob, EngineStatus, OutputFile
 from cinewright_worker.client import TRANSIENT_ERRORS, ProtocolError, WorkerClient
 from cinewright_worker.engines import EXTENSIONS, GENERIC_MEDIA_TYPE
 
@@ -102,8 +106,10 @@ class WorkerLoop:
         close_timeout: float = CLOSE_TIMEOUT,
         engine_idle_timeout: float | None = None,
         work_dir: str | None = None,
+        scorer: scoring.Scorer | None = None,
     ) -> None:
         self.adapter = adapter
+        self.scorer = scorer
         self.client = client
         self.stop = stop_event or threading.Event()
         self.once = once
@@ -185,6 +191,8 @@ class WorkerLoop:
             "models": models,
             "health": _health_body(health),
         }
+        if self.scorer is not None:  # only then: a core older than #16 refuses unknown fields
+            registration["scorer"] = self.scorer.name
         deadline = time.monotonic() + self.register_timeout
         while not self.stop.is_set():
             try:
@@ -375,18 +383,32 @@ class WorkerLoop:
         if stopped is not None:
             code, message, retryable = stopped
             return self._fail(job, code, message, retryable=retryable)
-        try:
-            engine_job_id = self.adapter.submit(engine_job)
-        except Exception as exc:  # noqa: BLE001
-            code = getattr(exc, "code", "engine_failed")
-            # A busy engine (e.g. still aborting a dropped job) is worth another attempt.
-            return self._fail(job, code, str(exc), retryable=code == "engine_busy")
+        seeds = [int(seed) for seed in job.get("candidate_seeds") or []]
+        if len(seeds) > 1 and job.get("kind") != benchmark.KIND:
+            return self._run_candidates(job, engine_job, seeds)
+        engine_job_id = self._submit(job, engine_job)
+        if engine_job_id is None:
+            return None
         probe = benchmark.BenchmarkProbe() if job.get("kind") == benchmark.KIND else None
         status, reason = self._follow(job, engine_job_id, probe)
         if status.state == "succeeded":
             if probe is not None:
                 return self._finish_benchmark(job, probe, status.load_seconds)
             return self._finish(job, engine_job_id, status.accepted_extra, status.load_seconds)
+        return self._unsuccessful(job, status, reason)
+
+    def _submit(self, job: dict[str, Any], engine_job: EngineJob) -> str | None:
+        """Hand the job to the engine; returns the engine's job id, or None after failing the job."""
+        try:
+            return self.adapter.submit(engine_job)
+        except Exception as exc:  # noqa: BLE001
+            code = getattr(exc, "code", "engine_failed")
+            # A busy engine (e.g. still aborting a dropped job) is worth another attempt.
+            self._fail(job, code, str(exc), retryable=code == "engine_busy")
+            return None
+
+    def _unsuccessful(self, job: dict[str, Any], status: EngineStatus, reason: tuple[str, str, bool] | None) -> None:
+        """Report an engine job that ended without success: the engine's own error, or the requested stop."""
         engine_error = status.state == "failed" and status.error_code not in UNSPECIFIC_ENGINE_CODES
         if not engine_error and (status.state == "cancelled" or reason is not None):
             # A failure of the engine's own (`oom`) that ended the job before a requested stop took effect is reported as
@@ -402,11 +424,16 @@ class WorkerLoop:
         return self.client.download_input(item["url"], item["sha256"], dest)
 
     def _follow(
-        self, job: dict[str, Any], engine_job_id: str, probe: benchmark.BenchmarkProbe | None = None
+        self,
+        job: dict[str, Any],
+        engine_job_id: str,
+        probe: benchmark.BenchmarkProbe | None = None,
+        span: tuple[int, int] | None = None,
     ) -> tuple[EngineStatus, tuple[str, str, bool] | None]:
         """Poll the engine until it reaches a terminal state; returns the status and the cancel reason, if any.
 
         A benchmark's `probe` sees every polled status; a job with `time_limit_s` is cancelled once it ran that long.
+        `span` (index, count) marks one of a job's candidates (#16): its progress is reported as that share of the job.
         """
         limit = job.get("time_limit_s")
         deadline = time.monotonic() + float(limit) if limit else None
@@ -422,12 +449,12 @@ class WorkerLoop:
             status = self.adapter.status(engine_job_id)
             if probe is not None:
                 probe.observe(status)
-            progress = {
-                "phase": status.phase or status.state,
-                "step": status.step,
-                "total_steps": status.total_steps,
-                "percent": min(100.0, max(0.0, float(status.percent))),
-            }
+            percent = min(100.0, max(0.0, float(status.percent)))
+            phase = status.phase or status.state
+            if span is not None:
+                phase = f"candidate {span[0] + 1}/{span[1]}: {phase}"
+                percent = (span[0] * 100.0 + percent) / span[1]
+            progress = {"phase": phase, "step": status.step, "total_steps": status.total_steps, "percent": percent}
             if progress != last_progress:
                 pending.append({"kind": "progress", "data": progress})
                 last_progress = progress
@@ -491,15 +518,112 @@ class WorkerLoop:
             del pending[:-MAX_EVENTS_PER_POST]  # keep the newest for the next attempt
         return cancel, preempt
 
-    def _finish(
-        self, job: dict[str, Any], engine_job_id: str, accepted_extra: tuple[str, ...] | None = None, load_seconds: float | None = None
-    ) -> None:
+    def _run_candidates(self, job: dict[str, Any], engine_job: EngineJob, seeds: list[int]) -> None:
+        """Quality loop (#16): generate one candidate per seed, score them all, upload only the best one's outputs.
+
+        The engine generates the candidates one after another, each in its own output folder; a failure or a requested
+        stop ends the whole job as it would a job of one candidate. The scorer then rates every candidate at once, so a
+        vision-language model loads once per job. Each candidate's score goes out as a `log` event, then the choice; the
+        other candidates' files go with the job's work folder and never reach the core.
+        """
+        if self.scorer is None:
+            return self._fail(job, "scorer_unavailable", "This worker has no scorer, so it cannot choose among candidates.")
+        candidates: list[scoring.Candidate] = []
+        statuses: list[EngineStatus] = []
+        for index, seed in enumerate(seeds):
+            output_dir = os.path.join(engine_job.output_dir, f"candidate-{index + 1}")
+            os.makedirs(output_dir)
+            engine_job_id = self._submit(job, dataclasses.replace(engine_job, seed=seed, output_dir=output_dir))
+            if engine_job_id is None:
+                return None
+            status, reason = self._follow(job, engine_job_id, span=(index, len(seeds)))
+            if status.state != "succeeded":
+                return self._unsuccessful(job, status, reason)
+            files = self._outputs(job, engine_job_id)
+            if files is None:
+                return None
+            candidates.append(scoring.Candidate(index, seed, tuple((f.path, f.media_type) for f in files)))
+            statuses.append(status)
+        stopped = self._cancel_reason(job["job_id"])
+        if stopped is not None:
+            code, message, retryable = stopped
+            return self._fail(job, code, message, retryable=retryable)
+        self._events(job, [{"kind": "progress", "data": {"phase": "scoring", "step": None, "total_steps": None, "percent": 100.0}}])
+        try:
+            scores = [float(score) for score in self.scorer.score(engine_job.prompt, candidates)]
+            if len(scores) != len(candidates) or not all(math.isfinite(score) for score in scores):
+                raise scoring.ScorerError(f"The scorer returned {len(scores)} scores for {len(candidates)} candidates.")
+        except Exception as exc:  # noqa: BLE001 - a scorer failure fails the job, never the worker
+            return self._fail(job, getattr(exc, "code", "scoring_failed"), f"The candidates could not be scored: {exc}")
+        kept = scoring.best(scores)
+        events = [
+            {
+                "kind": "log",
+                "data": {
+                    "message": f"Candidate {c.index + 1} of {len(candidates)} (seed {c.seed}) scored {score:.3f}.",
+                    "candidate": c.index,
+                    "seed": c.seed,
+                    "score": score,
+                },
+            }
+            for c, score in zip(candidates, scores, strict=True)
+        ]
+        events.append(
+            {
+                "kind": "log",
+                "data": {
+                    "message": f"Kept candidate {kept + 1} of {len(candidates)} (score {scores[kept]:.3f}, scorer {self.scorer.name}); "
+                    "the others were discarded.",
+                    "candidate_scores": scores,
+                    "kept_candidate": kept,
+                    "scorer": self.scorer.name,
+                },
+            }
+        )
+        self._events(job, events)
+        files = [OutputFile(path=path, media_type=media_type, name=os.path.basename(path)) for path, media_type in candidates[kept].files]
+        load_seconds = next((status.load_seconds for status in statuses if status.load_seconds), None)
+        self._upload_and_complete(job, files, statuses[kept].accepted_extra, load_seconds, candidate=kept)
+        return None
+
+    def _events(self, job: dict[str, Any], events: list[dict[str, Any]]) -> None:
+        """Post events outside the engine's polling; a lost lease ends the job, other errors only lose the events."""
+        try:
+            self.client.post_events(job["job_id"], job["lease_id"], events)
+        except ProtocolError as exc:
+            if exc.status in (404, 409):
+                raise LeaseLost from exc
+            log.warning("Posting events for job %s failed: %s", job["job_id"], exc)
+        except TRANSIENT_ERRORS as exc:
+            log.warning("Posting events for job %s failed: %s", job["job_id"], exc)
+
+    def _outputs(self, job: dict[str, Any], engine_job_id: str) -> list[OutputFile] | None:
+        """The engine's output files of a succeeded job; None after failing the job when it has none or they cannot be read."""
         try:
             files = self.adapter.fetch_outputs(engine_job_id)
         except Exception as exc:  # noqa: BLE001
-            return self._fail(job, getattr(exc, "code", "engine_failed"), f"The engine's outputs could not be read: {exc}")
+            self._fail(job, getattr(exc, "code", "engine_failed"), f"The engine's outputs could not be read: {exc}")
+            return None
         if not files:
-            return self._fail(job, "no_outputs", "The engine finished without producing a file.")
+            self._fail(job, "no_outputs", "The engine finished without producing a file.")
+            return None
+        return files
+
+    def _finish(
+        self, job: dict[str, Any], engine_job_id: str, accepted_extra: tuple[str, ...] | None = None, load_seconds: float | None = None
+    ) -> None:
+        files = self._outputs(job, engine_job_id)
+        if files is not None:
+            self._upload_and_complete(job, files, accepted_extra, load_seconds)
+
+    def _upload_and_complete(
+        self,
+        job: dict[str, Any],
+        files: list[OutputFile],
+        accepted_extra: tuple[str, ...] | None,
+        load_seconds: float | None,
+        candidate: int | None = None,
+    ) -> None:
         completed: list[dict[str, Any]] = []
         used: set[str] = set()
         for output in files:
@@ -520,7 +644,7 @@ class WorkerLoop:
             job,
             "completed",
             lambda: self.client.complete(
-                job["job_id"], job["lease_id"], completed, self._engine_version, accepted, load_seconds=load_seconds
+                job["job_id"], job["lease_id"], completed, self._engine_version, accepted, load_seconds=load_seconds, candidate=candidate
             ),
         )
 
