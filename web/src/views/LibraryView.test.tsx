@@ -579,6 +579,7 @@ describe('LibraryView', () => {
           priority: 'interactive',
           count: 1,
           candidates: 1,
+          cast_loras: true,
         },
       ]);
     });

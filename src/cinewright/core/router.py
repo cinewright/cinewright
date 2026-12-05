@@ -156,6 +156,9 @@ def effective_params(request: JobRequest, model: ModelDescriptor, seed: int | No
     """Request parameters with the quality tier, the aspect ratio and the model's registry defaults filled in where the
     request left them open, in that order (see the module docstring). An upscale model has no tiers: its output size
     follows the input, so of the parameters only the scale (and seed) apply, the model's default filling an open scale."""
+    if request.capability == Capability.LORA_TRAINING:  # a training has no generation parameters, only its resolution (#15)
+        resolution = model.training.resolution if model.training is not None else None
+        return JobParams(resolution=resolution, seed=seed if seed is not None else request.params.seed)
     if model.upscaler:
         scale = request.params.scale if request.params.scale is not None else model.defaults.get("scale")
         return JobParams(scale=scale, seed=seed if seed is not None else request.params.seed, extra=dict(request.params.extra))
@@ -311,13 +314,19 @@ class _Candidate:
     steps_eta: float | None = None  # the runtime without a model load, which ranks candidates
     held: bool = False  # a serving worker holds the model in this quantization
     cast_prompt_only: bool = False  # the request's cast has reference images this model does not take (#14)
+    cast_lora_missing: bool = False  # the request's cast has a trained LoRA (#15), but not for this model's family
 
 
-def _cast_reason(model: ModelDescriptor, references: int) -> str:
+def _cast_reason(model: ModelDescriptor, references: int, undescribed: Sequence[str] = ()) -> str:
     if model.reference_images == 0:
         return f"feasibility: {model.id} takes no reference images, so the cast reaches it through the prompt only"
     taken = min(references, model.reference_images)
-    return f"feasibility: {model.id} takes {taken} of the cast's {references} reference images"
+    reason = f"feasibility: {model.id} takes {taken} of the cast's {references} reference images"
+    if undescribed:
+        # On the reference PC VACE kept a character only when the entry's description named its look (#14).
+        names = ", ".join(undescribed)
+        reason += f"; warning: {names} has no description, and a reference model may lose its look without one: describe it in Cast"
+    return reason
 
 
 def plan(
@@ -335,6 +344,8 @@ def plan(
     load_times: Mapping[tuple[str, str, str], float] | None = None,
     prefer_held: bool = True,
     references: int = 0,
+    cast_lora_families: Set[str] = frozenset(),
+    undescribed: Sequence[str] = (),
 ) -> Plan:
     """Choose a route for `request`; `data_class` is the strictest class of the request and its inputs.
 
@@ -346,7 +357,12 @@ def plan(
     break ties (recipe steps, #12: the same recipe picks the same route whatever ran before). `references` counts the
     reference images of the request's cast (#14): with any, a model that takes reference images ranks before one that does
     not, right after cost; one that takes none still runs the job, with the cast described in the prompt only.
+    `cast_lora_families` are the families of the trained LoRAs of the request's cast (#15), which only local hosts hold:
+    with any, a local route on a model of such a family ranks next, before preference. `undescribed` names the cast's
+    entries with reference images but no description; a route on a model that takes reference images warns about them.
     """
+    if request.capability == Capability.LORA_TRAINING:
+        return plan_training(request, data_class, models, hosts, workers, settings, installed=installed, references=references)
     installed_loras = installed_loras or {}
     load_times = load_times or {}
     if request.model is not None:
@@ -409,7 +425,7 @@ def plan(
         for quant_index, quant in enumerate(model.quantizations):
             if quant not in quants:
                 continue
-            bindings = [b for b in model.engines if b.quant == quant.id]
+            bindings = [b for b in model.engines if b.quant == quant.id and b.serves(request.capability)]
             if not bindings:
                 reasons.append(f"feasibility: no engine binding for {model.id} {quant.id}")
                 continue
@@ -418,6 +434,7 @@ def plan(
                 if host_installed is not None and (model.id, quant.id) not in host_installed:
                     reasons.append(f"feasibility: {model.id} {quant.id} is not installed on {host.id}")
                     continue
+                cast_lora = host.kind == HostKind.LOCAL and model.lora_dir is not None and model.family in cast_lora_families
                 host_loras = installed_loras.get(host.id)
                 absent = [lora.id for lora in loras if host_loras is not None and lora.id not in host_loras]
                 if absent:
@@ -476,7 +493,8 @@ def plan(
                     f"cost: €{cost:.2f} on {host.id}" if cost is not None else f"cost: unknown on {host.id}",
                     _runtime_reason(steps_eta, measured, scale, params.frames, model.defaults.get("frames"), request.candidates),
                     switch_reason,
-                    *([_cast_reason(model, references)] if references else []),
+                    *([_cast_reason(model, references, undescribed)] if references else []),
+                    *([f"feasibility: the cast's trained LoRA fits {model.id}"] if cast_lora else []),
                 ]
                 route = Route(model_id=model.id, quant=quant.id, host_id=host.id, engine=binding.engine, reasons=route_reasons)
                 order = (model_index, quant_index, host_index)
@@ -495,6 +513,7 @@ def plan(
                         steps_eta,
                         held,
                         references > 0 and model.reference_images == 0,
+                        bool(cast_lora_families) and not cast_lora,
                     )
                 )
 
@@ -504,6 +523,7 @@ def plan(
         feasible,
         key=lambda c: (
             math.inf if c.cost is None else c.cost,
+            c.cast_lora_missing,
             c.cast_prompt_only,
             -c.preference,
             _STATUS_RANK[c.status],
@@ -525,6 +545,99 @@ def plan(
         best.params,
         best.load_seconds,
     )
+
+
+def plan_training(
+    request: JobRequest,
+    data_class: DataClass,
+    models: Sequence[ModelDescriptor],
+    hosts: Sequence[HostInfo],
+    workers: Sequence[WorkerInfo],
+    settings: Settings,
+    *,
+    installed: Mapping[str, Set[tuple[str, str]]],
+    references: int,
+) -> Plan:
+    """Route a `lora_training` job (#15): a model that offers it with `references` reference images of its cast entry
+    at least, the steps within its `max_steps`, a local host (a training runs where its result is kept: the LoRA is a
+    file of this computer's model store) with the quantization installed, and an online worker whose engine serves the
+    model's training binding. Training has no calibration yet, so the ETA is unknown; candidates rank by preference,
+    then registry order."""
+    if request.model is not None:
+        candidates_models = [m for m in models if m.id == request.model]
+        if not candidates_models:
+            return Plan(None, [f"feasibility: model {request.model} is not in the registry"])
+    else:
+        candidates_models = [m for m in models if Capability.LORA_TRAINING in m.capabilities]
+        if not candidates_models:
+            return Plan(None, ["feasibility: no registry model offers lora_training"])
+    reasons: list[str] = []
+    local_hosts = []
+    for index, host in enumerate(hosts):
+        if host.kind != HostKind.LOCAL:
+            reasons.append(f"policy: a LoRA is trained where it is kept, on the local host, so {host.id} is excluded")
+        elif not host_accepts(host, data_class):
+            reasons.append(f"policy: host {host.id} does not accept {data_class} data")
+        else:
+            local_hosts.append((index, host))
+    if not local_hosts:
+        return Plan(None, _unique([*reasons, f"policy: no local host accepts {data_class} data"]))
+    feasible: list[tuple[tuple[int, int, int, int], Route, JobParams]] = []
+    for model_index, model in enumerate(candidates_models):
+        spec = model.training
+        if Capability.LORA_TRAINING not in model.capabilities or spec is None:
+            reasons.append(f"feasibility: {model.id} does not offer lora_training")
+            continue
+        if geo_excluded(model.license.geo_exclusions, settings.country):
+            reasons.append(f"policy: the licence of {model.id} ({model.license.name}) excludes {settings.country}")
+            continue
+        if references < spec.min_images:
+            reasons.append(
+                f"feasibility: training {model.id} needs at least {spec.min_images} reference images, the entry has {references}"
+            )
+            continue
+        steps = request.training.steps if request.training is not None and request.training.steps is not None else spec.steps
+        if steps > spec.max_steps:
+            reasons.append(f"feasibility: {model.id} trains at most {spec.max_steps} steps")
+            continue
+        for quant_index, quant in enumerate(model.quantizations):
+            if request.quant is not None and quant.id != request.quant:
+                continue
+            bindings = [b for b in model.engines if b.quant == quant.id and b.serves(Capability.LORA_TRAINING)]
+            if not bindings:
+                reasons.append(f"feasibility: no training engine binding for {model.id} {quant.id}")
+                continue
+            for host_index, host in local_hosts:
+                host_installed = installed.get(host.id)
+                if host_installed is not None and (model.id, quant.id) not in host_installed:
+                    reasons.append(f"feasibility: {model.id} {quant.id} is not installed on {host.id}")
+                    continue
+                binding = next(
+                    (
+                        b
+                        for b in bindings
+                        if any(w.host_id == host.id and w.engine == b.engine and b.model_type in w.models for w in workers)
+                    ),
+                    None,
+                )
+                if binding is None:
+                    served = ", ".join(f"{b.engine} {b.model_type}" for b in bindings)
+                    reasons.append(f"feasibility: no online worker on {host.id} trains with {served}")
+                    continue
+                route_reasons = [
+                    f"policy: a LoRA is trained on the local host {host.id}, which accepts {data_class} data",
+                    f"policy: the licence of {model.id} allows {settings.country}",
+                    *([f"feasibility: {model.id} {quant.id} is installed on {host.id}"] if host_installed is not None else []),
+                    f"feasibility: {model.id} trains on the entry's {references} reference images, {steps} steps",
+                    f"feasibility: a worker on {host.id} trains with {binding.engine} {binding.model_type}",
+                    "runtime: unknown, training is not calibrated yet",
+                ]
+                route = Route(model_id=model.id, quant=quant.id, host_id=host.id, engine=binding.engine, reasons=route_reasons)
+                feasible.append(((-model.preference, model_index, quant_index, host_index), route, effective_params(request, model)))
+    if not feasible:
+        return Plan(None, _unique(reasons))
+    _, route, params = min(feasible, key=lambda item: item[0])
+    return Plan(route, list(route.reasons), None, 0.0, False, None, None, params)
 
 
 def _model_load(

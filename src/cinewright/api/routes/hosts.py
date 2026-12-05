@@ -139,8 +139,16 @@ def update_cast(patch: CastPatch, core: Core, cast_id: str = CAST_ID) -> CastSum
 @router.delete("/cast/{cast_id}", status_code=204, tags=["library"], operation_id="deleteCast")
 def delete_cast(core: Core, cast_id: str = CAST_ID) -> Response:
     """Delete an entry. Its consent record stays, marked revoked, as earlier outputs' provenance names it; its reference
-    images stay in the Library. Jobs queued before still run with it."""
+    images stay in the Library. Its trained LoRAs are deleted with their files (#15). Jobs queued before still run with
+    it, without its LoRAs."""
     core.delete_cast(cast_id)
+    return Response(status_code=204)
+
+
+@router.delete("/cast/{cast_id}/loras/{lora_id}", status_code=204, tags=["library"], operation_id="deleteCastLora")
+def delete_cast_lora(core: Core, cast_id: str = CAST_ID, lora_id: str = Path(pattern=r"^[0-9a-f]{32}$")) -> Response:
+    """Delete one trained LoRA of an entry with its file (#15); a queued job that applies it runs without it."""
+    core.delete_cast_lora(cast_id, lora_id)
     return Response(status_code=204)
 
 

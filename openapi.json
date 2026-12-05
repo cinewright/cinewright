@@ -1424,6 +1424,98 @@
         "title": "CastList",
         "type": "object"
       },
+      "CastLora": {
+        "additionalProperties": false,
+        "description": "A LoRA trained for a cast entry (#15) on this computer, for the models of one family.",
+        "properties": {
+          "cast_version": {
+            "description": "The entry's version it was trained on; a later change of the images does not retrain it",
+            "minimum": 1.0,
+            "title": "Cast Version",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "family": {
+            "description": "The `family` of the registry models it fits; a job with the entry applies it on those",
+            "title": "Family",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "images": {
+            "description": "Reference images it was trained on",
+            "title": "Images",
+            "type": "integer"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "model_id": {
+            "description": "The registry model it was trained on",
+            "maxLength": 80,
+            "pattern": "^[a-z0-9]+(?:-[a-z0-9.]+)*$",
+            "title": "Model Id",
+            "type": "string"
+          },
+          "models": {
+            "description": "The registry models of its family",
+            "items": {
+              "maxLength": 80,
+              "pattern": "^[a-z0-9]+(?:-[a-z0-9.]+)*$",
+              "type": "string"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "rank": {
+            "title": "Rank",
+            "type": "integer"
+          },
+          "sha256": {
+            "description": "Lowercase hex SHA-256",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size_bytes": {
+            "title": "Size Bytes",
+            "type": "integer"
+          },
+          "steps": {
+            "title": "Steps",
+            "type": "integer"
+          },
+          "weight": {
+            "description": "Weight a generation applies it at",
+            "title": "Weight",
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "family",
+          "model_id",
+          "sha256",
+          "size_bytes",
+          "steps",
+          "rank",
+          "images",
+          "cast_version",
+          "weight",
+          "job_id",
+          "created_at"
+        ],
+        "title": "CastLora",
+        "type": "object"
+      },
       "CastPatch": {
         "additionalProperties": false,
         "description": "Changes to a cast entry; each change counts its `version` up. The kind and the consent stay as created.",
@@ -1530,6 +1622,14 @@
           "kind": {
             "$ref": "#/components/schemas/CastKind"
           },
+          "loras": {
+            "description": "LoRAs trained for the entry (#15), newest first; a job applies the newest of the routed family",
+            "items": {
+              "$ref": "#/components/schemas/CastLora"
+            },
+            "title": "Loras",
+            "type": "array"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -1621,6 +1721,14 @@
       "EngineBinding": {
         "additionalProperties": false,
         "properties": {
+          "capabilities": {
+            "description": "The capabilities of the model this binding serves; empty: every capability of the model except `lora_training`, which a binding serves only when it names it (a trainer is another engine than the one that generates, #15)",
+            "items": {
+              "$ref": "#/components/schemas/Capability"
+            },
+            "title": "Capabilities",
+            "type": "array"
+          },
           "engine": {
             "description": "Engine id, a key of the engine pins (e.g. `wan2gp`); a model may name several engines, one binding each",
             "maxLength": 64,
@@ -3021,7 +3129,7 @@
             "$ref": "#/components/schemas/Capability"
           },
           "cast": {
-            "description": "Cast entries in the job (#14), each once: their descriptions join the prompt, their reference images go to a model that takes them (`reference_images`), the strictest of their data classes applies (a real person is `biometric`, so the job stays local), and the outputs' provenance names them. With a recipe, every step takes them",
+            "description": "Cast entries in the job (#14), each once: their descriptions join the prompt, their reference images go to a model that takes them (`reference_images`), the strictest of their data classes applies (a real person is `biometric`, so the job stays local), and the outputs' provenance names them. With a recipe, every step takes them. A `lora_training` job names exactly one entry: the one it trains a LoRA for (#15)",
             "items": {
               "description": "A cast entry's id (`GET /cast`)",
               "pattern": "^[0-9a-f]{32}$",
@@ -3030,6 +3138,12 @@
             "maxItems": 4,
             "title": "Cast",
             "type": "array"
+          },
+          "cast_loras": {
+            "default": true,
+            "description": "Apply the trained LoRA of each cast entry (#15) when the routed model is of its family; a model with one ranks before one without. false runs the cast without them",
+            "title": "Cast Loras",
+            "type": "boolean"
           },
           "count": {
             "default": 1,
@@ -3137,6 +3251,17 @@
               }
             ],
             "description": "Run a recipe (`GET /recipes`, #12): one job per step under one generation, a step waiting for the steps whose outputs it uses. `capability` is the recipe's and the request sends the inputs the recipe lists and no LoRAs; step i runs with seed + i. A model pin, its quantization and `params` other than `seed` apply to the output step where it sets none (#13); `count` above 1 only for a recipe of one step (a preset). `POST /jobs` returns the job of the recipe's output step, or the first variation's"
+          },
+          "training": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TrainingParams"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only for `lora_training` (#15): steps and rank; null takes the model's registry defaults. The job trains on every reference image of its one cast entry, with `prompt` as each image's caption, runs at batch priority on the local host, and its result is the entry's LoRA for the model's family (`CastSummary.loras`), not a Library asset"
           }
         },
         "required": [
@@ -4520,6 +4645,18 @@
             "title": "Media Type",
             "type": "string"
           },
+          "resolution": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "WIDTHxHEIGHT of the file as made, read from its header; it may differ from the requested `params.resolution` (an engine can follow an input image's aspect ratio). null for audio, unreadable files and records of earlier releases",
+            "title": "Resolution"
+          },
           "sha256": {
             "description": "Lowercase hex SHA-256",
             "pattern": "^[0-9a-f]{64}$",
@@ -4583,6 +4720,20 @@
           },
           "kind": {
             "$ref": "#/components/schemas/CastKind"
+          },
+          "lora": {
+            "anyOf": [
+              {
+                "description": "Lowercase hex SHA-256",
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The entry's trained LoRA (#15) the job applied (also in the output's `loras`); null when none",
+            "title": "Lora"
           },
           "name": {
             "title": "Name",
@@ -4676,6 +4827,20 @@
       "ProvenanceLora": {
         "additionalProperties": false,
         "properties": {
+          "cast_id": {
+            "anyOf": [
+              {
+                "description": "A cast entry's id (`GET /cast`)",
+                "pattern": "^[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The cast entry whose trained LoRA this is (#15); null for a registry LoRA",
+            "title": "Cast Id"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -5803,6 +5968,42 @@
         "title": "TierParams",
         "type": "object"
       },
+      "TrainingParams": {
+        "additionalProperties": false,
+        "description": "What a `lora_training` job (#15) trains; a field left null takes the model's registry `training` default.",
+        "properties": {
+          "rank": {
+            "anyOf": [
+              {
+                "description": "LoRA rank (network dimension)",
+                "maximum": 256.0,
+                "minimum": 2.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank"
+          },
+          "steps": {
+            "anyOf": [
+              {
+                "maximum": 20000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Training steps, at most the model's `max_steps`",
+            "title": "Steps"
+          }
+        },
+        "title": "TrainingParams",
+        "type": "object"
+      },
       "UpdateCheckResult": {
         "description": "Result of the last check for a newer stable release (#9).",
         "enum": [
@@ -6224,6 +6425,17 @@
             ],
             "description": "Benchmarks only: the worker stops the job this many seconds after it started it and fails it with code `time_limit`",
             "title": "Time Limit S"
+          },
+          "training": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkerTraining"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`lora_training` only (#15): what to train. The inputs are the cast entry's reference images (role `reference`), `prompt` is each image's caption, and the job uploads one output: the LoRA as a safetensors file"
           }
         },
         "required": [
@@ -6352,6 +6564,37 @@
           "health"
         ],
         "title": "WorkerRegistration",
+        "type": "object"
+      },
+      "WorkerTraining": {
+        "additionalProperties": false,
+        "description": "The resolved training of a `lora_training` job (#15).",
+        "properties": {
+          "rank": {
+            "description": "LoRA rank (network dimension)",
+            "maximum": 256.0,
+            "minimum": 2.0,
+            "title": "Rank",
+            "type": "integer"
+          },
+          "resolution": {
+            "pattern": "^\\d{2,5}x\\d{2,5}$",
+            "title": "Resolution",
+            "type": "string"
+          },
+          "steps": {
+            "maximum": 20000.0,
+            "minimum": 1.0,
+            "title": "Steps",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "steps",
+          "rank",
+          "resolution"
+        ],
+        "title": "WorkerTraining",
         "type": "object"
       }
     }
@@ -7933,7 +8176,7 @@
     },
     "/api/v1/cast/{cast_id}": {
       "delete": {
-        "description": "Delete an entry. Its consent record stays, marked revoked, as earlier outputs' provenance names it; its reference\nimages stay in the Library. Jobs queued before still run with it.",
+        "description": "Delete an entry. Its consent record stays, marked revoked, as earlier outputs' provenance names it; its reference\nimages stay in the Library. Its trained LoRAs are deleted with their files (#15). Jobs queued before still run with\nit, without its LoRAs.",
         "operationId": "deleteCast",
         "parameters": [
           {
@@ -8136,6 +8379,76 @@
           }
         },
         "summary": "Update Cast",
+        "tags": [
+          "library"
+        ]
+      }
+    },
+    "/api/v1/cast/{cast_id}/loras/{lora_id}": {
+      "delete": {
+        "description": "Delete one trained LoRA of an entry with its file (#15); a queued job that applies it runs without it.",
+        "operationId": "deleteCastLora",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cast_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{32}$",
+              "title": "Cast Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "lora_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{32}$",
+              "title": "Lora Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Implemented"
+          }
+        },
+        "summary": "Delete Cast Lora",
         "tags": [
           "library"
         ]

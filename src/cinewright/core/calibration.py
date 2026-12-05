@@ -77,7 +77,13 @@ class Benchmark:
 
     @property
     def needs_image(self) -> bool:
-        return self.capability in INPUT_CAPABILITIES
+        return self.capability in INPUT_CAPABILITIES or self.references > 0
+
+    @property
+    def references(self) -> int:
+        """Reference images the benchmark sends: a model that needs a cast's images (VACE, #14) gets the fixed image as
+        each of the fewest it takes, since its engine refuses the job without them."""
+        return self.model.reference_images_min
 
     @property
     def label(self) -> str:
@@ -86,7 +92,11 @@ class Benchmark:
 
     def request(self, start_image: str | None) -> JobRequest:
         """The job request: pinned to model and quantization, the benchmark's resolution and steps, batch priority."""
-        inputs = [JobInput(sha256=start_image, role=InputRole.START)] if self.needs_image and start_image else []
+        inputs = []
+        if start_image and self.capability in INPUT_CAPABILITIES:
+            inputs.append(JobInput(sha256=start_image, role=InputRole.START))
+        if start_image:
+            inputs += [JobInput(sha256=start_image, role=InputRole.REFERENCE)] * self.references
         return JobRequest(
             capability=self.capability,
             prompt=BENCHMARK_PROMPT,

@@ -235,7 +235,9 @@ def test_t2i_job_runs_end_to_end_with_the_mock_worker(live_core: LiveCore, mock_
     assert provenance.status_code == 200
     record = provenance.json()
     assert record["schema"] == "cinewright.provenance/1"
-    assert record["asset"] == {"sha256": sha256, "media_type": "image/png", "size_bytes": len(content.content)}
+    with Image.open(io.BytesIO(content.content)) as image:
+        made = f"{image.width}x{image.height}"
+    assert record["asset"] == {"sha256": sha256, "media_type": "image/png", "size_bytes": len(content.content), "resolution": made}
     assert record["seed"] == SEED
     assert record["prompt"] == PROMPT
     assert record["job_id"] == job_id

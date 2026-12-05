@@ -47,6 +47,7 @@ MVP_MODEL_TYPES = (
     "ltx2_22B_distilled_gguf_q6_k",
     "ltx2_22B_distilled_gguf_q8_0",
     "t2v_2_2",
+    "vace_14B_2_2",
     "i2v_2_2",
     "ti2v_2_2",
     "longcat_video",

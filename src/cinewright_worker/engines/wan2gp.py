@@ -299,6 +299,9 @@ def _input_settings(job: EngineJob) -> dict[str, Any]:
     settings: dict[str, Any] = {}
     if references:  # a cast's reference images (#14); Wan2GP infers the reference mode from `image_refs`
         settings["image_refs"] = references
+        # Kept as they are: Wan2GP's background removal (VACE's default) would load rembg's u2net model, which
+        # Cinewright does not install.
+        settings["remove_background_images_ref"] = 0
     if job.capability == "i2i":
         if references:
             raise EngineError("unsupported_input", "An i2i job takes no cast reference images, only the image to edit.")

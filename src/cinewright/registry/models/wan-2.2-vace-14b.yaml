@@ -1,0 +1,110 @@
+# Wan2.2 VACE 14B: the Wan2.1 VACE 14B module (Wan-AI) on the two Wan2.2 Text2video 14B experts, for clips that keep the
+# people and objects of reference images (cast, #14). Source of truth: Wan2GP defaults/vace_14B_2_2.json (URLs and URLs2
+# "t2v_2_2", modules "vace_14B") and defaults/vace_14B.json (the module files), plus models/wan/wan_handler.py
+# (vace_class: image_ref_choices "I" / "KI" / "FI", remove_background_images_ref 1) at the pinned commit
+# (38758d3c73366422efcf609abb63cab8385f3552). Wan2GP's own description: "only PARTIAL support of Vace 2.1 which is
+# currently used" (the 2.1 module on the 2.2 experts; there is no official VACE 2.2 module).
+#
+# Each quantization has three files: the high-noise and low-noise experts (the same files as wan-2.2-t2v-14b, stored
+# once) and the VACE module. The experts come from DeepBeepMeep/Wan2.2 at the revision of wan-2.2-t2v-14b, the module
+# from DeepBeepMeep/Wan2.1 at the revision of the shared component wan-2.1-shared. Module hashes and sizes: the Git LFS
+# pointer (oid sha256, size) at https://huggingface.co/DeepBeepMeep/Wan2.1/raw/<revision>/<file>, read on 2026-12-05.
+# Not listed: the *_quanto_mfp16_int8 files, which Wan2GP picks for int8 only on GPUs without bf16 support.
+# The shared engine files (text encoder, CLIP image encoder, VAEs) are those of Wan 2.2 14B, in `requires`.
+#
+# Not offered: VACE's control video, mask and positioned frames (guide_preprocessing, mask_preprocessing, "FI"), and
+# background removal of the reference images, which loads rembg's u2net model that Cinewright does not install (the
+# Wan2GP adapter sends remove_background_images_ref 0 with every cast reference).
+id: wan-2.2-vace-14b
+name: Wan2.2 VACE 14B
+vendor: Wan-AI
+family: Wan2.2
+# Wan2GP capability text_to_video with reference images ("I": people / objects). Without reference images it is
+# Wan2.2 Text2video 14B with an idle module, so it takes only jobs whose cast has at least one image.
+capabilities: [t2v]
+# Wan2GP sets no count limit for VACE reference images; each one adds a latent frame, so Cinewright sends at most four
+# (the most entries a job names, one cover image each).
+reference_images: 4
+reference_images_min: 1
+limits:
+  # Wan2GP resolution choices for a 1920x1088 pixel budget, VAE block size 16, 4K presets off (as Wan2.2 Text2video 14B).
+  resolutions: [
+    1920x1088, 1088x1920, 1440x1440, 1536x1024, 1024x1536, 1920x832, 832x1920, 2048x768, 1024x1792, 1088x1088,
+    1024x1024, 1280x720, 720x1280, 1600x400, 1280x544, 544x1280, 1104x832, 832x1104, 960x960, 960x544,
+    544x960, 832x624, 624x832, 720x720, 832x480, 480x832, 672x384, 384x672, 512x512, 576x320,
+    320x576, 448x448, 448x256, 256x448, 320x320,
+  ]
+  # Wan2GP frame slider maximum for sliding-window models (737); VACE is a sliding-window model.
+  max_frames: 737
+  # Wan2GP frames_minimum and frames_steps of VACE models (wan_handler, vace_class): frame counts are 17 + 4n.
+  min_frames: 17
+  frames_step: 4
+  fps: [16]
+  # 737 frames / 16 fps, rounded down.
+  max_duration_s: 46.0
+license:
+  # LICENSE.txt of Wan-AI/Wan2.1-VACE-14B (Apache License 2.0, read 2026-12-05) for the module; Hugging Face card of
+  # Wan-AI/Wan2.2-T2V-A14B (apache-2.0) for the experts, as wan-2.2-t2v-14b.
+  name: Apache-2.0
+  url: https://www.apache.org/licenses/LICENSE-2.0
+  commercial_use: true
+  geo_exclusions: []
+quantizations:
+  # Wan2GP picks the files by the transformer_quantization override that the Wan2GP adapter sets for each job:
+  # bf16 = the first URL of each list, int8 = the quanto bf16 int8 file.
+  - id: bf16
+    format: safetensors
+    files:
+      - name: wan2.2_text2video_14B_high_mbf16.safetensors
+        url: https://huggingface.co/DeepBeepMeep/Wan2.2/resolve/c3308829fe5145559c1dbd48e5ef1f23c367d4bc/wan2.2_text2video_14B_high_mbf16.safetensors
+        sha256: 1489651bfbf7d312b6133b692034652d89b46368422a05b4ff7b093216390cf3
+        size_bytes: 28948971991
+      - name: wan2.2_text2video_14B_low_mbf16.safetensors
+        url: https://huggingface.co/DeepBeepMeep/Wan2.2/resolve/c3308829fe5145559c1dbd48e5ef1f23c367d4bc/wan2.2_text2video_14B_low_mbf16.safetensors
+        sha256: f90952807523b8cb37156e6874540b838966e9af0ab2a21d617a3ca9ee29549c
+        size_bytes: 28948971991
+      - name: wan2.1_Vace_14B_module_mbf16.safetensors
+        url: https://huggingface.co/DeepBeepMeep/Wan2.1/resolve/378286d397e160409d4d453e0c9336d54780ac74/wan2.1_Vace_14B_module_mbf16.safetensors
+        sha256: efbdacd7739f04bc99d7a0592db75c075d84862082bd65448d6d885335f9a7fe
+        size_bytes: 6574287296
+  - id: int8
+    format: safetensors
+    files:
+      - name: wan2.2_text2video_14B_high_quanto_mbf16_int8.safetensors
+        url: https://huggingface.co/DeepBeepMeep/Wan2.2/resolve/c3308829fe5145559c1dbd48e5ef1f23c367d4bc/wan2.2_text2video_14B_high_quanto_mbf16_int8.safetensors
+        sha256: 84e863044fe98e8e380a9886e7fc762238c378e55f50b109bf6fd4dce78e3cd8
+        size_bytes: 14903022013
+      - name: wan2.2_text2video_14B_low_quanto_mbf16_int8.safetensors
+        url: https://huggingface.co/DeepBeepMeep/Wan2.2/resolve/c3308829fe5145559c1dbd48e5ef1f23c367d4bc/wan2.2_text2video_14B_low_quanto_mbf16_int8.safetensors
+        sha256: e2ab10059d3d2194db68c862858bf1f22b9347ca3ce0c1663ebcfa66c517d34c
+        size_bytes: 14903022013
+      - name: wan2.1_Vace_14B_module_quanto_mbf16_int8.safetensors
+        url: https://huggingface.co/DeepBeepMeep/Wan2.1/resolve/378286d397e160409d4d453e0c9336d54780ac74/wan2.1_Vace_14B_module_quanto_mbf16_int8.safetensors
+        sha256: 587987c73307671d68f8b2c55361ec9a8ce75da008f6dcdfe797476949fb592f
+        size_bytes: 3765098792
+requires: [wan-2.1-umt5, wan-2.1-shared]
+prompt_dialect:
+  style: natural
+  notes: Name the people and objects of the reference images and describe what they do, the setting, framing, light and camera movement.
+defaults:
+  # Wan2GP default settings for vace_14B_2_2: guidance_phases 2, guidance_scale 1, guidance2_scale 1, flow_shift 2,
+  # switch_threshold 875 stay Wan2GP's (not sent); steps, resolution and frames as Wan2.2 Text2video 14B.
+  steps: 30
+  resolution: 832x480
+  frames: 81
+  fps: 16
+# Quality tiers (#136) at the model's 16:9 aspect: balanced is the default above; draft also runs fewer steps.
+quality_tiers:
+  draft: {resolution: 672x384, steps: 20}
+  balanced: {resolution: 832x480}
+  best: {resolution: 1280x720}
+# The experts' repository; the module's URLs name DeepBeepMeep/Wan2.1 at its own revision (see the header).
+source:
+  provider: huggingface
+  repo: DeepBeepMeep/Wan2.2
+  revision: c3308829fe5145559c1dbd48e5ef1f23c367d4bc
+engines:
+  - {engine: wan2gp, model_type: vace_14B_2_2, quant: bf16}
+  - {engine: wan2gp, model_type: vace_14B_2_2, quant: int8}
+# Wan2GP LoRA folder of this model type: the family handler's get_lora_dir at the pinned commit (as Wan 2.2 T2V).
+lora_dir: wan
