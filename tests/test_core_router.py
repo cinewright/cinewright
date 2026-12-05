@@ -354,7 +354,8 @@ def test_every_tier_and_aspect_resolves_to_a_listed_resolution_and_the_native_as
             width, height = (int(n) for n in resolved.split("x"))
             assert abs(width / height - aspect.ratio) / aspect.ratio <= 0.08, (tier, aspect, resolved)
         assert aspect_resolution(model, base, None) == base
-    native = Aspect.SQUARE if model.id == "z-image-turbo" else Aspect.LANDSCAPE
+    width, height = (int(n) for n in model.tier_params(QualityTier.BALANCED)[0].split("x"))
+    native = Aspect.SQUARE if width == height else Aspect.LANDSCAPE
     assert [aspect_resolution(model, model.tier_params(t)[0], native) for t in QualityTier] == [
         model.tier_params(t)[0] for t in QualityTier
     ]
