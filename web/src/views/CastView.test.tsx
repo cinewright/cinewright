@@ -387,4 +387,97 @@ describe('CastView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Choose photos' }));
     expect(await screen.findByRole('heading', { name: 'Photos of Rook' })).toBeTruthy();
   });
+
+  it('guides an entry from variants over choosing and training to a test image', async () => {
+    window.localStorage.clear();
+    const ID = 'a'.repeat(32);
+    const submitted: Record<string, unknown>[] = [];
+    let references = [PHOTO];
+    const variantOutput = (n: number) => String(n).repeat(64);
+    const job = (id: string, outputs: string[]) => ({ id, state: 'succeeded', outputs, request: {}, created_at: CREATED, generation_id: id, client: 'web' });
+    const jobRoutes: Routes = {};
+    for (let n = 1; n <= 8; n += 1) jobRoutes[`GET /api/v1/jobs/variant-${n}`] = () => job(`variant-${n}`, [variantOutput(n)]);
+    renderView({
+      'GET /api/v1/cast': () => ({ items: [member({ references })] }),
+      'POST /api/v1/jobs': (body) => {
+        const request = body as Record<string, unknown>;
+        submitted.push(request);
+        const kind = request.capability === 'i2i' ? `variant-${submitted.length}` : request.capability === 'lora_training' ? 'training' : 'test';
+        return { id: kind };
+      },
+      ...jobRoutes,
+      [`PATCH /api/v1/cast/${ID}`]: (body) => {
+        references = (body as { references: string[] }).references;
+        return member({ references, version: 2 });
+      },
+      'POST /api/v1/estimate': () => ({
+        feasible: true,
+        route: { model_id: 'flux2-klein-4b', quant: 'base', host_id: 'local', engine: 'musubi_tuner', reasons: [] },
+        eta_seconds: 900,
+        reasons: [],
+      }),
+      'GET /api/v1/jobs/training': () => job('training', []),
+      'GET /api/v1/jobs/test': () => job('test', ['9'.repeat(64)]),
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Guide' }));
+    expect(window.location.hash).toBe(`#/cast?guided=${ID}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Make 8 variants' }));
+    await waitFor(() => expect(submitted).toHaveLength(8));
+    expect(submitted[0]).toMatchObject({ capability: 'i2i', inputs: [{ sha256: PHOTO, role: 'start' }], cast: [ID], cast_loras: false, data_class: 'private' });
+    expect(await screen.findByText('8 variants made')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Choose photos' }));
+    expect(await screen.findByRole('button', { name: `Photo ${PHOTO.slice(0, 8)}` })).toBeTruthy();
+    const keep = await screen.findByRole('button', { name: 'Variant 11111111' });
+    expect(keep.getAttribute('aria-pressed')).toBe('false');
+    const next = screen.getByRole('button', { name: /Use \d photos and continue/ });
+    expect(next.hasAttribute('disabled')).toBe(true); // one photo is too few
+    fireEvent.click(keep);
+    fireEvent.click(screen.getByRole('button', { name: 'Variant 22222222' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Variant 33333333' }));
+    expect(screen.getByText('4 chosen · training needs at least 4')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Use 4 photos and continue' }));
+    await waitFor(() => expect(references).toEqual([PHOTO, variantOutput(1), variantOutput(2), variantOutput(3)]));
+
+    expect(await screen.findByText(/Trains for flux2-klein-4b on the 4 reference photos, on this PC/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Start training' }));
+    await waitFor(() => expect(submitted.at(-1)).toMatchObject({ capability: 'lora_training', cast: [ID] }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Try it' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Make a test image' }));
+    await waitFor(() => expect(submitted.at(-1)).toMatchObject({ capability: 't2i', cast: [ID], cast_loras: true }));
+    expect(await screen.findByRole('img', { name: `Test image ${'9'.repeat(8)}` })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Continue in Create' }).getAttribute('href')).toBe(`#/create/image?cast=${ID}`);
+    expect(JSON.parse(window.localStorage.getItem(`cinewright.castWizard.${ID}`) ?? '{}')).toMatchObject({ step: 'test', training: 'training', test: 'test' });
+    fireEvent.click(screen.getByRole('button', { name: 'Finish' }));
+    expect(window.localStorage.getItem(`cinewright.castWizard.${ID}`)).toBeNull();
+  });
+
+  it('starts the guide with the new-entry form and continues with the saved entry', async () => {
+    window.localStorage.clear();
+    renderView({
+      'GET /api/v1/cast': () => ({ items: [] }),
+      'POST /api/v1/assets': () => ({ sha256: PHOTO, media_type: 'image/png', size_bytes: 4, data_class: 'private', created_at: CREATED, provenance: {} }),
+      'POST /api/v1/cast': () => member(),
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'New, guided' }));
+    expect(screen.getByRole('heading', { name: 'Guided: new cast member' })).toBeTruthy();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'Rook' } });
+    fireEvent.change(screen.getByLabelText('Photos'), { target: { files: [photo()] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(window.location.hash).toBe(`#/cast?guided=${'a'.repeat(32)}`));
+  });
+
+  it('resumes the guide where it was left', async () => {
+    window.localStorage.setItem(`cinewright.castWizard.${'a'.repeat(32)}`, JSON.stringify({ step: 'train', variants: [], training: null, test: null }));
+    window.location.hash = `#/cast?guided=${'a'.repeat(32)}`;
+    renderView({
+      'GET /api/v1/cast': () => ({ items: [member()] }),
+      'POST /api/v1/estimate': () => ({ feasible: false, reasons: ['feasibility: training flux2-klein-4b needs at least 4 reference photos of the entry; it has 1'] }),
+    });
+    expect(await screen.findByText('Training is not possible here yet')).toBeTruthy();
+    expect(screen.getByRole('listitem', { current: 'step' }).textContent).toBe('4. Train');
+    fireEvent.click(screen.getByRole('button', { name: 'Back to choosing' }));
+    expect(await screen.findByText('1 chosen · training needs at least 4')).toBeTruthy();
+    window.localStorage.clear();
+  });
 });

@@ -1394,3 +1394,51 @@ a.cw-btn {
 .cast-badge--reference {
   border-color: var(--accent-mark);
 }
+
+/* The guided cast member (#14, #15): the steps in a row, the current one marked. */
+.wizard-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--ink-muted, inherit);
+  font: var(--text-caption);
+}
+
+.wizard-steps > [aria-current='step'] {
+  color: var(--ink-strong);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: var(--accent-mark);
+  text-underline-offset: 4px;
+}
+
+.wizard-steps > .is-done {
+  color: var(--ink-strong);
+}
+
+/* A photo to choose is a button: a chosen one has an accent ring and a check mark. */
+button.asset__frame {
+  position: relative;
+  padding: 0;
+  border: 2px solid transparent;
+  background: none;
+  cursor: pointer;
+}
+
+button.asset__frame[aria-pressed='true'] {
+  border-color: var(--accent-mark);
+}
+
+button.asset__frame > .cast-pick {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--accent-mark);
+  color: var(--surface-100, #fff);
+}
