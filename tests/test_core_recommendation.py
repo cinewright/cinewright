@@ -185,9 +185,8 @@ def test_a_model_whose_licence_excludes_the_country_is_never_recommended(name):
 
     assert Z_IMAGE not in {c.model_id for c in rec.capabilities} | {i.model_id for i in rec.installs}
     if name != "no-gpu":
-        # t2i goes to the next model that offers it, LTX-2.3, which the video capabilities install anyway; on 32 GB of
-        # RAM no other t2i model is expected to run.
-        assert choices(rec)["t2i"][0] == (None if name == "rtx-8gb-ram-32gb" else LTX)
+        # t2i goes to the next model that offers it and fits: FLUX.2 Klein 4B, small enough for every one of these PCs.
+        assert choices(rec)["t2i"][0] == "flux2-klein-4b"
         assert run(name, excluded, country="US").capabilities[0].model_id == Z_IMAGE  # the exclusion is per country
 
 
