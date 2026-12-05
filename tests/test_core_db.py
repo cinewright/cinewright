@@ -28,6 +28,7 @@ def test_bundled_migrations_apply_once(tmp_path):
             "0011_model_loads",
             "0012_recipe_steps",
             "0013_worker_scorer",
+            "0014_last_frames",
         ]
         assert db.migrate() == []
         assert db.query_one("PRAGMA journal_mode")[0] == "wal"
@@ -107,6 +108,7 @@ def test_migration_0006_names_every_stored_input_as_the_start_input(tmp_path):
             "0011_model_loads",
             "0012_recipe_steps",
             "0013_worker_scorer",
+            "0014_last_frames",
         ]
         stored = {row["id"]: json.loads(row["request"]) for row in db.query("SELECT id, request FROM jobs")}
         assert stored["old"]["inputs"] == [{"sha256": "a" * 64, "role": "start"}, {"sha256": "b" * 64, "role": "start"}]
@@ -137,6 +139,7 @@ def test_migration_0008_indexes_the_prompts_of_existing_assets_and_keeps_the_ind
             "0011_model_loads",
             "0012_recipe_steps",
             "0013_worker_scorer",
+            "0014_last_frames",
         ]
         db.execute(insert, ("b" * 64, json.dumps({"prompt": "Red coupé at sunset"})))
         db.execute(insert, ("c" * 64, json.dumps({})))  # an upload has no prompt
