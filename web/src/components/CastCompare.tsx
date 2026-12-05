@@ -44,6 +44,7 @@ export function CastCompare({ name, items, anchors, start, state, onDecide, canD
   useEffect(() => {
     const dialog = ref.current;
     if (dialog && !dialog.open) dialog.showModal();
+    dialog?.focus(); // not the first button: Enter keeps the photo shown from the start
   }, []);
 
   // A photo is not compared with itself: with the cover shown, the next reference stands in.
@@ -58,7 +59,8 @@ export function CastCompare({ name, items, anchors, start, state, onDecide, canD
   };
 
   const onKey = (event: React.KeyboardEvent) => {
-    if (event.target instanceof HTMLButtonElement && (event.key === 'Enter' || event.key === ' ')) return;
+    // The action buttons do what they say on Enter and Space; elsewhere (the photos, the film strip, the switch) Enter keeps.
+    if (event.target instanceof HTMLElement && event.target.closest('[data-own-keys]')) return;
     if (event.key === 'ArrowRight') go(1);
     else if (event.key === 'ArrowLeft') go(-1);
     else if (event.key === 'Enter') decide(true);
@@ -71,7 +73,7 @@ export function CastCompare({ name, items, anchors, start, state, onDecide, canD
   const currentState = state(current);
   const droppable = !canDrop || canDrop(current);
   return (
-    <dialog ref={ref} className="compare" aria-label={`Compare photos of ${name}`} onClose={onClose} onKeyDown={onKey}>
+    <dialog ref={ref} tabIndex={-1} className="compare" aria-label={`Compare photos of ${name}`} onClose={onClose} onKeyDown={onKey}>
       <div className="compare__bar">
         <nav className="seg" aria-label="Compare with">
           <button type="button" aria-pressed={mode === 'cover'} onClick={() => setMode('cover')}>
@@ -84,7 +86,7 @@ export function CastCompare({ name, items, anchors, start, state, onDecide, canD
           </button>
         </nav>
         <span className="text-caption cw-muted">← → page · Enter keep · Delete drop · Esc close</span>
-        <button type="button" className="cw-btn cw-btn--ghost cw-btn--sm" aria-label="Close" onClick={() => ref.current?.close()}>
+        <button type="button" className="cw-btn cw-btn--ghost cw-btn--sm" aria-label="Close" data-own-keys onClick={() => ref.current?.close()}>
           <X strokeWidth={1.5} aria-hidden="true" />
         </button>
       </div>
@@ -124,7 +126,7 @@ export function CastCompare({ name, items, anchors, start, state, onDecide, canD
         </figure>
       </div>
 
-      <div className="compare__actions">
+      <div className="compare__actions" data-own-keys>
         <button type="button" className="cw-btn cw-btn--ghost" aria-label="Previous photo" disabled={index === 0} onClick={() => go(-1)}>
           <ChevronLeft strokeWidth={1.5} aria-hidden="true" />
         </button>

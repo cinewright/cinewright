@@ -503,19 +503,27 @@ describe('CastView', () => {
     expect(within(dialog).getByRole('img', { name: `Reference ${PHOTO.slice(0, 8)}` })).toBeTruthy(); // the cover
     expect(within(dialog).getByText('3 of 4 · Not decided')).toBeTruthy();
 
-    fireEvent.keyDown(dialog, { key: 'Enter' });
+    expect(document.activeElement).toBe(dialog); // focus on the dialog, not its first button: Enter keeps at once
+    fireEvent.keyDown(document.activeElement as Element, { key: 'Enter' });
     await waitFor(() => expect(patches).toEqual([{ references: [PHOTO, SECOND, SHOT] }]));
     expect(await within(dialog).findByText('4 of 4 · Not decided')).toBeTruthy(); // moved on
     fireEvent.keyDown(dialog, { key: 'Delete' }); // a shot that is not a reference is only marked
     expect(within(dialog).getByRole('button', { name: 'Photo 4: Dropped' })).toBeTruthy();
     expect(patches).toHaveLength(1);
+    const strip = within(dialog).getByRole('button', { name: 'Photo 4: Dropped' });
+    fireEvent.click(strip);
+    fireEvent.keyDown(strip, { key: 'Enter' }); // Enter on the film strip keeps the photo too
+    await waitFor(() => expect(patches[1]).toEqual({ references: [PHOTO, SECOND, SHOT, OTHER] }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Photo 4: Reference' }));
+    fireEvent.keyDown(dialog, { key: 'Delete' });
+    await waitFor(() => expect(patches[2]).toEqual({ references: [PHOTO, SECOND, SHOT] }));
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Photo 2: Reference' }));
     expect(within(dialog).getByRole('img', { name: `Candidate ${SECOND.slice(0, 8)}` })).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: 'All references' }));
     expect(within(dialog).getAllByRole('button', { name: /Compare with reference/ })).toHaveLength(2); // the others, not itself
     fireEvent.keyDown(dialog, { key: 'Delete' });
-    await waitFor(() => expect(patches[1]).toEqual({ references: [PHOTO, SHOT] }));
+    await waitFor(() => expect(patches[3]).toEqual({ references: [PHOTO, SHOT] }));
   });
 
   it('keeps the chosen photo size', async () => {

@@ -176,8 +176,9 @@ function Choose({
   return (
     <div className="stack stack--tight">
       <p className="cw-muted">
-        Pick the photos where {entry.name} looks right: same face, hair, clothes and colours. Leave out any that drift. They become the
-        reference photos; the others stay in the Library.
+        Pick the photos where {entry.name} looks right:{' '}
+        {entry.kind === 'person' || entry.kind === 'fictional' ? 'same face, hair, clothes and colours' : 'same shape, colours, markings and details'}. Leave
+        out any that drift. They become the reference photos; the others stay in the Library.
       </p>
       <div className="form-row">
         <GridSizeControl size={size} onChange={setSize} />
