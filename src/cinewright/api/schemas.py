@@ -1200,6 +1200,11 @@ class ProvenanceAsset(Contract):
     sha256: Sha256
     media_type: str
     size_bytes: int
+    resolution: str | None = Field(
+        default=None,
+        description="WIDTHxHEIGHT of the file as made, read from its header; it may differ from the requested `params.resolution` "
+        "(an engine can follow an input image's aspect ratio). null for audio, unreadable files and records of earlier releases",
+    )
 
 
 class ProvenanceModel(Contract):

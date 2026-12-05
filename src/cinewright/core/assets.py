@@ -176,11 +176,17 @@ def record_asset(
 
 
 def input_provenance(
-    sha256: str, media_type: str, size_bytes: int, created_at: datetime, client: ClientKind | None = None, agent: str | None = None
+    sha256: str,
+    media_type: str,
+    size_bytes: int,
+    created_at: datetime,
+    client: ClientKind | None = None,
+    agent: str | None = None,
+    resolution: str | None = None,
 ) -> Provenance:
     """Provenance of an uploaded input; it names the uploading client only when one declared itself (MCP), not for the web UI."""
     return Provenance(
-        asset=ProvenanceAsset(sha256=sha256, media_type=media_type, size_bytes=size_bytes),
+        asset=ProvenanceAsset(sha256=sha256, media_type=media_type, size_bytes=size_bytes, resolution=resolution),
         created_at=created_at,
         client=None if client is None else ProvenanceClient(kind=client, agent=agent if client == ClientKind.MCP else None),
     )

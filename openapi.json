@@ -4142,6 +4142,18 @@
             "title": "Media Type",
             "type": "string"
           },
+          "resolution": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "WIDTHxHEIGHT of the file as made, read from its header; it may differ from the requested `params.resolution` (an engine can follow an input image's aspect ratio). null for audio, unreadable files and records of earlier releases",
+            "title": "Resolution"
+          },
           "sha256": {
             "description": "Lowercase hex SHA-256",
             "pattern": "^[0-9a-f]{64}$",
