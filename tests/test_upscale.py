@@ -97,6 +97,10 @@ def test_the_bundled_upscalers_install_their_files_where_wan2gp_looks_them_up():
     paths = [file.path for file in plan_files(registry, "seedvr2-3b", "bf16", "int8")]
     names = ["SeedVR2_3B_bf16.safetensors", "SeedVR2_VAE_bf16.safetensors", "SeedVR2_pos_emb_bf16.safetensors"]
     assert paths == [f"SeedVR2/{name}" for name in names]
+    seedvr2_7b = registry.get("seedvr2-7b")
+    assert seedvr2_7b.upscaler and seedvr2_7b.engines[0].model_type == "seedvr2_7b"
+    paths = [file.path for file in plan_files(registry, "seedvr2-7b", "int8", "int8")]
+    assert paths == [f"SeedVR2/{name}" for name in ["SeedVR2_7B_int8_convrot.safetensors", *names[1:]]]
 
 
 # ---------------------------------------------------------------------- routing
