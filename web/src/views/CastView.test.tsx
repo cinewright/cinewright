@@ -480,4 +480,54 @@ describe('CastView', () => {
     expect(await screen.findByText('1 chosen · training needs at least 4')).toBeTruthy();
     window.localStorage.clear();
   });
+
+  it('compares photos side by side and keeps or drops them with the keyboard', async () => {
+    const SECOND = '1'.repeat(64);
+    const SHOT = '2'.repeat(64);
+    const OTHER = '3'.repeat(64);
+    const patches: unknown[] = [];
+    let references = [PHOTO, SECOND];
+    renderView({
+      'GET /api/v1/cast': () => ({ items: [member({ references })] }),
+      'GET /api/v1/assets': () => ({ items: [libraryItem({ sha256: SHOT }), libraryItem({ sha256: OTHER })], next_cursor: null }),
+      [`PATCH /api/v1/cast/${'a'.repeat(32)}`]: (body) => {
+        patches.push(body);
+        references = (body as { references: string[] }).references;
+        return member({ references, version: patches.length + 1 });
+      },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Photos · 2' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Compare shot 22222222' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Compare photos of Rook' });
+    expect(within(dialog).getByRole('img', { name: 'Candidate 22222222' })).toBeTruthy();
+    expect(within(dialog).getByRole('img', { name: `Reference ${PHOTO.slice(0, 8)}` })).toBeTruthy(); // the cover
+    expect(within(dialog).getByText('3 of 4 · Not decided')).toBeTruthy();
+
+    fireEvent.keyDown(dialog, { key: 'Enter' });
+    await waitFor(() => expect(patches).toEqual([{ references: [PHOTO, SECOND, SHOT] }]));
+    expect(await within(dialog).findByText('4 of 4 · Not decided')).toBeTruthy(); // moved on
+    fireEvent.keyDown(dialog, { key: 'Delete' }); // a shot that is not a reference is only marked
+    expect(within(dialog).getByRole('button', { name: 'Photo 4: Dropped' })).toBeTruthy();
+    expect(patches).toHaveLength(1);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Photo 2: Reference' }));
+    expect(within(dialog).getByRole('img', { name: `Candidate ${SECOND.slice(0, 8)}` })).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'All references' }));
+    expect(within(dialog).getAllByRole('button', { name: /Compare with reference/ })).toHaveLength(2); // the others, not itself
+    fireEvent.keyDown(dialog, { key: 'Delete' });
+    await waitFor(() => expect(patches[1]).toEqual({ references: [PHOTO, SHOT] }));
+  });
+
+  it('keeps the chosen photo size', async () => {
+    window.localStorage.clear();
+    renderView({
+      'GET /api/v1/cast': () => ({ items: [member()] }),
+      'GET /api/v1/assets': () => ({ items: [], next_cursor: null }),
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Photos · 1' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'large photos' }));
+    expect(screen.getByRole('list', { name: 'Reference photos' }).className).toContain('asset-grid--large');
+    expect(window.localStorage.getItem('cinewright.castGridSize')).toBe('large');
+    window.localStorage.clear();
+  });
 });

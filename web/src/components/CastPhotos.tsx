@@ -1,13 +1,15 @@
 // The photos of one cast entry (#14, #15): the reference photos models with reference images use and LoRA training trains
 // on, and below them the shots made with the entry, which the user can take over as references. Shots never count on
-// their own: whatever the Library shows under the entry, only the references here count.
+// their own: whatever the Library shows under the entry, only the references here count. A click on a photo, or
+// "Compare side by side", opens the large comparison, where photos are kept or dropped one after the other.
 
-import { ImagePlus, Star, Trash2, UserCheck } from 'lucide-react';
+import { Columns2, ImagePlus, Star, Trash2, UserCheck } from 'lucide-react';
 import { useRef, useState } from 'react';
 
 import { api, assetContentUrl, type CastSummary } from '../api/client';
 import { MAX_REFERENCES, asCover, isReference, photoCount, references, withoutReference, withReference } from '../lib/castPhotos';
 import { useApi } from '../lib/useApi';
+import { CastCompare, GridSizeControl, useGridSize, type PhotoState } from './CastCompare';
 import { ErrorBanner, RetryButton } from './Feedback';
 
 export function CastPhotos({ entry, onChanged, onClose }: { entry: CastSummary; onChanged: (entry: CastSummary) => void; onClose: () => void }) {
@@ -18,6 +20,26 @@ export function CastPhotos({ entry, onChanged, onClose }: { entry: CastSummary; 
   const photos = references(entry);
   const made = (shots.data?.items ?? []).filter((asset) => !isReference(entry, asset.sha256));
   const full = photos.length >= MAX_REFERENCES;
+  const [size, setSize] = useGridSize();
+  // The compare view pages through the photos as they were when it opened, so a decision does not move the others.
+  const [comparing, setComparing] = useState<{ items: string[]; start: string } | null>(null);
+  const [dropped, setDropped] = useState<Set<string>>(() => new Set());
+  const compare = (start: string) => setComparing({ items: [...photos, ...made.map((asset) => asset.sha256)], start });
+  const photoState = (sha256: string): PhotoState => (isReference(entry, sha256) ? 'chosen' : dropped.has(sha256) ? 'dropped' : 'open');
+  const decide = (sha256: string, keep: boolean) => {
+    if (keep) {
+      setDropped((current) => {
+        const next = new Set(current);
+        next.delete(sha256);
+        return next;
+      });
+      if (!isReference(entry, sha256)) save(withReference(entry, sha256));
+    } else if (isReference(entry, sha256)) {
+      save(withoutReference(entry, sha256));
+    } else {
+      setDropped((current) => new Set(current).add(sha256));
+    }
+  };
 
   const save = (next: string[] | null) => {
     if (!next) return;
@@ -45,6 +67,16 @@ export function CastPhotos({ entry, onChanged, onClose }: { entry: CastSummary; 
     <section className="panel stack" aria-label={`Photos of ${entry.name}`}>
       <div className="form-row">
         <h2 className="panel__title">Photos of {entry.name}</h2>
+        <GridSizeControl size={size} onChange={setSize} />
+        <button
+          type="button"
+          className="cw-btn cw-btn--secondary cw-btn--sm"
+          disabled={photos.length + made.length < 2}
+          onClick={() => compare(made[0]?.sha256 ?? photos[0] ?? '')}
+        >
+          <Columns2 strokeWidth={1.5} aria-hidden="true" />
+          Compare side by side
+        </button>
         <button type="button" className="cw-btn cw-btn--ghost cw-btn--sm" onClick={onClose}>
           Close
         </button>
@@ -56,12 +88,12 @@ export function CastPhotos({ entry, onChanged, onClose }: { entry: CastSummary; 
           These count: models that keep a look from photos use them, and a LoRA trains on them. Keep only photos where the subject looks the
           way it should, from different angles. The first is the cover.
         </p>
-        <ul className="asset-grid" aria-label="Reference photos">
+        <ul className={`asset-grid asset-grid--${size}`} aria-label="Reference photos">
           {photos.map((sha256, index) => (
             <li key={sha256} className="asset">
-              <span className="asset__frame">
+              <button type="button" className="asset__frame" aria-label={`Compare reference photo ${index + 1}`} onClick={() => compare(sha256)}>
                 <img src={assetContentUrl(sha256)} alt={`Reference photo ${index + 1}`} />
-              </span>
+              </button>
               <span className="form-row">
                 {index === 0 ? (
                   <span className="cast-badge">Cover</span>
@@ -117,12 +149,12 @@ export function CastPhotos({ entry, onChanged, onClose }: { entry: CastSummary; 
         {!shots.loading && !shots.error && made.length === 0 ? (
           <p className="text-caption cw-muted">No images made with {entry.name} yet. Pick it in Create to make some.</p>
         ) : null}
-        <ul className="asset-grid" aria-label={`Made with ${entry.name}`}>
+        <ul className={`asset-grid asset-grid--${size}`} aria-label={`Made with ${entry.name}`}>
           {made.map((asset) => (
-            <li key={asset.sha256} className="asset">
-              <span className="asset__frame">
+            <li key={asset.sha256} className={`asset${dropped.has(asset.sha256) ? ' asset--dropped' : ''}`}>
+              <button type="button" className="asset__frame" aria-label={`Compare shot ${asset.sha256.slice(0, 8)}`} onClick={() => compare(asset.sha256)}>
                 <img src={assetContentUrl(asset.sha256)} alt={`Shot ${asset.sha256.slice(0, 8)}`} />
-              </span>
+              </button>
               <button
                 type="button"
                 className="cw-btn cw-btn--secondary cw-btn--sm"
@@ -148,6 +180,20 @@ export function CastPhotos({ entry, onChanged, onClose }: { entry: CastSummary; 
         {busy ? ' · Saving' : ''}
       </p>
       {error ? <ErrorBanner title="The photos were not changed" error={error} /> : null}
+      {comparing ? (
+        <CastCompare
+          name={entry.name}
+          items={comparing.items}
+          anchors={photos}
+          start={comparing.start}
+          state={photoState}
+          onDecide={decide}
+          canDrop={(sha256) => !isReference(entry, sha256) || photos.length > 1}
+          summary={`${photoCount(photos.length)}${busy ? ' · Saving' : ''}`}
+          busy={busy}
+          onClose={() => setComparing(null)}
+        />
+      ) : null}
     </section>
   );
 }

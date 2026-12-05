@@ -2,13 +2,14 @@
 // requests as the manual way (Create with a start image and the entry, Photos, Train a LoRA, Create with the entry), so
 // nothing here bypasses the core's checks; the guide only puts them in order and keeps its place per entry.
 
-import { Check, Images, Sparkles, Wand2 } from 'lucide-react';
+import { Check, Columns2, Images, Sparkles, Wand2 } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 import { api, assetContentUrl, isAbort, type CastSummary, type Estimate, type Job } from '../api/client';
 import { photoCount, references, trainingRequest } from '../lib/castPhotos';
 import { ANGLES, FRESH, MIN_TRAINING_PHOTOS, STEPS, loadWizard, saveWizard, testRequest, variantRequest, type WizardState } from '../lib/castWizard';
 import { formatDuration } from '../lib/format';
+import { CastCompare, GridSizeControl, useGridSize, type PhotoState } from './CastCompare';
 import { ErrorBanner } from './Feedback';
 import { isTerminal } from './JobRow';
 
@@ -146,8 +147,26 @@ function Choose({
   const [chosen, setChosen] = useState<Set<string>>(() => new Set(photos));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
+  const [dropped, setDropped] = useState<Set<string>>(() => new Set());
+  const [size, setSize] = useGridSize();
+  const [comparing, setComparing] = useState<{ items: string[]; start: string } | null>(null);
   const count = chosen.size;
   const enough = count >= MIN_TRAINING_PHOTOS;
+  const photoState = (sha256: string): PhotoState => (chosen.has(sha256) ? 'chosen' : dropped.has(sha256) ? 'dropped' : 'open');
+  const decide = (sha256: string, keep: boolean) => {
+    setChosen((current) => {
+      const next = new Set(current);
+      if (keep) next.add(sha256);
+      else next.delete(sha256);
+      return next;
+    });
+    setDropped((current) => {
+      const next = new Set(current);
+      if (keep) next.delete(sha256);
+      else next.add(sha256);
+      return next;
+    });
+  };
 
   const toggle = (sha256: string) =>
     setChosen((current) => {
@@ -177,13 +196,33 @@ function Choose({
         Pick the photos where {entry.name} looks right: same face, hair, clothes and colours. Leave out any that drift. They become the
         reference photos; the others stay in the Library.
       </p>
-      <ul className="asset-grid" aria-label="Photos to choose from">
+      <div className="form-row">
+        <GridSizeControl size={size} onChange={setSize} />
+        <button
+          type="button"
+          className="cw-btn cw-btn--secondary cw-btn--sm"
+          disabled={candidates.length < 2}
+          onClick={() => setComparing({ items: candidates, start: candidates.find((sha256) => !photos.includes(sha256)) ?? candidates[0] ?? '' })}
+        >
+          <Columns2 strokeWidth={1.5} aria-hidden="true" />
+          Compare side by side
+        </button>
+        <span className="text-caption cw-muted">Double-click a photo to compare it large with the cover.</span>
+      </div>
+      <ul className={`asset-grid asset-grid--${size}`} aria-label="Photos to choose from">
         {candidates.map((sha256) => {
           const original = photos.includes(sha256);
           const label = original ? `Photo ${sha256.slice(0, 8)}` : `Variant ${sha256.slice(0, 8)}`;
           return (
             <li key={sha256} className="asset">
-              <button type="button" className="asset__frame" aria-pressed={chosen.has(sha256)} aria-label={label} onClick={() => toggle(sha256)}>
+              <button
+                type="button"
+                className="asset__frame"
+                aria-pressed={chosen.has(sha256)}
+                aria-label={label}
+                onClick={() => toggle(sha256)}
+                onDoubleClick={() => setComparing({ items: candidates, start: sha256 })}
+              >
                 <img src={assetContentUrl(sha256)} alt="" />
                 {chosen.has(sha256) ? <Check className="cast-pick" strokeWidth={2} aria-hidden="true" /> : null}
               </button>
@@ -209,6 +248,18 @@ function Choose({
         </button>
       </div>
       {error ? <ErrorBanner title="The photos were not saved" error={error} /> : null}
+      {comparing ? (
+        <CastCompare
+          name={entry.name}
+          items={comparing.items}
+          anchors={photos}
+          start={comparing.start}
+          state={photoState}
+          onDecide={decide}
+          summary={`${count} chosen · training needs at least ${MIN_TRAINING_PHOTOS}`}
+          onClose={() => setComparing(null)}
+        />
+      ) : null}
     </div>
   );
 }
