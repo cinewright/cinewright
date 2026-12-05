@@ -184,8 +184,8 @@ def test_a_t2i_job_pinned_to_ltx_runs_in_image_mode_and_returns_a_jpeg(served, t
 
 
 def test_an_i2i_request_is_refused_before_it_reaches_wan2gp(served, tmp_path, monkeypatch):
-    # LTX-2.3 cannot edit an image (its image mode takes one only as an IC-LoRA's Control Image), and the edit model that
-    # offers i2i is not installed, so the router refuses the request while LTX-2.3 is installed and served.
+    # LTX-2.3 cannot edit an image (its image mode takes one only as an IC-LoRA's Control Image), and the edit models that
+    # offer i2i are not installed, so the router refuses the request while LTX-2.3 is installed and served.
     core = served
     with wan2gp_worker(core, tmp_path, monkeypatch, "int8") as sessions:
         image = core.add_asset(stage(core, PNG), "image/png", DataClass.PRIVATE).sha256
@@ -198,6 +198,8 @@ def test_an_i2i_request_is_refused_before_it_reaches_wan2gp(served, tmp_path, mo
 
         assert core.estimate(pinned).reasons == [f"feasibility: {LTX} does not offer i2i"]
         assert core.estimate(unpinned).reasons == [
+            "feasibility: flux2-klein-4b bf16 is not installed on local",
+            "feasibility: flux2-klein-4b int8 is not installed on local",
             f"feasibility: {QWEN_EDIT} bf16 is not installed on local",
             f"feasibility: {QWEN_EDIT} int8 is not installed on local",
         ]

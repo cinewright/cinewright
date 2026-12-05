@@ -325,8 +325,9 @@ class License(Contract):
 
 
 REGISTRY_FILE_HOSTS = {"huggingface": "huggingface.co", "civitai": "civitai.com"}
-# Weights are safetensors or GGUF; companion files are non-executable JSON, text or SentencePiece models.
-SHARED_FILE_EXTENSIONS = frozenset({".safetensors", ".gguf", ".json", ".txt", ".model"})
+# Weights are safetensors or GGUF; companion files are non-executable JSON, text or SentencePiece models, or Jinja chat
+# templates (`chat_template.jinja`), which transformers renders in its sandboxed Jinja environment, never as Python.
+SHARED_FILE_EXTENSIONS = frozenset({".safetensors", ".gguf", ".json", ".txt", ".model", ".jinja"})
 # One path segment. No trailing `.`: Windows drops it, so `enc.` and `enc` would be one folder.
 # `_check_path_parts` also refuses Windows device names, which the pattern cannot express.
 _PATH_PART = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?"

@@ -254,7 +254,7 @@ def duplicate_last(name: str):
 HF_HOST = r"files of a huggingface source download from https://huggingface\.co"
 CIVITAI_HOST = r"files of a civitai source download from https://civitai\.com"
 EXPECTED_URL = r"Value error, \S+: expected https://huggingface\.co/test/shared/resolve/"
-EXTENSION = r"files\.0\.name\s+Value error, \S+: only \.gguf, \.json, \.model, \.safetensors, \.txt files are allowed"
+EXTENSION = r"files\.0\.name\s+Value error, \S+: only \.gguf, \.jinja, \.json, \.model, \.safetensors, \.txt files are allowed"
 SUBFOLDER = r"files\.0\.subfolder\s+String should match pattern"
 
 

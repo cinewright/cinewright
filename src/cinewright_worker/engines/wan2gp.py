@@ -115,7 +115,7 @@ IMAGE_CAPABILITIES = frozenset({"t2i", "i2i"})  # jobs that return one still ima
 # prompt says. Their handler's `image_ref_choices` offer "KI" at the pinned commit: the first reference image is the
 # main subject or scene, which the edit keeps, and any further ones are people or objects. Other model types take no
 # image to edit in image mode (LTX-2.3's only image input there is an IC-LoRA's Control Image), so they refuse i2i.
-EDIT_MODEL_TYPES = frozenset({"qwen_image_edit_plus2_20B"})
+EDIT_MODEL_TYPES = frozenset({"qwen_image_edit_plus2_20B", "flux2_klein_4b"})
 EDIT_REFERENCE_MODE = "KI"
 # Wan2GP's `transformer_quantization_choices` at the pinned commit; `submit` reads the live list from wgp.
 TRANSFORMER_QUANTIZATIONS = ("int8", "fp8", "bf16")

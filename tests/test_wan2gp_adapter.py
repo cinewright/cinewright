@@ -104,6 +104,8 @@ MODEL_DEFAULTS = {
     "ltx2_22B_distilled_gguf_q6_k": {"guidance_phases": 2},
     # models/qwen/qwen_handler.py update_default_settings: no reference mode until the user picks one.
     "qwen_image_edit_plus2_20B": {"guidance_scale": 4, "sample_solver": "default", "video_prompt_type": "", "image_mode": 1},
+    # models/flux/flux_handler.py update_default_settings for FLUX.2 Klein.
+    "flux2_klein_4b": {"image_mode": 1, "embedded_guidance_scale": 1.0, "num_inference_steps": 4},
 }
 MODEL_DEFS = [
     {"model_type": "z_image", "name": "Z-Image Turbo 6B", "metadata": {"main_output": ["image"], "outputs": ["image"]}},
@@ -165,6 +167,15 @@ WGP_DEFS: dict[str, dict[str, Any]] = {
         ],
         "text_encoder_URLs": ["Qwen2.5-VL-7B-Instruct_bf16.safetensors", "Qwen2.5-VL-7B-Instruct_quanto_bf16_int8.safetensors"],
         "text_encoder_folder": "Qwen2.5-VL-7B-Instruct",
+        "VAE_URLs": [],
+    },
+    "flux2_klein_4b": {
+        "URLs": [
+            f"{HF}/Flux2/resolve/main/flux-2-klein-4b.safetensors",
+            f"{HF}/Flux2/resolve/main/flux-2-klein-4b_quanto_bf16_int8.safetensors",
+        ],
+        "text_encoder_URLs": ["qwen3_bf16.safetensors", "qwen3_quanto_bf16_int8.safetensors"],
+        "text_encoder_folder": "Qwen3",
         "VAE_URLs": [],
     },
     "i2v_2_2": {
@@ -1233,12 +1244,13 @@ def test_an_i2i_job_is_refused_before_it_reaches_wan2gp(fake_api, tmp_path, inpu
 QWEN_EDIT = "qwen_image_edit_plus2_20B"
 
 
-def test_an_i2i_job_on_an_edit_model_sends_its_image_as_the_main_reference(fake_api, tmp_path):
-    adapter = checkout(tmp_path, (QWEN_EDIT, "int8"))
+@pytest.mark.parametrize("model_type", [QWEN_EDIT, "flux2_klein_4b"])
+def test_an_i2i_job_on_an_edit_model_sends_its_image_as_the_main_reference(fake_api, tmp_path, model_type):
+    adapter = checkout(tmp_path, (model_type, "int8"))
     image = tmp_path / "photo.png"
     image.write_bytes(render_png(5, 4, 4))
     params = {"resolution": "1024x1024", "steps": 30, "frames": 121, "fps": 24}
-    job = make_job(tmp_path / "job", QWEN_EDIT, (str(image),), capability="i2i", quant="int8", **params)
+    job = make_job(tmp_path / "job", model_type, (str(image),), capability="i2i", quant="int8", **params)
     (tmp_path / "job").mkdir()
 
     engine_job_id = adapter.submit(job)
@@ -1637,3 +1649,9 @@ def test_wan2gp_live_probe(tmp_path):
     assert result["health"]["engine_version"]
     assert {"ltx2_22B_distilled", "i2v_2_2", "t2v_2_2", "z_image"} <= set(result["mvp"])
     assert (tmp_path / "data" / "engines" / "wan2gp" / "wgp_config.json").exists()
+
+
+def test_a_t2i_job_on_flux2_klein_runs_in_image_mode_without_reference_images(tmp_path):
+    settings = build_settings(defaults_of("flux2_klein_4b"), make_job(tmp_path, "flux2_klein_4b", capability="t2i", steps=4))
+    assert (settings["image_mode"], settings["num_inference_steps"], settings["video_prompt_type"]) == (1, 4, "")
+    assert "image_refs" not in settings

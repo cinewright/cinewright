@@ -127,6 +127,7 @@ def test_benchmarks_run_the_fixed_steps_or_the_model_s_locked_schedule():
         "longcat-video": BENCHMARK_STEPS,
         "z-image-turbo": BENCHMARK_STEPS,
         "qwen-image-edit-2511": BENCHMARK_STEPS,
+        "flux2-klein-4b": BENCHMARK_STEPS,
     }
     z_image = registry.get("z-image-turbo").model_copy(update={"defaults": {"steps": 2}})
     assert benchmark_steps(z_image) == 2  # a model whose default is smaller keeps it

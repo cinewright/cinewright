@@ -450,7 +450,7 @@ def test_t2i_with_every_mvp_model_installed_prefers_z_image_turbo():
     result = run(request(), workers=[worker(models=tuple(served))], installed=installed, models=models)
     assert result.route.model_id == "z-image-turbo"
     candidates = {m.id for m in models if "t2i" in m.capabilities}
-    assert candidates == {"ltx-2.3-distilled-22b", "wan-2.2-t2v-14b", "z-image-turbo"}
+    assert candidates == {"ltx-2.3-distilled-22b", "wan-2.2-t2v-14b", "z-image-turbo", "flux2-klein-4b"}
 
 
 # ---------------------------------------------------------------- model switches (#170)
