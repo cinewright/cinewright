@@ -42,6 +42,7 @@ from pydantic import ValidationError
 from cinewright import __version__
 from cinewright.api.schemas import (
     API_PREFIX,
+    MAX_CANDIDATES,
     MAX_VARIATIONS,
     Agent,
     AgentCreate,
@@ -542,6 +543,7 @@ class Core:
                     engine=row["engine"],
                     models=frozenset(json.loads(row["models"])),
                     loaded=(loaded.engine_model, loaded.quant) if loaded is not None else None,
+                    scorer=row["scorer"],
                 )
             )
         return workers
@@ -1803,13 +1805,15 @@ class Core:
     def _queue_job(self, request: JobRequest, client: ClientKind, agent: str | None) -> list[str]:
         """Route the request and store one job per variation under one generation id; returns the job ids in order.
 
-        Variation `i` runs with the resolved seed plus `i`; a random seed leaves room for the increments below 2**31.
+        Variation `i` runs with the resolved seed plus `i`, its candidates (#16) with that seed plus `4 * k`
+        (`candidate_seeds`); a random seed leaves room for the increments below 2**31.
         """
         plan, data_class = self._plan(request)
         if plan.route is None:
             raise Infeasible("No model and host can run this request; the reasons list each candidate.", plan.reasons)
         model = self._require_model(plan.route.model_id)
-        base_seed = request.params.seed if request.params.seed is not None else secrets.randbelow(2**31 - MAX_VARIATIONS)
+        room = MAX_VARIATIONS * MAX_CANDIDATES
+        base_seed = request.params.seed if request.params.seed is not None else secrets.randbelow(2**31 - room)
         router.effective_params(request, model, base_seed)  # registry defaults must form valid parameters before queueing
         generation_id = uuid4().hex
         job_ids = [generation_id if variation == 0 else uuid4().hex for variation in range(request.count)]
@@ -2474,8 +2478,8 @@ class Core:
         worker_id = uuid4().hex
         now = to_iso(self.clock())
         self.db.execute(
-            "INSERT INTO workers (id, host_id, engine, engine_version, models, health, token_hash, registered_at, last_seen_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO workers (id, host_id, engine, engine_version, models, health, token_hash, registered_at, last_seen_at, scorer) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 worker_id,
                 registration.host_id,
@@ -2486,6 +2490,7 @@ class Core:
                 _token_hash(token),
                 now,
                 now,
+                registration.scorer,
             ),
         )
         log.info("Worker %s registered for %s on %s", worker_id, registration.engine, registration.host_id)
@@ -2721,6 +2726,7 @@ class Core:
             seed=row["seed"],
             kind=JobKind(row["kind"]),
             time_limit_s=calibration.BENCHMARK_TIME_LIMIT_S if row["kind"] == JobKind.BENCHMARK.value else None,
+            candidate_seeds=candidate_seeds(row["seed"], request.candidates),
         )
 
     @staticmethod
@@ -2840,6 +2846,7 @@ class Core:
             row = self._active_job(tx.conn, worker_id, job_id, completion.lease_id)
             request = JobRequest.model_validate_json(row["request"])
             route = Route.model_validate_json(row["route"])
+            seed = kept_seed(row["seed"], request.candidates, completion.candidate)
             model = self.registry.get(route.model_id)
             files = self._model_files(model, route, variant)
             loras = [ProvenanceLora(name=lora.name, sha256=item.sha256, weight=item.weight) for lora, item in self._job_loras(request)]
@@ -2847,7 +2854,7 @@ class Core:
             references = self._job_references(entries, model)
             params = None
             if model is not None:
-                effective = router.effective_params(request, model, row["seed"])
+                effective = router.effective_params(request, model, seed)
                 params = provenance_params(effective, request.capability, completion.accepted_extra, request.quality, request.aspect)
             worker = self._worker_record(tx.conn, worker_id)
             host = tx.conn.execute("SELECT * FROM hosts WHERE id = ?", (route.host_id,)).fetchone()
@@ -2879,7 +2886,7 @@ class Core:
                     cast=entries,
                     references=references,
                     engine_version=completion.engine_version or worker.engine_version,
-                    seed=row["seed"],
+                    seed=seed,
                     host=host,
                     gpu=self._gpu_name(route.host_id),
                     client=ClientKind(row["client"]),
@@ -3031,6 +3038,26 @@ def _fts_match(text: str) -> str | None:
     """An FTS5 query that finds prompts holding every word of `text` (each as a prefix); None for text without words."""
     words = re.findall(r"\w+", text)
     return " AND ".join(f'"{word}"*' for word in words[:20]) if words else None
+
+
+def candidate_seeds(seed: int, candidates: int) -> list[int]:
+    """The seeds of a job's quality-loop candidates (#16): the job's seed plus `MAX_VARIATIONS * k`; empty for one candidate.
+
+    The stride keeps candidates of one variation clear of the other variations' seeds (variation `i` runs with seed + `i`).
+    """
+    return [seed + MAX_VARIATIONS * k for k in range(candidates)] if candidates > 1 else []
+
+
+def kept_seed(seed: int, candidates: int, candidate: int | None) -> int:
+    """The seed of the candidate a completion kept; refuses a completion that names none, or one the job did not run."""
+    if candidates <= 1:
+        if candidate not in (None, 0):
+            raise Invalid("This job generated one candidate, so its completion names no other candidate.")
+        return seed
+    if candidate is None or candidate >= candidates:
+        last = candidates - 1
+        raise Invalid(f"This job generated {candidates} candidates; its completion names the kept one by its index (0 to {last}).")
+    return candidate_seeds(seed, candidates)[candidate]
 
 
 def _refuse_benchmark_output(row: sqlite3.Row) -> None:

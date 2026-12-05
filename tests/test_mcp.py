@@ -207,9 +207,20 @@ async def test_each_tool_calls_its_api_route(api):
         "quality": "balanced",
         "loras": [],
         "count": 1,
+        "candidates": 1,
         "cast": [],
     } | {"params": {**REQUEST["params"], "extra": {}}}
     assert CLIENT_HEADER not in api.requests[1].headers  # only submit creates jobs
+
+
+@pytest.mark.anyio
+async def test_submit_passes_the_quality_loop_option_on(api):
+    # #16: the number of candidates reaches `POST /jobs` unchanged; the MCP server adds no logic of its own.
+    app = make_app(api)
+    await call(app, "submit", {"request": {**REQUEST, "candidates": 4}})
+    sent = api.requests[0]
+    assert (sent.method, sent.url.path) == ("POST", "/api/v1/jobs")
+    assert json.loads(sent.content)["candidates"] == 4
 
 
 @pytest.mark.anyio
