@@ -64,7 +64,7 @@ def list_assets(
     data_class: DataClass | None = Query(default=None),
     favourite: bool = Query(default=False, description="Only favourites"),
     preset: str | None = Query(default=None, max_length=80, description="A preset's (or recipe's) id: the assets made with it (#13)"),
-    cast: str | None = Query(default=None, max_length=80, description="Phase 2: no asset names a cast member yet, so the list is empty"),
+    cast: str | None = Query(default=None, max_length=80, description="A cast entry's id: its photos and the assets made with it (#14)"),
 ) -> AssetList:
     """The Library, newest first, narrowed by the filters (all must hold), with the whole Library's totals."""
     query = LibraryQuery(text=q, media=media, made_by=made_by, data_class=data_class, favourite=favourite, preset=preset, cast=cast)

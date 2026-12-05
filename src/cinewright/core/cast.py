@@ -129,6 +129,12 @@ def _set_references(conn: sqlite3.Connection, cast_id: str, references: Sequence
             raise Invalid(f"Reference image {sha256} does not exist; upload it first.")
         if not row["media_type"].startswith("image/"):
             raise Invalid(f"Asset {sha256} is no image ({row['media_type']}); a cast entry takes reference images only.")
+        if row["data_class"] == DataClass.BIOMETRIC.value and data_class != DataClass.BIOMETRIC:
+            # A biometric image (a real person's likeness, e.g. a shot made with a person's entry) stays on this PC: an entry
+            # of another kind would carry it into jobs that may route to remote hosts, and would skip the consent record.
+            raise Invalid(
+                f"Reference image {sha256} is biometric (a real person's likeness); only a person's entry, with their consent, may use it."
+            )
         tighter = strictest([DataClass(row["data_class"]), data_class])
         conn.execute("UPDATE assets SET data_class = ? WHERE sha256 = ?", (tighter.value, sha256))
     conn.execute("DELETE FROM cast_references WHERE cast_id = ?", (cast_id,))

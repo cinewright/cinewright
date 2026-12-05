@@ -282,7 +282,7 @@ export const api = {
   /** A page of the Library, newest first; `filters` narrow it (#141: prompt words, media, favourites). */
   assets: (cursor?: string, signal?: AbortSignal, filters: LibraryFilters = {}) =>
     request<Schemas['AssetList']>('GET', '/api/v1/assets', {
-      query: { cursor, limit: PAGE, q: filters.q || undefined, media: filters.media, favourite: filters.favourite ? 'true' : undefined },
+      query: { cursor, limit: PAGE, q: filters.q || undefined, media: filters.media, favourite: filters.favourite ? 'true' : undefined, cast: filters.cast },
       signal,
     }),
   /** Mark or unmark an asset as a favourite. */
@@ -350,6 +350,8 @@ export interface LibraryFilters {
   q?: string;
   media?: Schemas['MediaKind'];
   favourite?: boolean;
+  /** A cast entry's id: its reference images and the assets made with it. */
+  cast?: string;
 }
 /** A recipe's or preset's file, to share it (an export, #13). */
 export const recipeFileUrl = (recipeId: string, version: number) =>

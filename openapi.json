@@ -7107,7 +7107,7 @@
             }
           },
           {
-            "description": "Phase 2: no asset names a cast member yet, so the list is empty",
+            "description": "A cast entry's id: its photos and the assets made with it (#14)",
             "in": "query",
             "name": "cast",
             "required": false,
@@ -7121,7 +7121,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Phase 2: no asset names a cast member yet, so the list is empty",
+              "description": "A cast entry's id: its photos and the assets made with it (#14)",
               "title": "Cast"
             }
           }

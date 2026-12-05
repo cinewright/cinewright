@@ -3,8 +3,10 @@
 // the first page, and selecting a card replaces the hash, so links and clicks take one path.
 // Delete asks first, as the design requires for deletions; a deleted asset leaves the list and the selection, and keyboard
 // focus moves to the card next to it.
+// `#/library?cast=<id>` opens the Library filtered to a cast entry (its photos and the shots made with it), and an image or a
+// clip starts a new cast entry (#14): the Cast view takes the item, for a clip the frame at the player's current time.
 
-import { FastForward, Maximize2, Play, RefreshCw, Star, Trash2 } from 'lucide-react';
+import { FastForward, Maximize2, Play, RefreshCw, Star, Trash2, UserPlus } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { api, ApiError, isSha256, type Asset, type LibraryFilters, type Schemas } from '../api/client';
@@ -18,6 +20,7 @@ import { canEnlarge, MediaLightbox } from '../components/MediaLightbox';
 import { ProvenancePanel } from '../components/ProvenancePanel';
 import { UpscaleAction, upscaleFactors } from '../components/UpscaleAction';
 import { formatBytes, formatTimestamp, shortHash } from '../lib/format';
+import { frameTime } from '../lib/frame';
 import { hashQuery, replaceHash, useHashSegments } from '../lib/route';
 import { useApi } from '../lib/useApi';
 
@@ -48,6 +51,19 @@ function linkedAsset(segments: string[]): string | null {
 /** Select an asset, or none, by replacing the hash; the hash change selects it. */
 function select(sha256: string | null): void {
   replaceHash(sha256 ? `#/library/${sha256}` : '#/library');
+}
+
+/** Opens the Cast view with a new entry from `asset`; a clip passes the time its player in the detail pane shows. */
+function newCastMember(asset: Asset): void {
+  let link = `#/cast?from=${asset.sha256}`;
+  if (asset.media_type.startsWith('video/')) {
+    const player = document.querySelector<HTMLVideoElement>('.library__detail video');
+    if (player) {
+      player.pause();
+      if (player.currentTime > 0) link += `&t=${frameTime(player.currentTime)}`;
+    }
+  }
+  window.location.hash = link;
 }
 
 export function LibraryView() {
@@ -92,7 +108,10 @@ export function LibraryView() {
   // filters merges into it, as before.
   // The top bar's search opens the Library with `?q=`.
   const [search, setSearch] = useState(() => hashQuery().get('q') ?? '');
-  const [filters, setFilters] = useState<LibraryFilters>({});
+  const [filters, setFilters] = useState<LibraryFilters>(() => ({ cast: hashQuery().get('cast') || undefined }));
+  const filtered = Boolean(filters.q || filters.media || filters.favourite || filters.cast);
+  const castList = useApi((signal) => api.cast(signal));
+  const castMembers = castList.data?.items ?? [];
   const filterKey = JSON.stringify(filters);
   const listedKey = useRef(filterKey);
   useEffect(() => {
@@ -297,6 +316,24 @@ export function LibraryView() {
           />
           Favourites
         </label>
+        {castMembers.length > 0 || filters.cast ? (
+          <select
+            className="cw-select"
+            aria-label="Cast member"
+            value={filters.cast ?? ''}
+            onChange={(event) => setFilters((current) => ({ ...current, cast: event.target.value || undefined }))}
+          >
+            <option value="">All cast</option>
+            {castMembers.map((entry) => (
+              <option key={entry.id} value={entry.id}>
+                {entry.name}
+              </option>
+            ))}
+            {filters.cast && !castMembers.some((entry) => entry.id === filters.cast) ? (
+              <option value={filters.cast}>{castList.loading ? 'Loading the cast' : 'A cast member no longer in Cast'}</option>
+            ) : null}
+          </select>
+        ) : null}
       </div>
 
       <p className="sr-only" role="status">
@@ -310,9 +347,15 @@ export function LibraryView() {
       {linkError && linkError.sha256 === selected && !asset ? <ErrorBanner title="Could not open the linked asset" error={linkError.error} /> : null}
 
       {!list.loading && !list.error && linkLoading === null && assets.length === 0 && cursor === null ? (
-        <EmptyState title="No assets yet">
-          <p>Finished jobs store their outputs here, each with its provenance record.</p>
-        </EmptyState>
+        filtered ? (
+          <EmptyState title="Nothing matches">
+            <p>{filters.cast ? 'No photo or shot of this cast member matches the filters yet.' : 'No item matches the filters.'}</p>
+          </EmptyState>
+        ) : (
+          <EmptyState title="No assets yet">
+            <p>Finished jobs store their outputs here, each with its provenance record.</p>
+          </EmptyState>
+        )
       ) : null}
 
       {assets.length > 0 || cursor !== null ? (
@@ -410,6 +453,17 @@ export function LibraryView() {
                       <FastForward strokeWidth={1.5} aria-hidden="true" />
                       Extend
                     </a>
+                  ) : null}
+                  {asset.media_type.startsWith('image/') || asset.media_type.startsWith('video/') ? (
+                    <button
+                      type="button"
+                      className="cw-btn cw-btn--secondary cw-btn--sm"
+                      title={asset.media_type.startsWith('video/') ? 'A new cast member with the frame the player shows' : undefined}
+                      onClick={() => newCastMember(asset)}
+                    >
+                      <UserPlus strokeWidth={1.5} aria-hidden="true" />
+                      Cast member
+                    </button>
                   ) : null}
                   <button
                     ref={deleteButton}

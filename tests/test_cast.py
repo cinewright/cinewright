@@ -118,6 +118,17 @@ def test_references_must_be_uploaded_images(cast_client):
     assert_problem(create(cast_client, references=[image, image]), 422)
 
 
+def test_a_biometric_image_is_a_reference_of_a_persons_entry_only(cast_client):
+    face = upload(cast_client, PNG, "biometric")  # e.g. a shot made with a person's entry
+    refused = create(cast_client, references=[face])
+    assert "only a person's entry, with their consent, may use it" in assert_problem(refused, 422).detail
+    person = cast_client.post(f"{API}/cast", json={"kind": "person", "name": "Mara", "references": [face], "consent": CONSENT})
+    assert person.status_code == 201
+    rook = create(cast_client, references=[upload(cast_client, PNG + b"r")]).json()
+    patched = cast_client.patch(f"{API}/cast/{rook['id']}", json={"references": [face]})
+    assert_problem(patched, 422)
+
+
 def test_a_change_counts_the_version_up_and_delete_revokes_the_consent(cast_client):
     first, second = upload(cast_client, PNG), upload(cast_client, PNG + b"2")
     entry = create(cast_client, references=[first]).json()
@@ -157,7 +168,7 @@ def test_a_character_in_two_clips_is_recorded_in_both_provenances(cast_core, cas
         assert (used.id, used.name, used.version, used.references, used.conditioning) == (rook["id"], "Rook", 1, [face], "prompt")
     assert cast_client.get(f"{API}/cast/{rook['id']}").json()["shots"] == 2
     library = cast_client.get(f"{API}/assets", params={"cast": rook["id"]}).json()
-    assert sorted(item["sha256"] for item in library["items"]) == sorted(made)
+    assert sorted(item["sha256"] for item in library["items"]) == sorted([*made, face])  # the shots and the reference image
 
 
 def test_an_entry_without_a_description_is_a_warning_on_a_reference_model_only(cast_core, cast_client):
