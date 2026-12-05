@@ -313,4 +313,78 @@ describe('CastView', () => {
     expect((upload?.rawBody as File).name).toBe(`${ITEM.slice(0, 8)}-0.00s.png`);
     expect(created).toMatchObject({ references: [FRAME], description: null });
   });
+
+  it('curates the reference photos: make a cover, remove one, take over a shot', async () => {
+    const SECOND = '1'.repeat(64);
+    const SHOT = '2'.repeat(64);
+    const patches: unknown[] = [];
+    let references = [PHOTO, SECOND];
+    const calls = renderView({
+      'GET /api/v1/cast': () => ({ items: [member({ references })] }),
+      'GET /api/v1/assets': () => ({ items: [libraryItem({ sha256: PHOTO }), libraryItem({ sha256: SHOT })], next_cursor: null }),
+      [`PATCH /api/v1/cast/${'a'.repeat(32)}`]: (body) => {
+        patches.push(body);
+        references = (body as { references: string[] }).references;
+        return member({ references, version: patches.length + 1 });
+      },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Photos · 2' }));
+    expect(await screen.findByRole('heading', { name: 'Photos of Rook' })).toBeTruthy();
+    expect(window.location.hash).toBe(`#/cast?entry=${'a'.repeat(32)}`);
+    expect(calls.find((call) => call.path === '/api/v1/assets')?.query).toMatchObject({ cast: 'a'.repeat(32), media: 'image' });
+    // the shot list leaves out photos that are references already
+    const shots = await screen.findByRole('list', { name: 'Made with Rook' });
+    await waitFor(() => expect(within(shots).getAllByRole('listitem')).toHaveLength(1));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Make cover' }));
+    await waitFor(() => expect(patches).toEqual([{ references: [SECOND, PHOTO] }]));
+    fireEvent.click(await screen.findByRole('button', { name: 'Use shot 22222222 as a reference' }));
+    await waitFor(() => expect(patches[1]).toEqual({ references: [SECOND, PHOTO, SHOT] }));
+    expect(await screen.findByRole('button', { name: 'Photos · 3' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove reference photo 2' }));
+    await waitFor(() => expect(patches[2]).toEqual({ references: [SECOND, SHOT] }));
+  });
+
+  it('keeps the last reference photo', async () => {
+    renderView({
+      'GET /api/v1/cast': () => ({ items: [member()] }),
+      'GET /api/v1/assets': () => ({ items: [], next_cursor: null }),
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Photos · 1' }));
+    expect((await screen.findByRole('button', { name: 'Remove reference photo 1' })).hasAttribute('disabled')).toBe(true);
+    expect(await screen.findByText('No images made with Rook yet. Pick it in Create to make some.')).toBeTruthy();
+  });
+
+  it('uploads more reference photos with the entry data class', async () => {
+    let patched: unknown;
+    const calls = renderView({
+      'GET /api/v1/cast': () => ({ items: [member()] }),
+      'GET /api/v1/assets': () => ({ items: [], next_cursor: null }),
+      'POST /api/v1/assets': () => ({ sha256: FRAME, media_type: 'image/png', size_bytes: 4, data_class: 'private', created_at: CREATED, provenance: {} }),
+      [`PATCH /api/v1/cast/${'a'.repeat(32)}`]: (body) => {
+        patched = body;
+        return member({ references: [PHOTO, FRAME], version: 2 });
+      },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Photos · 1' }));
+    fireEvent.change(await screen.findByLabelText('Upload reference photos'), { target: { files: [photo()] } });
+    await waitFor(() => expect(patched).toEqual({ references: [PHOTO, FRAME] }));
+    expect(calls.find((call) => call.method === 'POST' && call.path === '/api/v1/assets')?.query).toEqual({ data_class: 'private' });
+  });
+
+  it('opens the photos from a training refused for too few reference photos', async () => {
+    renderView({
+      'GET /api/v1/cast': () => ({ items: [member()] }),
+      'GET /api/v1/assets': () => ({ items: [], next_cursor: null }),
+      'POST /api/v1/estimate': () => ({
+        feasible: false,
+        reasons: ['feasibility: training flux2-klein-4b needs at least 4 reference photos of the entry; it has 1'],
+      }),
+    });
+    expect(await screen.findByText('Trains on the 1 reference photo')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Train a LoRA' }));
+    expect(await screen.findByText(/Only reference photos count/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Choose photos' }));
+    expect(await screen.findByRole('heading', { name: 'Photos of Rook' })).toBeTruthy();
+  });
 });

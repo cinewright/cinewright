@@ -5,6 +5,8 @@
 // focus moves to the card next to it.
 // `#/library?cast=<id>` opens the Library filtered to a cast entry (its photos and the shots made with it), and an image or a
 // clip starts a new cast entry (#14): the Cast view takes the item, for a clip the frame at the player's current time.
+// Images of the cast carry a badge (Reference: a cast entry holds it as a reference photo; Shot: made with an entry), and the
+// detail pane takes a shot over as a reference photo or removes a reference (#15: only reference photos count for training).
 
 import { FastForward, Maximize2, Play, RefreshCw, Star, Trash2, UserPlus } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -12,6 +14,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, isSha256, type Asset, type LibraryFilters, type Schemas } from '../api/client';
 import { useJobEvents } from '../api/events';
 import { AssetMedia } from '../components/AssetMedia';
+import { CastReferenceActions, castBadge } from '../components/CastReferenceActions';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { DataClassTag } from '../components/DataClassTag';
 import { EmptyState, ErrorBanner, RetryButton } from '../components/Feedback';
@@ -377,6 +380,14 @@ export function LibraryView() {
                     <span className="text-value">
                       {item.media_type} · {formatBytes(item.size_bytes)}
                     </span>
+                    {(() => {
+                      const badge = castBadge(item, castMembers);
+                      return badge ? (
+                        <span className={`cast-badge${badge.reference ? ' cast-badge--reference' : ''}`} title={badge.title}>
+                          {badge.label}
+                        </span>
+                      ) : null;
+                    })()}
                     <DataClassTag value={item.data_class} />
                   </span>
                   <span className="text-caption cw-muted cw-mono">{formatTimestamp(item.created_at)}</span>
@@ -476,6 +487,7 @@ export function LibraryView() {
                     {deleting === null ? 'Delete' : deleting === asset.sha256 ? 'Deleting' : 'Another deletion running'}
                   </button>
                 </div>
+                <CastReferenceActions asset={asset} cast={castMembers} onChanged={castList.reload} />
                 {factors.length > 0 && (asset.media_type.startsWith('image/') || asset.media_type.startsWith('video/')) ? (
                   <UpscaleAction asset={asset} factors={factors} />
                 ) : null}

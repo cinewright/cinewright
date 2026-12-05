@@ -613,7 +613,8 @@ def plan_training(
             continue
         if references < spec.min_images:
             reasons.append(
-                f"feasibility: training {model.id} needs at least {spec.min_images} reference images, the entry has {references}"
+                f"feasibility: training {model.id} needs at least {spec.min_images} reference photos of the entry; it has {references} "
+                "(images made with it count only once they are reference photos)"
             )
             continue
         steps = request.training.steps if request.training is not None and request.training.steps is not None else spec.steps
