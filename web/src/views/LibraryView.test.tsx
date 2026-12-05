@@ -177,6 +177,32 @@ describe('LibraryView', () => {
     expect(within(detail).queryByRole('link', { name: 'Animate' })).toBeNull();
   });
 
+  it('opens filtered to a cast member from its link and names it in the cast filter', async () => {
+    const ROOK = 'a'.repeat(32);
+    const calls = renderAt(`#/library?cast=${ROOK}`, {
+      'GET /api/v1/assets': () => ({ items: [], next_cursor: null, totals: { count: 2, size_bytes: 8 } }),
+      'GET /api/v1/cast': () => ({ items: [{ id: ROOK, name: 'Rook', kind: 'fictional', data_class: 'private', references: [], shots: 0 }] }),
+    });
+    expect(await screen.findByText('Nothing matches')).toBeTruthy();
+    expect(calls.filter((call) => call.path === '/api/v1/assets').every((call) => call.query.cast === ROOK)).toBe(true);
+    const select = await screen.findByRole('combobox', { name: 'Cast member' });
+    await waitFor(() => expect((select as HTMLSelectElement).selectedOptions[0]?.textContent).toBe('Rook'));
+    fireEvent.change(select, { target: { value: '' } });
+    await waitFor(() => expect(calls.some((call) => call.path === '/api/v1/assets' && call.query.cast === undefined)).toBe(true));
+  });
+
+  it('starts a cast member from a clip with the time its player shows', async () => {
+    renderAt(`#/library/${LINKED_SHA}`);
+    const detail = await screen.findByRole('complementary', { name: 'Selected asset' });
+    const button = await within(detail).findByRole('button', { name: 'Cast member' });
+    const player = detail.querySelector('video') as HTMLVideoElement;
+    const pause = vi.spyOn(player, 'pause').mockImplementation(() => undefined);
+    Object.defineProperty(player, 'currentTime', { configurable: true, value: 3.456 });
+    fireEvent.click(button);
+    expect(pause).toHaveBeenCalled();
+    expect(window.location.hash).toBe(`#/cast?from=${LINKED_SHA}&t=3.46`);
+  });
+
   it("copies the selected asset's full hash with the icon beside it", async () => {
     const writes = stubClipboard();
     renderAt(`#/library/${LINKED_SHA}`);

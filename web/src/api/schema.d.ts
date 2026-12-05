@@ -4201,7 +4201,7 @@ export interface operations {
                 favourite?: boolean;
                 /** @description A preset's (or recipe's) id: the assets made with it (#13) */
                 preset?: string | null;
-                /** @description Phase 2: no asset names a cast member yet, so the list is empty */
+                /** @description A cast entry's id: its photos and the assets made with it (#14) */
                 cast?: string | null;
             };
             header?: never;

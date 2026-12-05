@@ -1,9 +1,39 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import type { CastLora, CastSummary } from '../api/client';
+import type { Asset, CastLora, CastSummary } from '../api/client';
 import { ProblemAnswer, StatusAnswer, stubApi, type Routes } from '../test/api';
 import { CastView } from './CastView';
+
+vi.mock('../lib/frame', async (original) => ({
+  ...(await original<typeof import('../lib/frame')>()),
+  // jsdom decodes no video and draws no canvas: the still is a file named like the real one.
+  captureFrame: vi.fn(async (_video: HTMLVideoElement, name: string) => new File([new Uint8Array([137, 80, 78, 71])], name, { type: 'image/png' })),
+}));
+
+const ITEM = '7'.repeat(64);
+const FRAME = '8'.repeat(64);
+
+function libraryItem(fields: Partial<Asset> = {}): Asset {
+  return {
+    sha256: ITEM,
+    media_type: 'image/png',
+    size_bytes: 2048,
+    data_class: 'public',
+    job_id: 'job-1',
+    created_at: CREATED,
+    favourite: false,
+    poster: false,
+    provenance: {
+      schema: 'cinewright.provenance/1',
+      asset: { sha256: ITEM, media_type: 'image/png', size_bytes: 2048 },
+      prompt: 'A thief on a rooftop',
+      created_at: CREATED,
+      job_id: 'job-1',
+    },
+    ...fields,
+  } as Asset;
+}
 
 const CREATED = '2026-12-05T08:00:00Z';
 const PHOTO = 'c'.repeat(64);
@@ -54,6 +84,10 @@ function renderView(routes: Routes) {
 function photo(name = 'face.png') {
   return new File([new Uint8Array([137, 80, 78, 71])], name, { type: 'image/png' });
 }
+
+afterEach(() => {
+  window.location.hash = '';
+});
 
 beforeAll(() => {
   // jsdom has no modal dialogs.
@@ -187,5 +221,96 @@ describe('CastView', () => {
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(deleted).toBe(true));
+  });
+
+  it('links each entry to the Library filtered to it', async () => {
+    renderView({ 'GET /api/v1/cast': () => ({ items: [member()] }) });
+    const link = await screen.findByRole('link', { name: 'Show in Library' });
+    expect(link.getAttribute('href')).toBe(`#/library?cast=${'a'.repeat(32)}`);
+    expect(screen.getByRole('link', { name: 'Show Rook in the Library' }).getAttribute('href')).toBe(`#/library?cast=${'a'.repeat(32)}`);
+  });
+
+  it('starts an entry from a Library image, which becomes the first photo as it is', async () => {
+    window.location.hash = `#/cast?from=${ITEM}`;
+    let created: unknown;
+    const calls = renderView({
+      'GET /api/v1/cast': () => ({ items: [] }),
+      [`GET /api/v1/assets/${ITEM}`]: () => libraryItem(),
+      'POST /api/v1/assets': () => ({ sha256: PHOTO, media_type: 'image/png', size_bytes: 4, data_class: 'private', created_at: CREATED, provenance: {} }),
+      'POST /api/v1/cast': (body) => {
+        created = body;
+        return member();
+      },
+    });
+    expect(await screen.findByRole('img', { name: `Image ${ITEM.slice(0, 8)}` })).toBeTruthy();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'Rook' } });
+    fireEvent.change(screen.getByPlaceholderText(/What stays the same/), { target: { value: 'a thief in a grey coat' } });
+    fireEvent.change(screen.getByLabelText('Photos'), { target: { files: [photo()] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(created).toBeDefined());
+    expect(created).toEqual({
+      kind: 'fictional',
+      name: 'Rook',
+      description: 'a thief in a grey coat',
+      references: [ITEM, PHOTO],
+      data_class: 'private',
+      consent: null,
+    });
+    expect(calls.filter((call) => call.method === 'POST' && call.path === '/api/v1/assets')).toHaveLength(1); // the image is not uploaded again
+    expect(window.location.hash).toBe('#/cast');
+  });
+
+  it('makes a Biometric Library item a Person entry that needs the consent', async () => {
+    window.location.hash = `#/cast?from=${ITEM}`;
+    let created: unknown;
+    renderView({
+      'GET /api/v1/cast': () => ({ items: [] }),
+      [`GET /api/v1/assets/${ITEM}`]: () => libraryItem({ data_class: 'biometric' }),
+      'POST /api/v1/cast': (body) => {
+        created = body;
+        return member({ kind: 'person' });
+      },
+    });
+    expect(await screen.findByText(/The Library item is Biometric/)).toBeTruthy();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Person' }).getAttribute('aria-pressed')).toBe('true'));
+    expect(screen.getByRole('button', { name: 'Fictional' }).hasAttribute('disabled')).toBe(true);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'Mara' } });
+    const save = screen.getByRole('button', { name: 'Confirm consent and save' });
+    expect(save.hasAttribute('disabled')).toBe(true); // no way around the consent
+    fireEvent.change(screen.getByRole('textbox', { name: 'Who agreed' }), { target: { value: 'Mara Schmidt' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: /I have Mara Schmidt's consent/ }));
+    fireEvent.click(save);
+    await waitFor(() => expect(created).toBeDefined());
+    expect(created).toMatchObject({ kind: 'person', references: [ITEM], data_class: null, consent: { subject: 'Mara Schmidt', text_version: 1 } });
+  });
+
+  it('keeps an entry from a Private Library item Private', async () => {
+    window.location.hash = `#/cast?from=${ITEM}`;
+    renderView({ 'GET /api/v1/cast': () => ({ items: [] }), [`GET /api/v1/assets/${ITEM}`]: () => libraryItem({ data_class: 'private' }) });
+    expect(await screen.findByText('The Library item is Private, so the entry is too.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Public' }).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('starts an entry from a Library clip with the frame its player shows, uploaded first', async () => {
+    window.location.hash = `#/cast?from=${ITEM}&t=2.5`;
+    let created: unknown;
+    const calls = renderView({
+      'GET /api/v1/cast': () => ({ items: [] }),
+      [`GET /api/v1/assets/${ITEM}`]: () => libraryItem({ media_type: 'video/mp4', data_class: 'private' }),
+      'POST /api/v1/assets': () => ({ sha256: FRAME, media_type: 'image/png', size_bytes: 4, data_class: 'private', created_at: CREATED, provenance: {} }),
+      'POST /api/v1/cast': (body) => {
+        created = body;
+        return member();
+      },
+    });
+    expect(await screen.findByLabelText(`Clip ${ITEM.slice(0, 8)}`)).toBeTruthy();
+    expect(screen.getByText(/the frame the player shows when you save/)).toBeTruthy();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'Rook' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(created).toBeDefined());
+    const upload = calls.find((call) => call.method === 'POST' && call.path === '/api/v1/assets');
+    expect(upload?.query).toEqual({ data_class: 'private' });
+    expect((upload?.rawBody as File).name).toBe(`${ITEM.slice(0, 8)}-0.00s.png`);
+    expect(created).toMatchObject({ references: [FRAME], description: null });
   });
 });

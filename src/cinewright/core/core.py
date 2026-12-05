@@ -2450,9 +2450,12 @@ class Core:
         library = LibraryTotals(count=totals["count"], size_bytes=totals["size"])
         where: list[str] = []
         params: list[object] = []
-        if query.cast:  # the assets whose provenance names the cast entry (#14)
-            where.append("EXISTS (SELECT 1 FROM json_each(assets.provenance, '$.cast') WHERE json_extract(json_each.value, '$.id') = ?)")
-            params.append(query.cast)
+        if query.cast:  # the entry's reference images and the assets whose provenance names the entry (#14)
+            where.append(
+                "(EXISTS (SELECT 1 FROM cast_references WHERE cast_references.cast_id = ? AND cast_references.sha256 = assets.sha256) "
+                "OR EXISTS (SELECT 1 FROM json_each(assets.provenance, '$.cast') WHERE json_extract(json_each.value, '$.id') = ?))"
+            )
+            params.extend([query.cast, query.cast])
         if query.preset:  # a preset is a recipe (#13): the assets whose provenance names it
             where.append("json_extract(provenance, '$.recipe.id') = ?")
             params.append(query.preset)
