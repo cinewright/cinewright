@@ -10,7 +10,7 @@
 // "Photos" (`#/cast?entry=<id>`) curates an entry's reference photos: remove one, make one the cover, upload more, or take over
 // shots made with the entry. Only reference photos count for models that use photos and for LoRA training.
 
-import { Images, ImagePlus, Sparkles, Trash2, UserCheck, UserPlus } from 'lucide-react';
+import { Images, ImagePlus, Sparkles, Trash2, UserCheck, UserPlus, Wand2 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
 
 import {
@@ -23,13 +23,13 @@ import {
   type CastSummary,
   type DataClass,
   type Estimate,
-  type JobRequest,
 } from '../api/client';
 import { CastPhotos } from '../components/CastPhotos';
+import { CastWizard } from '../components/CastWizard';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { DataClassTag } from '../components/DataClassTag';
 import { EmptyState, ErrorBanner, RetryButton } from '../components/Feedback';
-import { photoCount } from '../lib/castPhotos';
+import { needsMorePhotos, photoCount, trainingRequest } from '../lib/castPhotos';
 import { captureFrame, frameTime } from '../lib/frame';
 import { hashQuery, replaceHash } from '../lib/route';
 import { useApi } from '../lib/useApi';
@@ -60,23 +60,6 @@ export function loraMeta(lora: CastLora): string {
 /** The Library filtered to the entry: its photos and the shots made with it. */
 export const libraryHref = (entry: Pick<CastSummary, 'id'>) => `#/library?cast=${encodeURIComponent(entry.id)}`;
 
-/** The request that trains a LoRA for `entry`: its photos, its name and description as the caption, the model's defaults. */
-export function trainingRequest(entry: CastSummary): JobRequest {
-  return {
-    capability: 'lora_training',
-    prompt: entry.description ? `${entry.name}, ${entry.description}` : entry.name,
-    cast: [entry.id],
-    priority: 'batch',
-    data_class: entry.data_class,
-    quality: 'balanced',
-    count: 1,
-    candidates: 1,
-    cast_loras: false,
-  };
-}
-
-/** Whether a refused training lacks reference photos: the router's reason names them. */
-export const needsMorePhotos = (estimate: Estimate) => (estimate.reasons ?? []).some((reason) => reason.includes('reference photo'));
 
 function Training({ entry, onDone, onPhotos }: { entry: CastSummary; onDone: () => void; onPhotos: () => void }) {
   const [estimate, setEstimate] = useState<Estimate | null>(null);
@@ -238,7 +221,7 @@ function SourcePreview({ asset, time, video }: { asset: Asset; time: number; vid
   );
 }
 
-function NewEntry({ source, onCreated, onCancel }: { source: CastSource | null; onCreated: () => void; onCancel: () => void }) {
+function NewEntry({ source, onCreated, onCancel }: { source: CastSource | null; onCreated: (entry: CastSummary) => void; onCancel: () => void }) {
   const consent = useApi((signal) => api.castConsent(signal));
   const item = useApi(async (signal) => (source ? api.asset(source.sha256, signal) : null), [source?.sha256]);
   const [draft, setDraft] = useState<Draft>(EMPTY);
@@ -288,7 +271,7 @@ function NewEntry({ source, onCreated, onCancel }: { source: CastSource | null; 
           consent: person && consent.data ? { subject: draft.subject.trim(), text_version: consent.data.version, confirmed: true } : null,
         }),
       )
-      .then(() => onCreated())
+      .then((created) => onCreated(created))
       .catch((failure: unknown) => setError(failure))
       .finally(() => setSaving(false));
   };
@@ -435,9 +418,20 @@ export function CastView() {
   const items = (cast.data?.items ?? []).map((entry) => changed[entry.id] ?? entry);
   const opened = items.find((entry) => entry.id === open) ?? null;
   const showPhotos = (entry: CastSummary | null) => {
+    setGuided(null);
     setOpen(entry?.id ?? null);
     replaceHash(entry ? `#/cast?entry=${encodeURIComponent(entry.id)}` : '#/cast');
   };
+  // The guide (`#/cast?guided=new` or `?guided=<id>`): the same steps as the manual way, in order.
+  const [guided, setGuided] = useState<string | null>(() => hashQuery().get('guided'));
+  const guidedEntry = guided && guided !== 'new' ? (items.find((entry) => entry.id === guided) ?? null) : null;
+  const guide = (id: string | null) => {
+    setOpen(null);
+    setAdding(false);
+    setGuided(id);
+    replaceHash(id ? `#/cast?guided=${encodeURIComponent(id)}` : '#/cast');
+  };
+  const remember = (entry: CastSummary) => setChanged((current) => ({ ...current, [entry.id]: entry }));
 
   const remove = (entry: CastSummary) => {
     setConfirm(null);
@@ -463,11 +457,17 @@ export function CastView() {
           <h1 className="view__title">Cast</h1>
           <p className="cw-muted">Characters, faces, pets, products, places and looks that stay the same in every shot.</p>
         </div>
-        {!adding ? (
-          <button type="button" className="cw-btn cw-btn--primary" onClick={() => setAdding(true)}>
-            <UserPlus strokeWidth={1.5} aria-hidden="true" />
-            New cast member
-          </button>
+        {!adding && guided === null ? (
+          <div className="form-row">
+            <button type="button" className="cw-btn cw-btn--secondary" onClick={() => guide('new')}>
+              <Wand2 strokeWidth={1.5} aria-hidden="true" />
+              New, guided
+            </button>
+            <button type="button" className="cw-btn cw-btn--primary" onClick={() => setAdding(true)}>
+              <UserPlus strokeWidth={1.5} aria-hidden="true" />
+              New cast member
+            </button>
+          </div>
         ) : null}
       </header>
 
@@ -487,13 +487,28 @@ export function CastView() {
           }}
         />
       ) : null}
-      {opened ? (
-        <CastPhotos
-          entry={opened}
-          onChanged={(entry) => setChanged((current) => ({ ...current, [entry.id]: entry }))}
-          onClose={() => showPhotos(null)}
+      {guided === 'new' || guidedEntry ? (
+        <CastWizard
+          entry={guidedEntry}
+          create={
+            <NewEntry
+              source={null}
+              onCancel={() => guide(null)}
+              onCreated={(entry) => {
+                remember(entry);
+                guide(entry.id);
+                cast.reload();
+              }}
+            />
+          }
+          onChanged={remember}
+          onClose={() => {
+            guide(null);
+            cast.reload();
+          }}
         />
       ) : null}
+      {opened ? <CastPhotos entry={opened} onChanged={remember} onClose={() => showPhotos(null)} /> : null}
       {cast.error ? <ErrorBanner title="Could not load the cast" error={cast.error} action={<RetryButton onClick={cast.reload} />} /> : null}
       {deleteError ? <ErrorBanner title="The cast member was not deleted" error={deleteError} /> : null}
 
@@ -545,6 +560,10 @@ export function CastView() {
               <button type="button" className="cw-btn cw-btn--secondary cw-btn--sm" aria-pressed={open === entry.id} onClick={() => showPhotos(entry)}>
                 <UserCheck strokeWidth={1.5} aria-hidden="true" />
                 Photos · {entry.references?.length ?? 0}
+              </button>
+              <button type="button" className="cw-btn cw-btn--secondary cw-btn--sm" aria-pressed={guided === entry.id} onClick={() => guide(entry.id)}>
+                <Wand2 strokeWidth={1.5} aria-hidden="true" />
+                Guide
               </button>
               <a className="cw-btn cw-btn--secondary cw-btn--sm" href={libraryHref(entry)}>
                 <Images strokeWidth={1.5} aria-hidden="true" />

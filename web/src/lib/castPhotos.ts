@@ -2,7 +2,7 @@
 // The first is the cover. Shots made with the entry are not references until the user takes one over. These helpers return
 // the new reference list for PATCH /cast/{id}; the core checks each photo (an image, a data class the entry may use).
 
-import type { Asset, CastSummary } from '../api/client';
+import type { Asset, CastSummary, Estimate, JobRequest } from '../api/client';
 
 export const MAX_REFERENCES = 20;
 
@@ -38,3 +38,21 @@ export const photoCount = (count: number) => (count === 1 ? '1 reference photo' 
 export function madeWith(asset: Pick<Asset, 'provenance'>): string[] {
   return (asset.provenance.cast ?? []).map((entry) => entry.id);
 }
+
+/** The request that trains a LoRA for `entry`: its photos, its name and description as the caption, the model's defaults. */
+export function trainingRequest(entry: CastSummary): JobRequest {
+  return {
+    capability: 'lora_training',
+    prompt: entry.description ? `${entry.name}, ${entry.description}` : entry.name,
+    cast: [entry.id],
+    priority: 'batch',
+    data_class: entry.data_class,
+    quality: 'balanced',
+    count: 1,
+    candidates: 1,
+    cast_loras: false,
+  };
+}
+
+/** Whether a refused training lacks reference photos: the router's reason names them. */
+export const needsMorePhotos = (estimate: Estimate) => (estimate.reasons ?? []).some((reason) => reason.includes('reference photo'));
