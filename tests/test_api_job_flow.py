@@ -122,6 +122,7 @@ def test_full_job_flow_as_a_worker(client):
         "frames": None,
         "fps": None,
         "guidance": None,
+        "scale": None,
         "audio": None,
         "extra": None,
         "quality": "balanced",

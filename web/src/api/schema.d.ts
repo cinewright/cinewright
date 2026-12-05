@@ -1279,7 +1279,7 @@ export interface components {
          * Capability
          * @enum {string}
          */
-        Capability: "t2i" | "i2i" | "t2v" | "i2v" | "v2v" | "audio" | "tts" | "lora_training";
+        Capability: "t2i" | "i2i" | "t2v" | "i2v" | "v2v" | "audio" | "tts" | "upscale" | "lora_training";
         /** CapabilityEntry */
         CapabilityEntry: {
             capability: components["schemas"]["Capability"];
@@ -1922,6 +1922,11 @@ export interface components {
             /** Resolution */
             resolution?: string | null;
             /**
+             * Scale
+             * @description Factor an upscale job enlarges its input by (#147), one of the model's `limits.scales`; null takes the model's default. Only for upscale
+             */
+            scale?: number | null;
+            /**
              * Seed
              * @description null = random, resolved by the core and recorded
              */
@@ -2080,6 +2085,11 @@ export interface components {
              * @description `WIDTHxHEIGHT` values the model supports
              */
             resolutions?: string[];
+            /**
+             * Scales
+             * @description Factors an upscale model enlarges by (`params.scale`); empty for other models
+             */
+            scales?: number[];
         };
         /**
          * LoadedModel
@@ -2608,6 +2618,11 @@ export interface components {
             quality?: components["schemas"]["QualityTier"] | null;
             /** Resolution */
             resolution?: string | null;
+            /**
+             * Scale
+             * @description The factor of an upscale job (#147); null for other jobs
+             */
+            scale?: number | null;
             /** Steps */
             steps?: number | null;
         };

@@ -1,0 +1,176 @@
+"""Upscale (#147): the `upscale` capability enlarges one input image or clip by `params.scale`, on a registry model that
+offers upscale only; the Wan2GP adapter runs it as a media post-processing task of a spatial upsampler plugin."""
+
+from __future__ import annotations
+
+import httpx
+import pytest
+from conftest import API, PNG, TEST_INSTALLED, TEST_MODELS, assert_problem, fake_detect, mark_installed
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+from test_core_router import request, run, worker
+from test_recipe_runs import complete, lease
+
+from cinewright.api.schemas import (
+    Capability,
+    ClientKind,
+    EngineBinding,
+    JobRequest,
+    Limits,
+    ModelDescriptor,
+    ModelFile,
+    Quantization,
+    Settings,
+    WorkerRegistration,
+)
+from cinewright.app import create_app
+from cinewright.core.core import Core
+from cinewright.core.modelstore import plan_files
+from cinewright.core.registry import Registry
+
+SCALES = [1.0, 2.0, 4.0]
+UPSCALER = TEST_MODELS[0].model_copy(
+    update={
+        "id": "test-upscaler",
+        "name": "Test Upscaler",
+        "capabilities": [Capability.UPSCALE],
+        "limits": Limits(scales=SCALES),
+        "defaults": {"scale": 2.0},
+        "quality_tiers": {},
+        "quantizations": [
+            Quantization(
+                id="bf16",
+                format="safetensors",
+                files=[
+                    ModelFile(
+                        name="up.safetensors",
+                        subfolder="Up/",
+                        url="https://huggingface.co/test/up/up.safetensors",
+                        sha256="d" * 64,
+                        size_bytes=10,
+                    )
+                ],
+            )
+        ],
+        "engines": [EngineBinding(engine="wan2gp", model_type="test_up", quant="bf16")],
+        "lora_dir": None,
+    }
+)
+MODELS = [*TEST_MODELS, UPSCALER]
+INSTALLED = frozenset((m.id, q.id) for m in MODELS for q in m.quantizations)
+WORKER = worker(models=("test_image", "test_video", "test_up"))
+START = {"sha256": "a" * 64, "role": "start"}
+
+
+def route(**fields):
+    return run(request(capability="upscale", inputs=[START], **fields), workers=[WORKER], models=MODELS, installed=INSTALLED)
+
+
+# ---------------------------------------------------------------------- registry
+
+
+def test_an_upscale_model_offers_upscale_alone_with_its_scales_and_no_tiers():
+    UPSCALER.model_validate(UPSCALER.model_dump())  # valid as it is
+    broken = [
+        ({"capabilities": ["upscale", "t2i"]}, "an upscale model offers upscale only"),
+        ({"quality_tiers": TEST_MODELS[0].model_dump()["quality_tiers"]}, "an upscale model has no quality_tiers"),
+        ({"defaults": {"scale": 3.0}}, "a defaults.scale among them"),
+        ({"limits": {"scales": []}}, "lists limits.scales"),
+    ]
+    for change, message in broken:
+        with pytest.raises(ValidationError, match=message):
+            ModelDescriptor.model_validate({**UPSCALER.model_dump(), **change})
+    with pytest.raises(ValidationError, match="limits.scales is for upscale models only"):
+        ModelDescriptor.model_validate({**TEST_MODELS[0].model_dump(), "limits": {"resolutions": ["512x512"], "scales": [2.0]}})
+
+
+def test_a_quantization_file_installs_in_its_subfolder():
+    registry = Registry([*TEST_MODELS, UPSCALER])
+    assert [file.path for file in plan_files(registry, "test-upscaler", "bf16", "int8")] == ["Up/up.safetensors"]
+
+
+def test_the_bundled_upscalers_install_their_files_where_wan2gp_looks_them_up():
+    registry = Registry.load()
+    seedvr2 = registry.get("seedvr2-3b")
+    assert seedvr2.upscaler and seedvr2.engines[0].model_type == "seedvr2"
+    paths = [file.path for file in plan_files(registry, "seedvr2-3b", "bf16", "int8")]
+    names = ["SeedVR2_3B_bf16.safetensors", "SeedVR2_VAE_bf16.safetensors", "SeedVR2_pos_emb_bf16.safetensors"]
+    assert paths == [f"SeedVR2/{name}" for name in names]
+
+
+# ---------------------------------------------------------------------- routing
+
+
+def test_an_upscale_routes_to_the_upscaler_at_its_default_scale():
+    plan = route()
+    assert (plan.route.model_id, plan.params.scale) == ("test-upscaler", 2.0)
+    assert (plan.params.resolution, plan.params.steps, plan.params.frames, plan.params.audio) == (None, None, None, None)
+    assert route(params={"scale": 4}).params.scale == 4.0
+
+
+def test_an_upscale_ignores_tier_and_aspect_and_refuses_a_scale_the_model_lacks():
+    assert route(quality="best", aspect="9:16").route.model_id == "test-upscaler"
+    assert route(params={"scale": 3}).reasons == ["feasibility: test-upscaler does not upscale by x3 (offered: x1, x2, x4)"]
+    assert route(params={"audio": True}).reasons == ["feasibility: upscale keeps the sound of its input, so it cannot run with audio set"]
+
+
+def test_an_upscaler_offers_nothing_else():
+    plan = run(request(model="test-upscaler"), workers=[WORKER], models=MODELS, installed=INSTALLED)
+    assert plan.reasons == ["feasibility: test-upscaler does not offer t2i"]
+
+
+# ---------------------------------------------------------------------- jobs
+
+
+@pytest.fixture
+def upscale_core(config, registry_dir, clock):
+    base = Registry.load(registry_dir)
+    instance = Core(
+        config,
+        registry=Registry([*base.all(), UPSCALER], base.components()),
+        detect=fake_detect,
+        clock=clock,
+        download_transport=httpx.MockTransport(lambda request: httpx.Response(404)),
+    )
+    mark_installed(instance, *TEST_INSTALLED, ("test-upscaler", "bf16"))
+    instance.update_settings(Settings(country="US"))
+    yield instance
+    instance.close()
+
+
+@pytest.fixture
+def upscale_client(upscale_core):
+    with TestClient(create_app(upscale_core), base_url="http://127.0.0.1:8737") as client:
+        yield client
+
+
+def upload(client, data: bytes) -> str:
+    return client.post(f"{API}/assets", content=data, headers={"Content-Type": "image/png"}).json()["sha256"]
+
+
+def test_an_upscale_job_sends_its_input_and_scale_and_records_them(upscale_core, upscale_client):
+    registration = WorkerRegistration(host_id="local", engine="wan2gp", models=["test_up"], health={"state": "ready"})
+    worker_id = upscale_core.register_worker(registration, upscale_core.enrollment_token).worker_id
+    source = upload(upscale_client, PNG)
+    body = {"capability": "upscale", "prompt": "upscale", "inputs": [{"sha256": source, "role": "start"}], "params": {"scale": 4}}
+    job = upscale_core.submit_job(JobRequest.model_validate(body), ClientKind.UI, None)
+    assert job.route.model_id == "test-upscaler"
+    leased = lease(upscale_core, worker_id)
+    assert (leased.capability, [item.sha256 for item in leased.inputs], leased.params.scale) == ("upscale", [source], 4.0)
+    made = complete(upscale_core, worker_id, leased, PNG + b"large")
+    provenance = upscale_core.get_asset(made).provenance
+    assert [(parent.sha256, parent.role) for parent in provenance.parents] == [(source, "start")]
+    assert (provenance.params.scale, provenance.params.resolution, provenance.params.quality) == (4.0, None, None)
+
+
+@pytest.mark.parametrize(
+    ("fields", "detail"),
+    [
+        ({}, "An upscale job needs the image or clip to enlarge, as one input with the role start."),
+        ({"loras": [{"id": "some-lora"}]}, "An upscale job takes no LoRAs."),
+    ],
+)
+def test_an_upscale_without_its_input_or_with_loras_is_refused(upscale_client, fields, detail):
+    inputs = [] if not fields else [{"sha256": upload(upscale_client, PNG), "role": "start"}]
+    response = upscale_client.post(f"{API}/estimate", json={"capability": "upscale", "prompt": "upscale", "inputs": inputs, **fields})
+    assert assert_problem(response, 422).detail == detail

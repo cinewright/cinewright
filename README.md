@@ -16,7 +16,7 @@ Cinewright is a platform for generating images, video and audio on your own comp
 - **Home.** A prompt with a media switch and chips for aspect ratio and quality, with a live estimate (runs on this PC, the model, ready in, peak video memory); **Generate** hands it to Create. Below: places to start from, the newest Library items, and the camera moves and apps that later phases bring.
 - **Create.** One workspace per medium (image, video; audio follows with Studio): settings on the left (the engine the router picks, the start image (and for image-to-video an end image, on Wan 2.2 and LTX-2), aspect ratio, length, sound (with or without; LTX-2 clips always carry a soundtrack, Wan clips are silent), the quality tiers with the time each takes on this PC, variations, and an Advanced section with capability, model, data class, resolution, frames, frame rate, priority and seed), the prompt and the results on the right. It uploads a start image for image-to-video jobs and offers the resolutions, frame counts and frame rates of the pinned model or of the model the router picks. After you submit, it shows the job's progress and preview frames, then the finished image or clip, and opens the result in the Library with its provenance record, where you can also delete images and clips you do not want. The owner has run it with LTX-2 on the reference PC; the finished image or clip in the Job panel has not been checked there yet.
 - **MCP server.** It runs over streamable HTTP at `/mcp` and offers eight tools. Agents can upload their own start image for image-to-video, see the latest preview frame while a job runs, and get small images back as image content. `tests/test_e2e_mock.py` runs an image-to-video job over MCP with the mock engine.
-- **Model registry.** It has descriptors for Z-Image Turbo 6B, LTX-2 2.3 Distilled 22B, Wan 2.2 Image-to-Video and Text-to-Video 14B, Wan 2.2 TextImage-to-Video 5B, and LongCat Video 13.6B. Every model file is pinned by SHA-256, including the text encoders, VAEs, upscalers, tokenizer and config files WanGP needs next to the model.
+- **Model registry.** It has descriptors for Z-Image Turbo 6B, LTX-2 2.3 Distilled 22B, Wan 2.2 Image-to-Video and Text-to-Video 14B, Wan 2.2 TextImage-to-Video 5B, LongCat Video 13.6B, and the upscaler SeedVR2 3B. Every model file is pinned by SHA-256, including the text encoders, VAEs, upscalers, tokenizer and config files WanGP needs next to the model.
 - **Windows installer.** `scripts/build.py` builds it.
 - **WanGP adapter.** The worker side exists. It runs each job in the quantization the router chose, after checking that this quantization's files are installed, makes still images with LTX-2 and Wan 2.2 Text-to-Video (see [Images from video models](#images-from-video-models)), and reports which model settings it passed on to WanGP unchanged. When a job runs out of video memory, the error names the step it reached. An earlier version was checked against a WanGP checkout without any downloaded models; the per-quantization file checks have not been run against a real checkout yet. `tests/test_wan2gp_generation.py` runs an image-to-video and a text-to-image job from the request to the provenance record on a stand-in for WanGP.
 - **WanGP setup.** On the first start of the installed app, the core sets up WanGP in the background: the pinned WanGP commit, ffmpeg and WanGP's own Python environment, with every file checked against its pinned SHA-256. The Setup view shows the progress. Once WanGP is ready, the core starts its worker on it. Later starts reuse the installation. Windows only.
@@ -266,6 +266,16 @@ Deleting is refused with a message, and nothing is deleted, in two cases:
 
 Through the API, `curl -X DELETE http://127.0.0.1:8737/api/v1/assets/<sha256>` deletes an asset. The answer is `204`, `404` for an unknown asset, or `409` with a message that says why it was not deleted and what to do. AI agents cannot delete assets: the MCP server has no tool for it.
 
+### Upscale an image or clip
+
+While Cinewright runs and an upscaler (for example SeedVR2 3B) is installed:
+
+1. Open **Library** and select the image or clip.
+2. Pick the factor next to **Upscale** (x2 by default; the list holds what the installed upscalers offer) and choose **Upscale**.
+3. The job joins the queue. Its result appears in the Library as a new asset whose provenance names the source, the upscaler and the factor.
+
+An upscale keeps the input's aspect ratio and its sound; the output's size is the input's size times the factor. The router picks the upscaler, as for any job; there are no quality tiers. Through the API, an upscale is a job with `capability: "upscale"`, the asset as its one input with role `start` and `params.scale`. The API asks for a prompt; an upscaler ignores it.
+
 ### Switch the text encoder variant
 
 Every model on your computer uses the same text encoder variant: `int8` (about half the size) or `bf16`. Until you choose one, the variant Cinewright recommends for your computer applies.
@@ -392,6 +402,7 @@ Jobs submitted and inputs uploaded over MCP carry the client `mcp` and the name 
 | `wan-2.2-i2v-14b` | `i2v_2_2` | i2v | 5 + a multiple of 4, up to 737; 16 fps | Apache-2.0 |
 | `wan-2.2-t2v-14b` | `t2v_2_2` | t2v, t2i | 5 + a multiple of 4, up to 737; 16 fps | Apache-2.0 |
 | `wan-2.2-ti2v-5b` | `ti2v_2_2` | t2v, i2v (silent, smaller and faster; Auto takes it only where it is the one that fits) | 5 + a multiple of 4, up to 737; 24 fps | Apache-2.0 |
+| `seedvr2-3b` | none (WanGP's postprocessing upscaler `seedvr2`) | upscale (images and clips, x1 to x4) | the input's | Apache-2.0 |
 
 [`src/cinewright/registry/README.md`](src/cinewright/registry/README.md) explains the descriptor fields and where the hashes come from.
 

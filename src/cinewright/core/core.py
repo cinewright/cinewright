@@ -1492,6 +1492,11 @@ class Core:
                 raise Invalid("A job takes at most one end input; name one asset with the role end.")
             if not step and not any(item.role == InputRole.START for item in request.inputs):
                 raise Invalid("An end frame needs a start image: the clip runs from the start image to the end frame.")
+        if request.capability in router.INPUT_SIZED_CAPABILITIES:
+            if not step and not any(item.role == InputRole.START for item in request.inputs):
+                raise Invalid(f"An {request.capability} job needs the image or clip to enlarge, as one input with the role start.")
+            if request.loras:
+                raise Invalid(f"An {request.capability} job takes no LoRAs.")
         loras = self._request_loras(request)
         data_class = self._data_class(request)
         plan = router.plan(
@@ -1728,7 +1733,8 @@ class Core:
         model_id = failed.model_id if failed is not None else request.model
         candidates: list[tuple[str, dict[str, Any]]] = []
         tiers = list(QualityTier)
-        if request.params.resolution is None:  # an explicit resolution wins over the tier, so a lower tier changes nothing
+        # An explicit resolution wins over the tier, so a lower tier changes nothing; an upscale job has no tiers.
+        if request.params.resolution is None and request.capability not in router.INPUT_SIZED_CAPABILITIES:
             for tier in reversed(tiers[: tiers.index(request.quality)]):
                 candidates.append((f"Retry as {tier.value.capitalize()}", {"quality": tier.value}))
         shorter = self._shorter_frames(request, model_id)

@@ -1213,8 +1213,8 @@ def test_the_mvp_model_types_need_no_finetune_definition(env, tmp_path):
     (env.engine_root / "defaults").mkdir(parents=True)
     for model_type in MVP_MODEL_TYPES:
         (env.engine_root / "defaults" / f"{model_type}.json").write_text("{}", encoding="utf-8")
-    for model in env.registry.all():
-        assert all(wan2gp_defines(env.engine_root, binding.model_type) for binding in model.engines)
+    for model in env.registry.all():  # an upscaler is a post-processing plugin, no model type
+        assert model.upscaler or all(wan2gp_defines(env.engine_root, binding.model_type) for binding in model.engines)
 
     env.store.install("z-image-turbo", "int8")
 

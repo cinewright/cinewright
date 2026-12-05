@@ -20,6 +20,12 @@ runs takes an image to edit in image mode. Of `params.extra` the adapter passes 
 validation leaves unchanged, as far as the adapter mirrors that validation (`_validated`, for the registry's model types
 at the pinned commit).
 
+Upscale jobs (#147) run Wan2GP's spatial upsampler plugins (`postprocessing/spatial_upsamplers.py`: SeedVR2, RelayVSR,
+FlashVSR), which are no model types: the job's engine model is a plugin's method key (`seedvr2`, `seedvr2_7b`,
+`relayvsr`), and `submit` sends a media post-processing task (`submit_media_postprocessing`) with the input image or clip
+and `spatial_upsampling` `<method>*<scale>`. `capabilities()` lists the methods beside the model types, available when
+every file the plugin downloads for any of its scales is present.
+
 Model switches (#170), as read in `wgp.py` at the pinned commit: Wan2GP holds one model (`wan_model`, of model type
 `transformer_type`). A task for another model type, or the same one in another quantization, profile or configuration,
 first calls `release_model()`, which drops the model and its offload object (the pinned RAM copy as well), empties the
@@ -110,6 +116,8 @@ _MAX_TEXT_CHARS = 4000
 # Image mode renders Wan2GP's minimum frame count at 1 fps and keeps the first frame, whatever these say.
 _VIDEO_SETTINGS = frozenset({"video_length", "force_fps", "duration_seconds"})
 IMAGE_CAPABILITIES = frozenset({"t2i"})  # jobs that return one still image; i2i is refused (`_input_settings`)
+UPSCALE_CAPABILITY = "upscale"  # jobs that enlarge their one input image or clip with a post-processing plugin (#147)
+UPSAMPLER_TYPE_POSTPROCESSING = "postprocessing"  # spatial_upsamplers.UPSAMPLER_TYPE_POSTPROCESSING at the pinned commit
 # Wan2GP's `transformer_quantization_choices` at the pinned commit; `submit` reads the live list from wgp.
 TRANSFORMER_QUANTIZATIONS = ("int8", "fp8", "bf16")
 # Wan2GP's writer of the task setting `overrides` (`set_override`), which the adapter needs to select a quantization.
@@ -266,6 +274,26 @@ def _input_settings(job: EngineJob) -> dict[str, Any]:
     if len(images) > 1:
         settings["image_end"] = images[1]
     return settings
+
+
+def upscale_value(job: EngineJob) -> str:
+    """Wan2GP's `spatial_upsampling` value of an upscale job: `<method>*<scale>` (`format_multiplier_value`)."""
+    scale = job.params.get("scale")
+    if isinstance(scale, bool) or not isinstance(scale, (int, float)) or scale <= 0:
+        raise EngineError("invalid_request", f"An upscale job names its factor in params.scale; got {scale!r}.")
+    factor = str(int(scale)) if float(scale).is_integer() else f"{float(scale):g}"
+    return f"{job.engine_model.strip().lower()}*{factor}"
+
+
+def upscale_input(job: EngineJob) -> str:
+    """The one image or clip an upscale job enlarges."""
+    if len(job.input_paths) != 1:
+        raise EngineError("unsupported_input", "An upscale job takes exactly one input, the image or clip to enlarge.")
+    path = job.input_paths[0]
+    kind = media_type_for(path).split("/")[0]
+    if kind not in ("image", "video"):
+        raise EngineError("unsupported_input", "An upscale job enlarges an image or a clip, nothing else.")
+    return path
 
 
 def build_settings(
@@ -478,6 +506,9 @@ class Wan2GPAdapter:
                         outputs=tuple(str(kind) for kind in metadata.get("outputs") or metadata.get("main_output") or ()),
                     )
                 )
+            for method, (label, media) in self._upscalers(wgp).items():
+                present = self._upscaler_files_present(wgp, method)
+                models.append(EngineModel(engine_model=method, name=label, available=present, outputs=media))
         return models
 
     def prepare(self, engine_model: str, quant: str) -> None:
@@ -492,6 +523,16 @@ class Wan2GPAdapter:
         """
         self._ensure_session()
         wgp = self._wgp()
+        if engine_model in self._upscalers(wgp):
+            with self._in_root():
+                present = self._upscaler_files_present(wgp, engine_model)
+            if not present:
+                raise EngineError(
+                    "model_unavailable",
+                    f"The files of Wan2GP's upscaler {engine_model} are not all installed; install the model before running it "
+                    "(the worker never downloads model files).",
+                )
+            return
         routed = quant in self._quantizations(wgp)
         with self._in_root():
             deps = wgp._get_dropdown_deps()
@@ -508,6 +549,8 @@ class Wan2GPAdapter:
             )
 
     def submit(self, job: EngineJob) -> str:
+        if job.capability == UPSCALE_CAPABILITY:
+            return self._submit_upscale(job)
         self.prepare(job.engine_model, job.quant)  # also guards against a download started by generation
         session = self._ensure_session()
         wgp = self._wgp()
@@ -531,6 +574,57 @@ class Wan2GPAdapter:
             self._jobs[job.job_id] = record
         threading.Thread(target=self._consume, args=(record,), daemon=True, name=f"wan2gp-{job.job_id}").start()
         return job.job_id
+
+    def _submit_upscale(self, job: EngineJob) -> str:
+        """Run an upscale job as Wan2GP's media post-processing task: the input through the plugin of the job's method."""
+        session = self._ensure_session()
+        if job.engine_model not in self._upscalers(self._wgp()):
+            raise EngineError("model_unavailable", f"Wan2GP has no upscaler {job.engine_model}.")
+        source, value = upscale_input(job), upscale_value(job)
+        self.prepare(job.engine_model, job.quant)  # its files, since Wan2GP would download a missing one
+        if job.params.get("extra"):
+            log.warning("Ignored params.extra keys of an upscale job: %r", sorted(job.params["extra"])[:20])
+        with self._lock:
+            if any(record.status.state in ("queued", "running") for record in self._jobs.values()):
+                raise EngineError("engine_busy", "Wan2GP runs one job at a time and is busy.")
+        try:
+            handle = session.submit_media_postprocessing(source, spatial_upsampling=value, seed=job.seed)
+        except (ValueError, TypeError) as exc:
+            raise EngineError("invalid_request", f"Wan2GP rejected the upscale job: {exc}") from exc
+        output_dir = job.output_dir or str(self._output_dir)
+        image = media_type_for(source).startswith("image/")
+        status = EngineStatus(state="queued", accepted_extra=())
+        record = _Job(handle=handle, output_dir=output_dir, status=status, image=image, model=(job.engine_model, job.quant))
+        with self._lock:
+            self._jobs[job.job_id] = record
+        threading.Thread(target=self._consume, args=(record,), daemon=True, name=f"wan2gp-{job.job_id}").start()
+        return job.job_id
+
+    @staticmethod
+    def _upscalers(wgp: Any) -> dict[str, tuple[str, tuple[str, ...]]]:
+        """Wan2GP's spatial upsampler plugins that post-process media, by method key: (label, media they take)."""
+        api = getattr(wgp, "upsampler_api", None)
+        if api is None:
+            return {}
+        methods: dict[str, tuple[str, tuple[str, ...]]] = {}
+        for definition in api.query_upsampler_defs(UPSAMPLER_TYPE_POSTPROCESSING):
+            media = tuple(str(kind) for kind in definition.get("media", ()))
+            for label, method in definition.get("methods", ()):
+                methods[str(method)] = (str(label), media)
+        return methods
+
+    @staticmethod
+    def _upscaler_files_present(wgp: Any, method: str) -> bool:
+        """Whether every file the plugin downloads for any of the method's scales is present, as its own download check
+        looks them up (`files_locator.locate_file` of `<folder>/<file>`); run it from the Wan2GP root."""
+        api, locator = wgp.upsampler_api, wgp.fl
+        names = set()
+        for scale in api.method_multipliers(method) or (1.0,):
+            for definition in api.download_defs_for_value(api.format_multiplier_value(method, scale)):
+                folders, lists = definition.get("sourceFolderList") or [""], definition.get("fileList") or []
+                for folder, files in zip(folders, lists, strict=False):
+                    names.update(f"{folder}/{name}" if folder else name for name in files)
+        return bool(names) and all(locator.locate_file(name, error_if_none=False) is not None for name in names)
 
     def _check_loras(self, wgp: Any, job: EngineJob) -> None:
         """Refuse a job whose LoRA file is not in Wan2GP's LoRA folder of its model type; Wan2GP would fail the task."""

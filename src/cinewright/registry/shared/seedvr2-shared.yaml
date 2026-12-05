@@ -1,0 +1,23 @@
+# Engine files Wan2GP loads for both SeedVR2 upscalers (3B and 7B) besides the transformer: the VAE and the positive
+# text embedding SeedVR2 conditions on. Source of truth: Wan2GP postprocessing/seedvr2/wgp_bridge.py (VAE_FILENAME,
+# POSITIVE_EMBEDDING_FILENAME, `_model_download_def`: repository DeepBeepMeep/MiniMax-H3, folder SeedVR2/) at the pinned
+# commit (38758d3c73366422efcf609abb63cab8385f3552).
+# Hashes and sizes: Hugging Face API (lfs.oid, lfs.size) for the repository at the revision below, read on 2026-12-05.
+# Licence: Apache-2.0, as SeedVR2's weights (LICENSE of ByteDance-Seed/SeedVR2-3B read); DeepBeepMeep converted them to
+# safetensors. The repository's name refers to another model it also hosts (MiniMax H3), whose files are not used.
+id: seedvr2-shared
+source:
+  provider: huggingface
+  repo: DeepBeepMeep/MiniMax-H3
+  revision: 723c8f701466a72d676b76bc4215b6c2b5ba01e5
+files:
+  - name: SeedVR2_VAE_bf16.safetensors
+    subfolder: SeedVR2/
+    url: https://huggingface.co/DeepBeepMeep/MiniMax-H3/resolve/723c8f701466a72d676b76bc4215b6c2b5ba01e5/SeedVR2/SeedVR2_VAE_bf16.safetensors
+    sha256: e358abf550e6d778adfca72b90214ed0ce135e3a7492118612be183123a7b7df
+    size_bytes: 501325158
+  - name: SeedVR2_pos_emb_bf16.safetensors
+    subfolder: SeedVR2/
+    url: https://huggingface.co/DeepBeepMeep/MiniMax-H3/resolve/723c8f701466a72d676b76bc4215b6c2b5ba01e5/SeedVR2/SeedVR2_pos_emb_bf16.safetensors
+    sha256: b9b007c76615fcc36085e5ea4d9470e9837b37057d5ac35e47a67226b1672d37
+    size_bytes: 594088

@@ -40,7 +40,7 @@ from cinewright.api.schemas import (
     Route,
 )
 from cinewright.core.clock import from_iso, to_iso
-from cinewright.core.router import IMAGE_CAPABILITIES, strictest
+from cinewright.core.router import IMAGE_CAPABILITIES, INPUT_SIZED_CAPABILITIES, strictest
 from cinewright.paths import DataPaths
 
 UPLOAD_PREFIX = ".upload-"  # temporary files of uploads in progress, directly in the asset directory
@@ -197,6 +197,9 @@ def provenance_params(
     An image job records no frames or fps: the registry defaults of video models fill them, but the engine renders
     one still image. Of `params.extra` only the keys the worker reports as passed on count; None when it reports none.
     """
+    if capability in INPUT_SIZED_CAPABILITIES:  # an upscale keeps its input's size grid, frames and sound: only the scale
+        extra = None if accepted_extra is None else {key: params.extra[key] for key in accepted_extra if key in params.extra}
+        return ProvenanceParams(scale=params.scale, extra=extra)
     image = capability in IMAGE_CAPABILITIES
     extra = None if accepted_extra is None else {key: params.extra[key] for key in accepted_extra if key in params.extra}
     return ProvenanceParams(

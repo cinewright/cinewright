@@ -892,8 +892,26 @@ a.cw-btn {
 
 .library__actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-2);
+}
+
+.upscale {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-2);
+}
+
+.upscale__controls {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.upscale__factor {
+  height: 26px;
+  font-size: 12px;
 }
 
 @media (max-width: 1080px) {

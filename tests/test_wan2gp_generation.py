@@ -143,6 +143,7 @@ def test_an_i2v_job_runs_the_installed_int8_and_its_provenance_records_it(served
         "frames": 241,
         "fps": 24,
         "guidance": None,
+        "scale": None,
         "audio": True,
         "extra": {"guidance_phases": 1},
         "quality": "balanced",
