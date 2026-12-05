@@ -692,7 +692,7 @@ class EngineProvisioner:
         record = self._read_record() if self.status().state == "ready" and self.installed() else None
         if record is None:
             return None
-        return WorkerLaunch(python=Path(record["python"]), engine=ENGINE_ID, wan2gp_root=Path(record["root"]))
+        return WorkerLaunch(python=Path(record["python"]), engine=ENGINE_ID, engine_root=Path(record["root"]))
 
     def stop(self, timeout: float = STOP_TIMEOUT_S) -> None:
         """Stop a running provisioning (at shutdown) and wait for it; the next start resumes it."""

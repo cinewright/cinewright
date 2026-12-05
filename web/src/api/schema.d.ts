@@ -324,14 +324,68 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Cast */
+        /**
+         * List Cast
+         * @description Cast entries (#14): characters, real people, products and pets, with reference images, by name.
+         */
         get: operations["listCast"];
+        put?: never;
+        /**
+         * Create Cast
+         * @description Create a cast entry from uploaded images. A `person` (a real person) is `biometric`, so its jobs stay on local hosts,
+         *     and needs `consent` for the current consent text; 409 `cast_exists` when the name is taken.
+         */
+        post: operations["createCast"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cast/consent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Cast Consent Text
+         * @description The consent text a user confirms for a real person's entry, with its version.
+         */
+        get: operations["getCastConsentText"];
         put?: never;
         post?: never;
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cast/{cast_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Cast */
+        get: operations["getCast"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Cast
+         * @description Delete an entry. Its consent record stays, marked revoked, as earlier outputs' provenance names it; its reference
+         *     images stay in the Library. Jobs queued before still run with it.
+         */
+        delete: operations["deleteCast"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Cast
+         * @description Change an entry's name, description, reference images or data class; jobs queued before keep the entry as it was.
+         */
+        patch: operations["updateCast"];
         trace?: never;
     };
     "/api/v1/engines/{engine_id}/provision": {
@@ -1324,6 +1378,12 @@ export interface components {
             /** Quant */
             quant: string;
             /**
+             * Reference Images
+             * @description Most reference images of the cast a job of it takes (#14)
+             * @default 0
+             */
+            reference_images: number;
+            /**
              * Sound
              * @description A clip of this capability carries a soundtrack (`params.audio`, #149)
              * @default false
@@ -1372,18 +1432,148 @@ export interface components {
              */
             reason: string;
         };
+        /**
+         * CastConsent
+         * @description A consent record (#14): who agreed, when it was confirmed, to which text. It stays when its entry is deleted, marked
+         *     revoked, so the provenance that names it can still be read.
+         */
+        CastConsent: {
+            /**
+             * Confirmed At
+             * Format: date-time
+             */
+            confirmed_at: string;
+            /** Id */
+            id: string;
+            /** Revoked At */
+            revoked_at?: string | null;
+            /** Subject */
+            subject: string;
+            /** Text Version */
+            text_version: number;
+        };
+        /**
+         * CastConsentGiven
+         * @description The confirmation that a real person agreed to their likeness being stored and used (#14), sent with a `person` entry.
+         */
+        CastConsentGiven: {
+            /**
+             * Confirmed
+             * @description The user confirmed the consent text; always true
+             * @constant
+             */
+            confirmed: true;
+            /**
+             * Subject
+             * @description Who agreed: the person's name as the user gives it
+             */
+            subject: string;
+            /**
+             * Text Version
+             * @description The version of the consent text the user confirmed (`GET /cast/consent`)
+             */
+            text_version: number;
+        };
+        /**
+         * CastConsentText
+         * @description The text a user confirms for a real person's entry; `text_version` names it in the consent record.
+         */
+        CastConsentText: {
+            /** Text */
+            text: string;
+            /** Version */
+            version: number;
+        };
+        /** CastCreate */
+        CastCreate: {
+            /** @description Required for a `person`, refused for the other kinds */
+            consent?: components["schemas"]["CastConsentGiven"] | null;
+            /** @description null: `biometric` for a `person`, else `private`. A `person` is always `biometric` */
+            data_class?: components["schemas"]["DataClass"] | null;
+            /**
+             * Description
+             * @description What the entry looks like; it joins the prompt of each job that uses it
+             */
+            description?: string | null;
+            kind: components["schemas"]["CastKind"];
+            /** Name */
+            name: string;
+            /**
+             * References
+             * @description Reference images, uploaded with POST /assets; each takes the entry's data class if that is stricter
+             */
+            references: string[];
+        };
+        /**
+         * CastKind
+         * @description What a cast entry is (#14). A `person` is a real person: their face is biometric data and needs their consent. A
+         *     `place` is a location, a `style` a look; both keep a scene or a look the same across clips.
+         * @enum {string}
+         */
+        CastKind: "person" | "fictional" | "product" | "pet" | "place" | "style";
         /** CastList */
         CastList: {
             /** Items */
             items: components["schemas"]["CastSummary"][];
         };
-        /** CastSummary */
+        /**
+         * CastPatch
+         * @description Changes to a cast entry; each change counts its `version` up. The kind and the consent stay as created.
+         */
+        CastPatch: {
+            /** @description Not for a `person`, which stays `biometric` */
+            data_class?: components["schemas"]["DataClass"] | null;
+            /**
+             * Description
+             * @description An empty string removes it
+             */
+            description?: string | null;
+            /** Name */
+            name?: string | null;
+            /** References */
+            references?: string[] | null;
+        };
+        /**
+         * CastSummary
+         * @description A cast entry (#14): a character, a real person, a product or a pet that stays the same across jobs.
+         */
         CastSummary: {
+            /** @description A real person's consent record; null for the other kinds */
+            consent?: components["schemas"]["CastConsent"] | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
             data_class: components["schemas"]["DataClass"];
-            /** Id */
+            /** Description */
+            description?: string | null;
+            /**
+             * Id
+             * @description A cast entry's id (`GET /cast`)
+             */
             id: string;
+            kind: components["schemas"]["CastKind"];
             /** Name */
             name: string;
+            /**
+             * References
+             * @description Reference images, in order; the first is the cover
+             */
+            references?: string[];
+            /**
+             * Shots
+             * @description Library assets whose provenance names the entry
+             * @default 0
+             */
+            shots: number;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Version */
+            version: number;
         };
         /**
          * ClientKind
@@ -1412,9 +1602,9 @@ export interface components {
         EngineBinding: {
             /**
              * Engine
-             * @constant
+             * @description Engine id, a key of the engine pins (e.g. `wan2gp`); a model may name several engines, one binding each
              */
-            engine: "wan2gp";
+            engine: string;
             /**
              * Model Type
              * @description Engine-side model id, e.g. Wan2GP `model_type`
@@ -1713,8 +1903,8 @@ export interface components {
         };
         /**
          * InputRole
-         * @description What a job input is for: the `start` frame or image, the `end` frame of a clip (#148); `reference` images arrive later
-         *     in phase 2.
+         * @description What a job input is for: the `start` frame or image, the `end` frame of a clip (#148), a `reference` image of a cast
+         *     entry (#14; the core adds those from the request's `cast`, a request does not send them).
          * @enum {string}
          */
         InputRole: "start" | "end" | "reference";
@@ -1903,7 +2093,7 @@ export interface components {
         };
         /** JobInput */
         JobInput: {
-            /** @description What the input is for: at most one `start`, and for i2v at most one `end` frame with it, on a model whose registry entry has `end_frame` (#148); `reference` is not accepted yet. For i2v the `start` may be a clip: the new clip continues it from its last frame (extend, #148; GET /assets/{sha256}/last-frame shows that frame) */
+            /** @description What the input is for: at most one `start`, and for i2v at most one `end` frame with it, on a model whose registry entry has `end_frame` (#148); `reference` images come from the request's `cast`, not from `inputs`. For i2v the `start` may be a clip: the new clip continues it from its last frame (extend, #148; GET /assets/{sha256}/last-frame shows that frame) */
             role: components["schemas"]["InputRole"];
             /**
              * Sha256
@@ -1985,6 +2175,11 @@ export interface components {
              */
             candidates: number;
             capability: components["schemas"]["Capability"];
+            /**
+             * Cast
+             * @description Cast entries in the job (#14), each once: their descriptions join the prompt, their reference images go to a model that takes them (`reference_images`), the strictest of their data classes applies (a real person is `biometric`, so the job stays local), and the outputs' provenance names them. With a recipe, every step takes them
+             */
+            cast?: string[];
             /**
              * Count
              * @description Variations: one job each under a shared `generation_id`, with consecutive seeds from the resolved seed
@@ -2520,6 +2715,11 @@ export interface components {
          */
         Provenance: {
             asset: components["schemas"]["ProvenanceAsset"];
+            /**
+             * Cast
+             * @description The cast entries the job used (#14)
+             */
+            cast?: components["schemas"]["ProvenanceCast"][];
             client?: components["schemas"]["ProvenanceClient"] | null;
             /**
              * Created At
@@ -2564,6 +2764,43 @@ export interface components {
             sha256: string;
             /** Size Bytes */
             size_bytes: number;
+        };
+        /**
+         * ProvenanceCast
+         * @description A cast entry a job used (#14), as it was when the job was queued.
+         */
+        ProvenanceCast: {
+            /**
+             * Conditioning
+             * @description How the job used the entry: its reference images went to the model (and are the output's `reference` parents), or the model takes none and only the description in the prompt carried it
+             * @enum {string}
+             */
+            conditioning: "reference_images" | "prompt";
+            /**
+             * Consent Id
+             * @description The consent record (`CastConsent`) of a real person; null otherwise
+             */
+            consent_id?: string | null;
+            /** Description */
+            description?: string | null;
+            /**
+             * Id
+             * @description A cast entry's id (`GET /cast`)
+             */
+            id: string;
+            kind: components["schemas"]["CastKind"];
+            /** Name */
+            name: string;
+            /**
+             * References
+             * @description The entry's reference images then, in its order
+             */
+            references?: string[];
+            /**
+             * Version
+             * @description The entry's version: each change of its name, description or images counts one up
+             */
+            version: number;
         };
         /** ProvenanceClient */
         ProvenanceClient: {
@@ -3163,6 +3400,8 @@ export interface components {
         WorkerInput: {
             /** Media Type */
             media_type: string;
+            /** @description What the input is for; the core sends start, then end, then reference images (#14) */
+            role?: components["schemas"]["InputRole"] | null;
             /**
              * Sha256
              * @description Lowercase hex SHA-256
@@ -4235,6 +4474,288 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    createCast: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CastCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CastSummary"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    getCastConsentText: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CastConsentText"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    getCast: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cast_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CastSummary"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    deleteCast: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cast_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    updateCast: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cast_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CastPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CastSummary"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

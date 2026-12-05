@@ -61,7 +61,11 @@ from cinewright.api.schemas import (
     Capability,
     CapabilityEntry,
     CapabilityList,
+    CastConsentText,
+    CastCreate,
     CastList,
+    CastPatch,
+    CastSummary,
     ClientKind,
     DataClass,
     EngineInfo,
@@ -113,6 +117,7 @@ from cinewright.api.schemas import (
     Priority,
     Progress,
     ProvenanceAsset,
+    ProvenanceCast,
     ProvenanceLora,
     QualityTier,
     QuotaEviction,
@@ -141,6 +146,7 @@ from cinewright.api.schemas import (
 )
 from cinewright.config import Config
 from cinewright.core import agents, calibration, dialect, hardware, posters, recommendation, router
+from cinewright.core import cast as casting
 from cinewright.core.assets import (
     BlobStore,
     BlobWriter,
@@ -155,7 +161,7 @@ from cinewright.core.clock import Clock, from_iso, to_iso, utcnow
 from cinewright.core.engines import load_engine_pins
 from cinewright.core.errors import Conflict, CoreError, Infeasible, Invalid, NotFound, NotImplementedFeature, Unauthorized
 from cinewright.core.events import EventLog, Published
-from cinewright.core.licenses import WANGP_NAME, WANGP_NOTICE, license_notices
+from cinewright.core.licenses import license_notices
 from cinewright.core.modelstore import (
     GB,
     Eviction,
@@ -220,6 +226,7 @@ ASSET_DELETE_RETRY_S = 0.1
 Detector = Callable[[Path, str], HardwareProfile]
 
 _JOB_SELECT = "SELECT jobs.*, agents.name AS agent_name FROM jobs LEFT JOIN agents ON agents.id = jobs.agent_id"
+_INPUT_ORDER = {InputRole.START: 0, InputRole.END: 1, InputRole.REFERENCE: 2}
 _STATUS_RANK = {CalibrationStatus.RUNS: 0, CalibrationStatus.SLOW: 1, CalibrationStatus.WONT_RUN: 2}
 
 
@@ -348,10 +355,11 @@ class Core:
         # worker. Changed only inside write transactions, which the core serializes.
         self._release_asked: dict[str, tuple[datetime, str]] = {}
         self._holding: set[str] = set()  # workers that hold their host's GPU (`_note_holding`), besides those in a job
+        self._engine_pins = load_engine_pins()
         self.provisioner = (
             provisioner
             if provisioner is not None
-            else EngineProvisioner(self.paths, load_engine_pins()[WAN2GP], uv=bundled_uv(), clock=clock)
+            else EngineProvisioner(self.paths, self._engine_pins[WAN2GP], uv=bundled_uv(), clock=clock)
         )
         self.provisioner.on_change = self._engine_changed
         self.provisioner.driver = self._engine_driver
@@ -432,7 +440,7 @@ class Core:
                 supervisor = self._worker_supervisor(launch)
                 supervisor.start(core_url=core_url, enrollment_token=self.enrollment_token, paths=self.paths, clock=self.clock)
             except Exception:  # noqa: BLE001 - the core keeps serving; the Hosts view shows no worker
-                log.exception("Starting the local worker on %s failed", launch.wan2gp_root)
+                log.exception("Starting the local worker on %s failed", launch.engine_root)
                 return
             self._own_supervisor = self.supervisor = supervisor
         log.info("The engine is ready; starting the local worker with %s.", launch.python)
@@ -638,10 +646,10 @@ class Core:
         status = status if status is not None else self.provisioner.status()
         return EngineInfo(
             id=WAN2GP,
-            name=WANGP_NAME,
+            name=self._engine_pins[WAN2GP].name,
             version=status.version,
             state=status.state,
-            notice=WANGP_NOTICE,
+            notice=self._engine_pins[WAN2GP].licence.notice,
             progress=status.progress,
             error=status.error,
         )
@@ -686,7 +694,7 @@ class Core:
         return Health(status="ok" if ok else "degraded", checks=checks)
 
     def license_notices(self) -> LicenseNotices:
-        return license_notices()
+        return license_notices(self._engine_pins)
 
     def get_settings(self) -> Settings:
         stored = {row["key"]: json.loads(row["value"]) for row in self.db.query("SELECT key, value FROM settings")}
@@ -788,6 +796,7 @@ class Core:
                             hosts=allowed,
                             sound=model.sound and capability not in router.IMAGE_CAPABILITIES,
                             end_frame=model.end_frame and capability == Capability.I2V,
+                            reference_images=model.reference_images,
                         )
                     )
         return CapabilityList(items=items)
@@ -1294,7 +1303,7 @@ class Core:
 
     def _engine_root(self) -> Path | None:
         launch = self.provisioner.worker_launch()
-        return launch.wan2gp_root if launch is not None else None
+        return launch.engine_root if launch is not None else None
 
     def _in_background(self, name: str, target: Callable[[], None]) -> None:
         """Run `target` in a thread that `close` waits for; it ends early once `_closed` is set."""
@@ -1474,8 +1483,9 @@ class Core:
     # ------------------------------------------------------------------ jobs
 
     def _data_class(self, request: JobRequest) -> DataClass:
-        """The strictest data class of the request and its input assets."""
-        classes = [request.data_class]
+        """The strictest data class of the request, its input assets and its cast entries (#14)."""
+        with self.db.transaction() as conn:
+            classes = [request.data_class, *casting.data_classes(conn, request.cast)]
         for sha256 in dict.fromkeys(request.input_hashes):
             row = self.db.query_one("SELECT data_class FROM assets WHERE sha256 = ?", (sha256,))
             if row is None:
@@ -1487,7 +1497,7 @@ class Core:
         """Route one request; a request that runs a recipe goes through `_recipe_steps` first. A recipe `step` may lack
         its start input while planned: an earlier step makes it."""
         if any(item.role == InputRole.REFERENCE for item in request.inputs):
-            raise NotImplementedFeature("Inputs with the role reference", "phase 2")
+            raise Invalid("Reference images come from cast entries: name the entries in cast instead of sending reference inputs.")
         if sum(item.role == InputRole.START for item in request.inputs) > 1:
             raise Invalid("A job takes at most one start input; name one asset with the role start.")
         ends = sum(item.role == InputRole.END for item in request.inputs)
@@ -1501,6 +1511,8 @@ class Core:
         self._check_clip_inputs(request)
         loras = self._request_loras(request)
         data_class = self._data_class(request)
+        with self.db.transaction() as conn:
+            references = len(casting.reference_hashes(casting.resolve(conn, request.cast)))
         plan = router.plan(
             request,
             data_class,
@@ -1514,6 +1526,7 @@ class Core:
             installed_loras={LOCAL_HOST_ID: self.models.installed_loras()},
             load_times=self._load_times(),
             prefer_held=prefer_held,
+            references=references,
         )
         return plan, data_class
 
@@ -1590,6 +1603,7 @@ class Core:
                     quality=step.quality or request.quality,
                     aspect=step.aspect if step.aspect is not None else request.aspect,
                     loras=list(step.loras),
+                    cast=list(request.cast),
                 )
             except ValidationError as exc:
                 raise Invalid(f"Step {step.id} of recipe {recipe.id}: {exc.errors()[0]['msg']}.") from None
@@ -1904,9 +1918,12 @@ class Core:
         state = JobState.AWAITING_APPROVAL if plan.requires_approval else JobState.QUEUED
         if agent_id is not None:  # the token's quota and budget; refused before anything is stored
             agents.check_limits(tx.conn, agent_id, plan.cost_eur, tx.now)
+        # The cast as it is now, in the transaction that stores the job: later changes of an entry leave the job alone (#14).
+        reference_images = self._require_model(plan.route.model_id).reference_images
+        cast_snapshot = casting.snapshot(casting.resolve(tx.conn, request.cast), reference_images)
         tx.conn.execute(
             "INSERT INTO jobs (id, state, priority, capability, data_class, request, route, seed, client, agent_id, eta_seconds, "
-            "cost_eur, created_at, generation_id, variation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "cost_eur, created_at, generation_id, variation, cast_snapshot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 job_id,
                 state.value,
@@ -1923,6 +1940,7 @@ class Core:
                 to_iso(tx.now),
                 generation_id,
                 variation,
+                casting.dump(cast_snapshot),
             ),
         )
         if plan.requires_approval:
@@ -2074,10 +2092,11 @@ class Core:
         query = query or LibraryQuery()
         totals = self.db.query_one("SELECT COUNT(*) AS count, COALESCE(SUM(size_bytes), 0) AS size FROM assets")
         library = LibraryTotals(count=totals["count"], size_bytes=totals["size"])
-        if query.cast:  # no asset names a cast member before #14
-            return AssetList(items=[], totals=library)
         where: list[str] = []
         params: list[object] = []
+        if query.cast:  # the assets whose provenance names the cast entry (#14)
+            where.append("EXISTS (SELECT 1 FROM json_each(assets.provenance, '$.cast') WHERE json_extract(json_each.value, '$.id') = ?)")
+            params.append(query.cast)
         if query.preset:  # a preset is a recipe (#13): the assets whose provenance names it
             where.append("json_extract(provenance, '$.recipe.id') = ?")
             params.append(query.preset)
@@ -2167,7 +2186,7 @@ class Core:
     def _engine_ffmpeg(self) -> Path | None:
         """The engine environment's ffmpeg, or None while the engine is not ready."""
         launch = self.provisioner.worker_launch()
-        ffmpeg = launch.wan2gp_root / FFMPEG_DIR / "ffmpeg.exe" if launch is not None else None
+        ffmpeg = launch.engine_root / FFMPEG_DIR / "ffmpeg.exe" if launch is not None else None
         return ffmpeg if ffmpeg is not None and ffmpeg.is_file() else None
 
     def _engine_poster(self, video: Path) -> bytes | None:
@@ -2265,6 +2284,26 @@ class Core:
                 raise Conflict(
                     f"This asset is an input of job {job['id']}, which is still {_STATE_WORDS[job['state']]}, so it was not deleted. "
                     "Delete it once that job has ended."
+                )
+            entry = conn.execute(
+                "SELECT name FROM cast_entries WHERE id IN (SELECT cast_id FROM cast_references WHERE sha256 = ?) ORDER BY name LIMIT 1",
+                (sha256,),
+            ).fetchone()
+            if entry is not None:
+                raise Conflict(
+                    f"This image is a reference image of the cast entry {entry['name']}, so it was not deleted. "
+                    "Remove it from that entry first.",
+                    code="cast_reference",
+                )
+            job = conn.execute(
+                "SELECT id, state FROM jobs WHERE state IN (?, ?, ?, ?) AND EXISTS (SELECT 1 FROM json_each(jobs.cast_snapshot) AS entry, "
+                "json_each(entry.value, '$.references') AS ref WHERE ref.value = ?) ORDER BY created_at LIMIT 1",
+                (*_UNFINISHED_STATES, sha256),
+            ).fetchone()
+            if job is not None:
+                raise Conflict(
+                    f"This image is a cast reference of job {job['id']}, which is still {_STATE_WORDS[job['state']]}, so it was not "
+                    "deleted. Delete it once that job has ended."
                 )
             # Jobs keep their state and events. An upload of a job that still runs stays: that job records it at completion.
             conn.execute(
@@ -2412,7 +2451,27 @@ class Core:
         return RecipeList(items=[entry.recipe.summary(entry.bundled) for entry in self.recipes.all()])
 
     def list_cast(self) -> CastList:
-        return CastList(items=[])
+        with self.db.transaction() as conn:
+            return CastList(items=casting.list_entries(conn))
+
+    def get_cast(self, cast_id: str) -> CastSummary:
+        with self.db.transaction() as conn:
+            return casting.get(conn, cast_id)
+
+    def cast_consent_text(self) -> CastConsentText:
+        return casting.consent_text()
+
+    def create_cast(self, spec: CastCreate) -> CastSummary:
+        with self.db.transaction() as conn:
+            return casting.create(conn, spec, self.clock())
+
+    def update_cast(self, cast_id: str, patch: CastPatch) -> CastSummary:
+        with self.db.transaction() as conn:
+            return casting.update(conn, cast_id, patch, self.clock())
+
+    def delete_cast(self, cast_id: str) -> None:
+        with self.db.transaction() as conn:
+            casting.delete(conn, cast_id, self.clock())
 
     def list_presets(self) -> PresetList:
         """The newest version of each recipe marked as a preset (#13), with the models it runs with and whether it runs here."""
@@ -2721,9 +2780,13 @@ class Core:
         model = self._require_model(route.model_id)
         binding = self.registry.binding(route.model_id, route.quant, route.engine)
         inputs = []
-        # Start before end: the worker protocol names no roles, and an engine adapter takes the frames in this order.
-        ordered = sorted(request.inputs, key=lambda item: item.role != InputRole.START)
-        for sha256 in (item.sha256 for item in ordered):
+        entries = casting.load(row["cast_snapshot"])
+        # Start, then end, then the cast's reference images: adapters of earlier workers read no roles and take the
+        # frames in this order.
+        ordered = sorted(request.inputs, key=lambda item: _INPUT_ORDER[item.role])
+        ordered += [JobInput(sha256=sha256, role=InputRole.REFERENCE) for sha256 in self._job_references(entries, model)]
+        for item in ordered:
+            sha256 = item.sha256
             asset = conn.execute("SELECT media_type, last_frame_sha256 FROM assets WHERE sha256 = ?", (sha256,)).fetchone()
             media_type = asset["media_type"]
             if media_type.startswith("video/") and asset["last_frame_sha256"] is not None:
@@ -2731,7 +2794,7 @@ class Core:
             # Path only: the worker resolves it against its own core URL, which may name the loopback
             # address differently (localhost vs 127.0.0.1) than the core's configuration.
             url = f"{API_PREFIX}/worker/inputs/{sha256}"
-            inputs.append(WorkerInput(sha256=sha256, media_type=media_type, url=url))
+            inputs.append(WorkerInput(sha256=sha256, media_type=media_type, url=url, role=item.role))
         return WorkerJob(
             job_id=row["id"],
             lease_id=row["lease_id"],
@@ -2740,7 +2803,7 @@ class Core:
             model_id=route.model_id,
             quant=route.quant,
             engine_model=binding.model_type,
-            prompt=dialect.translate_prompt(request.prompt, model.prompt_dialect),
+            prompt=dialect.translate_prompt(casting.compose_prompt(request.prompt, entries), model.prompt_dialect),
             negative_prompt=request.negative_prompt,
             inputs=inputs,
             params=router.effective_params(request, model, row["seed"]),
@@ -2751,14 +2814,30 @@ class Core:
             candidate_seeds=candidate_seeds(row["seed"], request.candidates),
         )
 
+    @staticmethod
+    def _job_references(entries: Sequence[ProvenanceCast], model: ModelDescriptor | None) -> list[str]:
+        """The cast's reference images a job on `model` sends to the engine: none unless its entries were snapshot with
+        `reference_images` conditioning, at most the model's `reference_images`."""
+        if model is None or not any(entry.conditioning == "reference_images" for entry in entries):
+            return []
+        return casting.reference_hashes(entries, model.reference_images)
+
     def worker_input_path(self, worker_id: str, sha256: str) -> Path:
-        rows = self.db.query("SELECT request FROM jobs WHERE worker_id = ? AND state IN (?, ?)", (worker_id, *ACTIVE_STATES))
-        hashes = {sha256 for row in rows for sha256 in JobRequest.model_validate_json(row["request"]).input_hashes}
-        if hashes:  # a clip's input is its last frame (`_worker_job`)
-            marks = ", ".join("?" * len(hashes))
-            frames = self.db.query(f"SELECT last_frame_sha256 FROM assets WHERE sha256 IN ({marks})", sorted(hashes))  # noqa: S608
+        rows = self.db.query(
+            "SELECT request, route, cast_snapshot FROM jobs WHERE worker_id = ? AND state IN (?, ?)", (worker_id, *ACTIVE_STATES)
+        )
+        requested = {sha256 for row in rows for sha256 in JobRequest.model_validate_json(row["request"]).input_hashes}
+        hashes = set(requested)
+        if requested:  # a clip's input is its last frame (`_worker_job`)
+            marks = ", ".join("?" * len(requested))
+            frames = self.db.query(f"SELECT last_frame_sha256 FROM assets WHERE sha256 IN ({marks})", sorted(requested))  # noqa: S608
             hashes |= {row["last_frame_sha256"] for row in frames if row["last_frame_sha256"] is not None}
-        if sha256 in hashes and self.blobs.exists(sha256):
+
+        def referenced(row: sqlite3.Row) -> bool:
+            model = self.registry.get(Route.model_validate_json(row["route"]).model_id)
+            return sha256 in self._job_references(casting.load(row["cast_snapshot"]), model)
+
+        if (sha256 in hashes or any(referenced(row) for row in rows)) and self.blobs.exists(sha256):
             return self.blobs.path(sha256)
         raise NotFound(f"Input {sha256} belongs to no job leased to this worker.")
 
@@ -2860,6 +2939,8 @@ class Core:
             model = self.registry.get(route.model_id)
             files = self._model_files(model, route, variant)
             loras = [ProvenanceLora(name=lora.name, sha256=item.sha256, weight=item.weight) for lora, item in self._job_loras(request)]
+            entries = casting.load(row["cast_snapshot"])
+            references = self._job_references(entries, model)
             params = None
             if model is not None:
                 effective = router.effective_params(request, model, seed)
@@ -2891,6 +2972,8 @@ class Core:
                     file_sha256=files,
                     params=params,
                     loras=loras,
+                    cast=entries,
+                    references=references,
                     engine_version=completion.engine_version or worker.engine_version,
                     seed=seed,
                     host=host,

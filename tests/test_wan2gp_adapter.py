@@ -798,6 +798,18 @@ def test_settings_mapping(tmp_path):
     assert settings["output_filename"] == "" and "unknown_key" not in settings and "_api" not in settings
 
 
+def test_a_casts_reference_images_become_image_refs(tmp_path):
+    # Wan2GP's API infers the reference mode (`video_prompt_type` "I") from `image_refs` (shared/api.py at the pin, #14).
+    start, first, second = (str(tmp_path / name) for name in ("start.png", "a.png", "b.png"))
+    job = dataclasses.replace(make_job(tmp_path, inputs=(start, first, second)), input_roles=("start", "reference", "reference"))
+    settings = build_settings({**DEFAULTS, "model_type": "i2v_2_2"}, job)
+    assert (settings["image_start"], settings["image_refs"]) == (start, [first, second])
+    still = dataclasses.replace(make_job(tmp_path, "z_image", (first,), capability="t2i"), input_roles=("reference",))
+    assert build_settings({**DEFAULTS, "model_type": "z_image"}, still)["image_refs"] == [first]
+    # Without roles (a core before #14) every image is a frame, as before.
+    assert "image_refs" not in build_settings({**DEFAULTS, "model_type": "i2v_2_2"}, make_job(tmp_path, inputs=(start,)))
+
+
 # Keys and values from the review's end-to-end probe plus other non-plain settings of Wan2GP's defaults.
 FORBIDDEN_EXTRA = {
     "spatial_upsampling": "flashvsr",

@@ -434,10 +434,10 @@ def test_inputs_name_their_role(client):
         problem = assert_problem(client.post(f"{API}{path}", json={**body, "inputs": [sha]}), 422, "urn:cinewright:problem:invalid")
         assert '{"sha256": "<sha256>", "role": "start"}' in str(problem.model_dump())
 
-    # Reference images arrive later in phase 2; an end frame belongs to image-to-video (#148, `test_end_frame.py`).
+    # Reference images come from cast entries (#14); an end frame belongs to image-to-video (#148, `test_end_frame.py`).
     refused = client.post(f"{API}/jobs", json={**body, "inputs": [{"sha256": sha, "role": "reference"}]})
-    problem = assert_problem(refused, 501, "urn:cinewright:problem:not-implemented")
-    assert problem.detail == "Inputs with the role reference arrives in phase 2."
+    problem = assert_problem(refused, 422, "urn:cinewright:problem:invalid")
+    assert problem.detail == "Reference images come from cast entries: name the entries in cast instead of sending reference inputs."
     end = client.post(f"{API}/estimate", json={**body, "inputs": [{"sha256": sha, "role": "end"}]})
     assert assert_problem(end, 422).detail == "Only image-to-video takes an end frame; i2i takes none."
 
