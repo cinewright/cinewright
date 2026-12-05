@@ -246,7 +246,7 @@ def release_copy(**changes):
 def test_the_bundled_llama_cpp_pin_is_a_release_pin(tmp_path):
     pin = load_engine_pins(write_copy(tmp_path, copy.deepcopy(RAW)))["llamacpp"]
     assert isinstance(pin, ReleasePin)
-    assert pin.release == "b12780" and pin.entry == "llama-mtmd-cli.exe" and pin.licence.name == "MIT"
+    assert pin.release == "b12780" and pin.entry == "llama-server.exe" and pin.licence.name == "MIT"
     assert [archive.url.rsplit("/", 1)[1] for archive in pin.archives] == [
         "llama-b12780-bin-win-cuda-13.5-x64.zip",
         "cudart-llama-bin-win-cuda-13.5-x64.zip",

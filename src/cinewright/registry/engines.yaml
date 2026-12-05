@@ -110,8 +110,9 @@ llamacpp:
     - url: https://github.com/ggml-org/llama.cpp/releases/download/b12780/cudart-llama-bin-win-cuda-13.5-x64.zip
       sha256: c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba
       size: 426314199
-  # The multimodal command line tool: one prompt with images in, text out.
-  entry: llama-mtmd-cli.exe
+  # The OpenAI-compatible HTTP server, started on a loopback port for one batch of images: it keeps the model loaded across
+  # them, takes images inline and turns the model's thinking off (`--reasoning off`), which llama-mtmd-cli cannot.
+  entry: llama-server.exe
   # CUDA 13 needs the R580 driver branch, as WanGP's torch build does.
   min_driver: "580"
   licence:

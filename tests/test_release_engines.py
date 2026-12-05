@@ -31,11 +31,11 @@ def zipped(files: dict[str, bytes]) -> bytes:
     return buffer.getvalue()
 
 
-BINARIES = zipped({"llama-mtmd-cli.exe": b"cli", "ggml-cuda.dll": b"cuda kernels"})
+BINARIES = zipped({"llama-server.exe": b"cli", "ggml-cuda.dll": b"cuda kernels"})
 RUNTIME = zipped({"cudart64_13.dll": b"runtime"})
 
 
-def pin(archives: dict[str, bytes], entry: str = "llama-mtmd-cli.exe") -> ReleasePin:
+def pin(archives: dict[str, bytes], entry: str = "llama-server.exe") -> ReleasePin:
     return ReleasePin.model_validate(
         {
             "kind": "release",
@@ -68,7 +68,7 @@ class Server:
 ARCHIVES = {"llama-b1-bin-win-cuda-13.5-x64.zip": BINARIES, "cudart-llama-bin-win-cuda-13.5-x64.zip": RUNTIME}
 
 
-def provisioner(tmp_path, served: dict[str, bytes] | None = None, *, archives=ARCHIVES, platform="win32", entry="llama-mtmd-cli.exe"):
+def provisioner(tmp_path, served: dict[str, bytes] | None = None, *, archives=ARCHIVES, platform="win32", entry="llama-server.exe"):
     server = Server(dict(archives if served is None else served))
     made = ReleaseProvisioner(
         DataPaths(tmp_path / "data"),
@@ -104,7 +104,7 @@ def test_it_downloads_checks_and_unpacks_every_archive_into_one_folder(tmp_path)
     assert made.status().version == TAG
     root = made.ready_root()
     assert root == made.directory / TAG
-    assert sorted(path.name for path in root.iterdir()) == ["cudart64_13.dll", "ggml-cuda.dll", "llama-mtmd-cli.exe"]
+    assert sorted(path.name for path in root.iterdir()) == ["cudart64_13.dll", "ggml-cuda.dll", "llama-server.exe"]
     assert (made.directory / RECORD).is_file() and not any((made.directory / "downloads").iterdir())
     assert len(server.requests) == 2
     assert made.worker_launch() is None and made.ffmpeg() is None and not made.retry_optional()
@@ -132,13 +132,13 @@ def test_a_download_that_does_not_match_its_pin_fails_and_is_deleted(tmp_path):
 
 
 def test_archives_without_the_entry_program_install_nothing(tmp_path):
-    made, _ = provisioner(tmp_path, entry="llama-server.exe")
+    made, _ = provisioner(tmp_path, entry="llama-missing.exe")
     assert run(made)[-1] == "failed"
     assert made.status().error.code == "archive_invalid" and not made.root.exists()
 
 
 def test_an_archive_with_an_unsafe_path_is_refused(tmp_path):
-    archives = {"llama-b1-bin-win-cuda-13.5-x64.zip": zipped({"../outside.exe": b"x", "llama-mtmd-cli.exe": b"cli"})}
+    archives = {"llama-b1-bin-win-cuda-13.5-x64.zip": zipped({"../outside.exe": b"x", "llama-server.exe": b"cli"})}
     made, _ = provisioner(tmp_path, archives=archives)
     assert run(made)[-1] == "failed"
     assert made.status().error.code == "archive_invalid" and not (tmp_path / "data" / "engines" / "outside.exe").exists()
