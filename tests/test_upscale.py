@@ -101,6 +101,12 @@ def test_the_bundled_upscalers_install_their_files_where_wan2gp_looks_them_up():
     assert seedvr2_7b.upscaler and seedvr2_7b.engines[0].model_type == "seedvr2_7b"
     paths = [file.path for file in plan_files(registry, "seedvr2-7b", "int8", "int8")]
     assert paths == [f"SeedVR2/{name}" for name in ["SeedVR2_7B_int8_convrot.safetensors", *names[1:]]]
+    # RelayVSR needs its native x2 files for factors up to x2 and its x4 files above, so both sets are installed.
+    relayvsr = registry.get("relayvsr")
+    assert relayvsr.upscaler and relayvsr.engines[0].model_type == "relayvsr"
+    paths = [file.path for file in plan_files(registry, "relayvsr", "int8", "int8")]
+    parts = ("keyframes_int8_convrot.safetensors", "decoder_bf16.safetensors")
+    assert paths == [f"RelayVSR/{prefix}_{part}" for prefix in ("RelayVSR_X2", "RelayVSR") for part in parts]
 
 
 # ---------------------------------------------------------------------- routing
