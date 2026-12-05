@@ -2077,7 +2077,7 @@
         "properties": {
           "role": {
             "$ref": "#/components/schemas/InputRole",
-            "description": "What the input is for: at most one `start`, and for i2v at most one `end` frame with it, on a model whose registry entry has `end_frame` (#148); `reference` is not accepted yet"
+            "description": "What the input is for: at most one `start`, and for i2v at most one `end` frame with it, on a model whose registry entry has `end_frame` (#148); `reference` is not accepted yet. For i2v the `start` may be a clip: the new clip continues it from its last frame (extend, #148; GET /assets/{sha256}/last-frame shows that frame)"
           },
           "sha256": {
             "description": "The input asset (uploaded with POST /assets)",
@@ -5511,7 +5511,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "List Agents",
@@ -5563,7 +5563,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Create Agent",
@@ -5618,7 +5618,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Revoke Agent",
@@ -5661,7 +5661,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -5719,7 +5719,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -5777,7 +5777,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -5982,7 +5982,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "List Assets",
@@ -6167,7 +6167,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Upload Asset",
@@ -6227,7 +6227,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Delete Asset",
@@ -6280,7 +6280,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Get Asset",
@@ -6344,7 +6344,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Update Asset",
@@ -6395,10 +6395,73 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Get Asset Content",
+        "tags": [
+          "assets"
+        ]
+      }
+    },
+    "/api/v1/assets/{sha256}/last-frame": {
+      "get": {
+        "description": "The last frame of a clip at its own size, as a PNG: the frame an image-to-video job with this clip as its `start`\ninput continues from (#148). Made with the engine's ffmpeg on the first request; 409 while the engine is not ready,\n422 for an asset that is no clip or a file ffmpeg cannot read.",
+        "operationId": "getAssetLastFrame",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Sha256",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/png": {}
+            },
+            "description": "The clip's last frame"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "summary": "Get Asset Last Frame",
         "tags": [
           "assets"
         ]
@@ -6447,7 +6510,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Get Asset Poster",
@@ -6502,7 +6565,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Get Asset Provenance",
@@ -6569,7 +6632,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Get Asset Remix Request",
@@ -6613,7 +6676,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -6679,7 +6742,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -6733,7 +6796,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -6787,7 +6850,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -6853,7 +6916,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Provision Engine",
@@ -6931,7 +6994,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -7039,7 +7102,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -7116,7 +7179,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -7170,7 +7233,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -7224,7 +7287,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -7267,7 +7330,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Get Health",
@@ -7310,7 +7373,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -7360,7 +7423,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -7445,7 +7508,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -7574,7 +7637,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -7709,7 +7772,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "429": {
             "content": {
@@ -7796,7 +7859,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -7872,7 +7935,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -7949,7 +8012,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -7992,7 +8055,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Get Licenses",
@@ -8036,7 +8099,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -8108,7 +8171,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -8185,7 +8248,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -8239,7 +8302,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -8329,7 +8392,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -8394,7 +8457,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -8505,7 +8568,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -8559,7 +8622,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -8613,7 +8676,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -8687,7 +8750,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -8766,7 +8829,7 @@
                 }
               }
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -8821,7 +8884,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "501": {
             "content": {
@@ -8864,7 +8927,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Get Settings",
@@ -8904,7 +8967,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Update Settings",
@@ -8936,7 +8999,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Get System",
@@ -8990,7 +9053,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Shutdown System",
@@ -9044,7 +9107,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Install Update",
@@ -9137,7 +9200,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Heartbeat",
@@ -9226,7 +9289,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Download Input",
@@ -9321,7 +9384,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Complete",
@@ -9423,7 +9486,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Post Events",
@@ -9518,7 +9581,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Fail",
@@ -9686,7 +9749,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Upload Output",
@@ -9782,7 +9845,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Lease",
@@ -9875,7 +9938,7 @@
               },
               "application/problem+json": {}
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Register",
