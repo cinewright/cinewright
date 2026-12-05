@@ -95,11 +95,15 @@ const MEDIUM_CAPABILITIES: Record<'image' | 'video', ReadonlySet<Capability>> = 
   video: new Set<Capability>(['t2v', 'i2v', 'v2v']),
 };
 
+const MAX_CAST = 4; // most cast entries one request names (`MAX_JOB_CAST`)
+
 export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
   const capabilities = useApi((signal) => api.capabilities(signal));
   const models = useApi((signal) => api.models(signal));
   // Presets are an extra: when they cannot load, Create works without tiles.
   const presets = useApi((signal) => api.presets(signal));
+  // Cast entries (#14) are an extra too: without them Create works as before.
+  const castList = useApi((signal) => api.cast(signal));
 
   const [prompt, setPrompt] = useState('');
   const [capability, setCapability] = useState<Capability | ''>('');
@@ -127,6 +131,7 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
   // Sound with the clip (#149): null lets the model decide; LTX-2 always adds it, Wan makes silent clips.
   const [sound, setSound] = useState<boolean | null>(null);
   const [presetId, setPresetId] = useState('');
+  const [castIds, setCastIds] = useState<string[]>([]);
   const [generationId, setGenerationId] = useState<string | null>(null);
   const tracked = useTrackedJob();
   // True after a user edit; a snap caused by a route change clears it, so that snap cannot start another one.
@@ -203,6 +208,13 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
   const { image, setImage, uploading, error: imageError, tooLoose: imageTooLoose, choose: chooseImage, remove: removeImage } = start;
   const endImage = endFrameOffered ? end.image : null;
 
+  // The chosen entries that still exist (one deleted meanwhile drops out instead of refusing the request).
+  const castEntries = castList.data?.items ?? [];
+  const activeCast = useMemo(
+    () => castIds.filter((id) => (castList.data?.items ?? []).some((entry) => entry.id === id)),
+    [castIds, castList.data],
+  );
+
   const request: JobRequest | null = useMemo(() => {
     // A frame count off the grid stops the estimate rather than being snapped again (no route loop).
     if (!trimmedPrompt || seed === undefined || framesBlocker) return null;
@@ -230,8 +242,10 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
       aspect,
       count,
       recipe: activePreset ? activePreset.recipe : null,
+      cast: activeCast,
     };
   }, [
+    activeCast,
     trimmedPrompt,
     seed,
     framesBlocker,
@@ -270,6 +284,9 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
     // The Presets view links here with `?preset=<id>&capability=<its capability>`.
     const preset = query.get('preset');
     if (preset) setPresetId(preset);
+    // The Cast view links here with `?cast=<id>`.
+    const member = query.get('cast');
+    if (member && /^[0-9a-f]{32}$/.test(member)) setCastIds([member]);
     const { remix, animate } = startFrom();
     if (!remix && !animate) return;
     const controller = new AbortController();
@@ -295,6 +312,7 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
           setDataClass(request.data_class ?? 'private');
           setQuality(request.quality ?? 'balanced');
           setAspect(request.aspect ?? null);
+          setCastIds(request.cast ?? []);
           const startInput = (request.inputs ?? []).find((item) => item.role === 'start');
           const endInput = (request.inputs ?? []).find((item) => item.role === 'end');
           const ended = endInput
@@ -503,6 +521,34 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
               </div>
               <span className="cw-field__hint">
                 {activePreset?.description ?? 'A camera move or a look, added to your prompt.'} <a href="#/presets">All presets</a>
+              </span>
+            </fieldset>
+          ) : null}
+
+          {castEntries.length > 0 ? (
+            <fieldset className="choice">
+              <legend className="cw-field__label">Cast</legend>
+              <div className="seg">
+                {castEntries.map((entry) => {
+                  const pressed = activeCast.includes(entry.id);
+                  return (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      aria-pressed={pressed}
+                      disabled={!pressed && activeCast.length >= MAX_CAST}
+                      onClick={() => edit(setCastIds)(pressed ? activeCast.filter((id) => id !== entry.id) : [...activeCast, entry.id])}
+                    >
+                      {entry.name}
+                    </button>
+                  );
+                })}
+              </div>
+              <span className="cw-field__hint">
+                {activeCast.some((id) => castEntries.find((entry) => entry.id === id)?.data_class === 'biometric')
+                  ? 'A real person is Biometric: this job stays on this PC.'
+                  : `Up to ${MAX_CAST} cast members; their descriptions join your prompt.`}{' '}
+                <a href="#/cast">All cast</a>
               </span>
             </fieldset>
           ) : null}

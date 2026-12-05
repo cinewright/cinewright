@@ -358,6 +358,7 @@ class WorkerLoop:
             seed=int(job["seed"]),
             params=dict(job.get("params") or {}),
             input_paths=tuple(paths),
+            input_roles=tuple(str(item.get("role") or "") for item in job.get("inputs", [])),
             output_dir=outputs_dir,
             capability=str(job.get("capability") or ""),
             loras=tuple((str(lora["name"]), float(lora["weight"])) for lora in job.get("loras") or []),

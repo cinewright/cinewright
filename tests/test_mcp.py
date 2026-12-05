@@ -207,6 +207,7 @@ async def test_each_tool_calls_its_api_route(api):
         "quality": "balanced",
         "loras": [],
         "count": 1,
+        "cast": [],
     } | {"params": {**REQUEST["params"], "extra": {}}}
     assert CLIENT_HEADER not in api.requests[1].headers  # only submit creates jobs
 

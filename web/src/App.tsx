@@ -12,6 +12,7 @@ import { QuitControl, StoppedPage } from './components/QuitControl';
 import { Rail } from './components/Rail';
 import { hashSegments, movedHash, replaceHash } from './lib/route';
 import { THEME_CHOICES, applyTheme, readTheme, storeTheme, type ThemeChoice } from './lib/theme';
+import { CastView } from './views/CastView';
 import { GenerateView } from './views/GenerateView';
 import { HomeView } from './views/HomeView';
 import { LibraryView } from './views/LibraryView';
@@ -45,7 +46,7 @@ export function routeOf(segments: string[]): Route {
     case 'apps':
       return { key: 'apps', title: 'Apps', render: () => <PhaseTwoView kind="apps" /> };
     case 'cast':
-      return { key: 'cast', title: 'Cast', render: () => <PhaseTwoView kind="cast" /> };
+      return { key: 'cast', title: 'Cast', render: () => <CastView /> };
     case 'library':
       return { key: 'library', title: 'Library', render: () => <LibraryView /> };
     case 'queue':

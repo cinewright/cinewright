@@ -24,11 +24,13 @@ from cinewright.api.schemas import (
     ClientKind,
     DataClass,
     HostKind,
+    InputRole,
     JobParams,
     JobRequest,
     ModelDescriptor,
     Provenance,
     ProvenanceAsset,
+    ProvenanceCast,
     ProvenanceClient,
     ProvenanceHost,
     ProvenanceLora,
@@ -223,6 +225,8 @@ def output_provenance(
     file_sha256: Sequence[str],
     params: ProvenanceParams | None,
     loras: Sequence[ProvenanceLora] = (),
+    cast: Sequence[ProvenanceCast] = (),
+    references: Sequence[str] = (),
     engine_version: str | None,
     seed: int | None,
     host: sqlite3.Row,
@@ -231,8 +235,8 @@ def output_provenance(
     agent: str | None,
     created_at: datetime,
 ) -> Provenance:
-    """Provenance of a job output, built from the job, its route, the files it ran with, its parameters, its LoRAs and the
-    host."""
+    """Provenance of a job output, built from the job, its route, the files it ran with, its parameters, its LoRAs, its cast
+    and the host. `references` are the cast's reference images the engine received; they follow the inputs as parents."""
     return Provenance(
         asset=asset,
         model=ProvenanceModel(
@@ -249,9 +253,13 @@ def output_provenance(
         seed=seed,
         params=params,
         loras=list(loras),
+        cast=list(cast),
         host=ProvenanceHost(id=host["id"], name=host["name"], kind=HostKind(host["kind"]), gpu=gpu),
         created_at=created_at,
-        parents=[ProvenanceParent(sha256=item.sha256, role=item.role) for item in request.inputs],
+        parents=[
+            *(ProvenanceParent(sha256=item.sha256, role=item.role) for item in request.inputs),
+            *(ProvenanceParent(sha256=sha256, role=InputRole.REFERENCE) for sha256 in references),
+        ],
         job_id=job_id,
         client=ProvenanceClient(kind=client, agent=agent),
     )
