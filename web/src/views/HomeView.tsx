@@ -175,7 +175,7 @@ export function HomeView() {
           <Entry href="#/create/video" icon={Clapperboard} title="Video from text" caption="Describe a shot, get a clip." />
           <Entry href="#/create/video?capability=i2v" icon={ImageIcon} title="Animate a photo" caption="Bring a still image to life." />
           <Entry href="#/create/image" icon={ImageIcon} title="Image from text" caption="A still image from a prompt." />
-          <Entry href="#/cast" icon={Users} title="Keep a character" caption="The same face in every shot." later="Phase 2" />
+          <Entry href="#/cast" icon={Users} title="Keep a character" caption="The same face in every shot." />
           <Entry href="#/apps" icon={ShoppingBag} title="Product shot" caption="A studio look for your product." later="Phase 2" />
           <Entry href="#/create/audio" icon={Music} title="Score a clip" caption="Music and sound for a video." later="Studio" />
         </div>

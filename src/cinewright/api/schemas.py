@@ -60,6 +60,18 @@ class DataClass(StrEnum):
     BIOMETRIC = "biometric"
 
 
+class CastKind(StrEnum):
+    """What a cast entry is (#14). A `person` is a real person: their face is biometric data and needs their consent. A
+    `place` is a location, a `style` a look; both keep a scene or a look the same across clips."""
+
+    PERSON = "person"
+    FICTIONAL = "fictional"
+    PRODUCT = "product"
+    PET = "pet"
+    PLACE = "place"
+    STYLE = "style"
+
+
 class Priority(StrEnum):
     INTERACTIVE = "interactive"
     BATCH = "batch"
@@ -97,8 +109,8 @@ MAX_CANDIDATES = 4  # most candidates one job generates for the quality loop (`J
 
 
 class InputRole(StrEnum):
-    """What a job input is for: the `start` frame or image, the `end` frame of a clip (#148); `reference` images arrive later
-    in phase 2."""
+    """What a job input is for: the `start` frame or image, the `end` frame of a clip (#148), a `reference` image of a cast
+    entry (#14; the core adds those from the request's `cast`, a request does not send them)."""
 
     START = "start"
     END = "end"
@@ -396,7 +408,11 @@ class PromptDialect(Contract):
 
 
 class EngineBinding(Contract):
-    engine: Literal["wan2gp"]
+    engine: str = Field(
+        pattern=r"^[a-z][a-z0-9_]*$",
+        max_length=64,
+        description="Engine id, a key of the engine pins (e.g. `wan2gp`); a model may name several engines, one binding each",
+    )
     model_type: str = Field(description="Engine-side model id, e.g. Wan2GP `model_type`")
     quant: str = Field(description="Quantization id this binding serves")
 
@@ -456,6 +472,19 @@ class ModelDescriptor(Contract):
     source: ModelSource
     engines: list[EngineBinding] = Field(min_length=1)
     end_frame: bool = Field(default=False, description="Its i2v jobs take an `end` input: the clip ends on that frame (#148)")
+    reference_images: int = Field(
+        default=0,
+        ge=0,
+        le=8,
+        description="Most reference images of the cast its jobs take (#14; Wan2GP's `image_refs`); 0 when the engine offers none "
+        "for its model type, so the cast reaches it through the prompt only",
+    )
+    reference_images_min: int = Field(
+        default=0,
+        ge=0,
+        le=8,
+        description="Fewest reference images its jobs need (LTX-2 MSR takes 2 to 5); the router offers it no job whose cast has fewer",
+    )
     sound: bool = Field(
         default=False,
         description="Its clips carry a soundtrack the engine generates with the video, always (#149); the engine has no "
@@ -505,6 +534,12 @@ class ModelDescriptor(Contract):
         sizes = [pixels(self.quality_tiers[t].resolution) for t in QualityTier]
         if sizes != sorted(sizes):
             raise ValueError("quality tiers: draft has no more pixels than balanced, and balanced no more than best")
+        return self
+
+    @model_validator(mode="after")
+    def _reference_range(self) -> Self:
+        if self.reference_images_min > self.reference_images:
+            raise ValueError("reference_images_min exceeds reference_images")
         return self
 
     def tier_params(self, tier: QualityTier) -> tuple[str, int | None]:
@@ -804,6 +839,7 @@ class CapabilityEntry(Contract):
     hosts: list[str] = Field(default_factory=list, description="Hosts whose policy and calibration allow it")
     sound: bool = Field(default=False, description="A clip of this capability carries a soundtrack (`params.audio`, #149)")
     end_frame: bool = Field(default=False, description="A job of this capability takes an `end` input (#148)")
+    reference_images: int = Field(default=0, ge=0, description="Most reference images of the cast a job of it takes (#14)")
 
 
 class CapabilityList(Contract):
@@ -853,6 +889,8 @@ class LoraRef(Contract):
 
 
 MAX_JOB_LORAS = 4
+MAX_JOB_CAST = 4  # most cast entries one request names (#14)
+CastId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$", description="A cast entry's id (`GET /cast`)")]
 MAX_RECIPE_STEPS = 16  # most steps one recipe has (#12)
 
 
@@ -860,8 +898,9 @@ class JobInput(Contract):
     sha256: Sha256 = Field(description="The input asset (uploaded with POST /assets)")
     role: InputRole = Field(
         description="What the input is for: at most one `start`, and for i2v at most one `end` frame with it, on a model whose "
-        "registry entry has `end_frame` (#148); `reference` is not accepted yet. For i2v the `start` may be a clip: the new "
-        "clip continues it from its last frame (extend, #148; GET /assets/{sha256}/last-frame shows that frame)"
+        "registry entry has `end_frame` (#148); `reference` images come from the request's `cast`, not from `inputs`. For i2v the "
+        "`start` may be a clip: the new clip continues it from its last frame (extend, #148; GET /assets/{sha256}/last-frame shows "
+        "that frame)"
     )
 
 
@@ -914,6 +953,20 @@ class JobRequest(Contract):
         "stay in the job's log events. Candidate k runs with the job's seed plus 4 * k, so it never repeats another variation's "
         "seed. Above 1 the router picks only a host whose worker scores candidates; not with a recipe",
     )
+    cast: list[CastId] = Field(
+        default_factory=list,
+        max_length=MAX_JOB_CAST,
+        description="Cast entries in the job (#14), each once: their descriptions join the prompt, their reference images go to "
+        "a model that takes them (`reference_images`), the strictest of their data classes applies (a real person is "
+        "`biometric`, so the job stays local), and the outputs' provenance names them. With a recipe, every step takes them",
+    )
+
+    @field_validator("cast")
+    @classmethod
+    def _cast_once(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("name each cast entry once")
+        return value
 
     @field_validator("inputs", mode="before")
     @classmethod
@@ -1184,6 +1237,22 @@ class ProvenanceLora(Contract):
     weight: float
 
 
+class ProvenanceCast(Contract):
+    """A cast entry a job used (#14), as it was when the job was queued."""
+
+    id: CastId
+    name: str
+    kind: CastKind
+    version: int = Field(ge=1, description="The entry's version: each change of its name, description or images counts one up")
+    description: str | None = None
+    references: list[Sha256] = Field(default_factory=list, description="The entry's reference images then, in its order")
+    consent_id: str | None = Field(default=None, description="The consent record (`CastConsent`) of a real person; null otherwise")
+    conditioning: Literal["reference_images", "prompt"] = Field(
+        description="How the job used the entry: its reference images went to the model (and are the output's `reference` "
+        "parents), or the model takes none and only the description in the prompt carried it"
+    )
+
+
 class ProvenanceHost(Contract):
     id: str
     name: str
@@ -1217,6 +1286,7 @@ class Provenance(Contract):
     seed: int | None = None
     params: ProvenanceParams | None = Field(default=None, description="null for uploaded inputs and for records stored by earlier releases")
     loras: list[ProvenanceLora] = Field(default_factory=list)
+    cast: list[ProvenanceCast] = Field(default_factory=list, description="The cast entries the job used (#14)")
     host: ProvenanceHost | None = None
     created_at: datetime
     parents: list[ProvenanceParent] = Field(default_factory=list, description="The inputs the asset was made from, with their roles")
@@ -1513,10 +1583,89 @@ class RecipeList(Contract):
     items: list[RecipeSummary]
 
 
-class CastSummary(Contract):
+MAX_CAST_REFERENCES = 20  # most reference images one cast entry keeps (#14)
+
+
+class CastConsentGiven(Contract):
+    """The confirmation that a real person agreed to their likeness being stored and used (#14), sent with a `person` entry."""
+
+    subject: str = Field(min_length=1, max_length=200, description="Who agreed: the person's name as the user gives it")
+    text_version: int = Field(ge=1, description="The version of the consent text the user confirmed (`GET /cast/consent`)")
+    confirmed: Literal[True] = Field(description="The user confirmed the consent text; always true")
+
+
+class CastConsent(Contract):
+    """A consent record (#14): who agreed, when it was confirmed, to which text. It stays when its entry is deleted, marked
+    revoked, so the provenance that names it can still be read."""
+
     id: str
+    subject: str
+    text_version: int
+    confirmed_at: datetime
+    revoked_at: datetime | None = None
+
+
+class CastConsentText(Contract):
+    """The text a user confirms for a real person's entry; `text_version` names it in the consent record."""
+
+    version: int
+    text: str
+
+
+class CastCreate(Contract):
+    kind: CastKind
+    name: str = Field(min_length=1, max_length=80)
+    description: str | None = Field(
+        default=None, max_length=1000, description="What the entry looks like; it joins the prompt of each job that uses it"
+    )
+    references: list[Sha256] = Field(
+        min_length=1,
+        max_length=MAX_CAST_REFERENCES,
+        description="Reference images, uploaded with POST /assets; each takes the entry's data class if that is stricter",
+    )
+    data_class: DataClass | None = Field(
+        default=None, description="null: `biometric` for a `person`, else `private`. A `person` is always `biometric`"
+    )
+    consent: CastConsentGiven | None = Field(default=None, description="Required for a `person`, refused for the other kinds")
+
+    @field_validator("references")
+    @classmethod
+    def _references_once(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("name each reference image once")
+        return value
+
+
+class CastPatch(Contract):
+    """Changes to a cast entry; each change counts its `version` up. The kind and the consent stay as created."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    description: str | None = Field(default=None, max_length=1000, description="An empty string removes it")
+    references: list[Sha256] | None = Field(default=None, min_length=1, max_length=MAX_CAST_REFERENCES)
+    data_class: DataClass | None = Field(default=None, description="Not for a `person`, which stays `biometric`")
+
+    @field_validator("references")
+    @classmethod
+    def _references_once(cls, value: list[str] | None) -> list[str] | None:
+        if value is not None and len(set(value)) != len(value):
+            raise ValueError("name each reference image once")
+        return value
+
+
+class CastSummary(Contract):
+    """A cast entry (#14): a character, a real person, a product or a pet that stays the same across jobs."""
+
+    id: CastId
+    kind: CastKind
     name: str
+    description: str | None = None
     data_class: DataClass
+    references: list[Sha256] = Field(default_factory=list, description="Reference images, in order; the first is the cover")
+    consent: CastConsent | None = Field(default=None, description="A real person's consent record; null for the other kinds")
+    version: int = Field(ge=1)
+    shots: int = Field(default=0, ge=0, description="Library assets whose provenance names the entry")
+    created_at: datetime
+    updated_at: datetime
 
 
 class CastList(Contract):
@@ -1678,6 +1827,9 @@ class LeaseRequest(Contract):
 class WorkerInput(Contract):
     sha256: Sha256
     media_type: str
+    role: InputRole | None = Field(
+        default=None, description="What the input is for; the core sends start, then end, then reference images (#14)"
+    )
     url: str = Field(description="Path on the core, e.g. `/api/v1/worker/inputs/<sha256>`, resolved against the worker's core URL")
 
 

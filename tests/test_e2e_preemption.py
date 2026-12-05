@@ -23,8 +23,8 @@ from test_e2e_mock import live_core as live_core  # noqa: PLC0414 - the fixture,
 
 from cinewright.api.schemas import Job, JobState
 from cinewright.core.scheduler import MAX_ATTEMPTS
-from cinewright_worker.__main__ import MOCK_STAND_IN_MODELS
 from cinewright_worker.client import WorkerClient
+from cinewright_worker.engines import MOCK_STAND_IN_MODELS
 from cinewright_worker.engines.mock import MockAdapter
 from cinewright_worker.loop import WorkerLoop
 

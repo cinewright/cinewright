@@ -15,6 +15,9 @@ export type CalibrationRun = Schemas['CalibrationRun'];
 export type CalibrationStatus = Schemas['CalibrationStatus'];
 export type Capability = Schemas['Capability'];
 export type CapabilityEntry = Schemas['CapabilityEntry'];
+export type CastCreate = Schemas['CastCreate'];
+export type CastKind = Schemas['CastKind'];
+export type CastSummary = Schemas['CastSummary'];
 export type DataClass = Schemas['DataClass'];
 export type EngineInfo = Schemas['EngineInfo'];
 export type Estimate = Schemas['Estimate'];
@@ -299,6 +302,15 @@ export const api = {
   /** Starts a LoRA install in the background (202); progress follows as `lora` events, GET /loras holds the state. */
   installLora: (loraId: string) => request<void>('POST', '/api/v1/loras/{lora_id}/install', { params: { lora_id: loraId } }),
   importRecipe: (text: string) => request<Schemas['RecipeImported']>('POST', '/api/v1/recipes', { body: { text } }),
+
+  /** Cast entries (#14): characters, real people, products and pets with reference images, by name. */
+  cast: (signal?: AbortSignal) => request<Schemas['CastList']>('GET', '/api/v1/cast', { signal }),
+  /** The consent text a real person's entry needs, with the version the consent record names. */
+  castConsent: (signal?: AbortSignal) => request<Schemas['CastConsentText']>('GET', '/api/v1/cast/consent', { signal }),
+  /** 201 with the entry; 422 without consent for a person, 409 `cast_exists` for a taken name. */
+  createCast: (spec: CastCreate) => request<CastSummary>('POST', '/api/v1/cast', { body: spec }),
+  /** Deletes the entry (204); a person's consent record stays, revoked, and the photos stay in the Library. */
+  deleteCast: (castId: string) => request<void>('DELETE', '/api/v1/cast/{cast_id}', { params: { cast_id: castId } }),
 
   hosts: (signal?: AbortSignal) => request<Schemas['HostList']>('GET', '/api/v1/hosts', { signal }),
   /** A new text encoder variant is switched in the background (202); GET /hosts shows it once the switch is done. */
