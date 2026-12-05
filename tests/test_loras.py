@@ -359,7 +359,9 @@ def test_a_job_with_a_lora_carries_it_to_the_worker_and_lists_its_hash_in_proven
     finish_job(lstore.core, worker_id, job.job_id, job.lease_id)
     [output] = lstore.core.get_job(job.job_id).outputs
     provenance = lstore.core.get_asset(output).provenance
-    assert [lora.model_dump() for lora in provenance.loras] == [{"name": STYLE.name, "sha256": sha256(WEIGHTS), "weight": 0.6}]
+    assert [lora.model_dump() for lora in provenance.loras] == [
+        {"name": STYLE.name, "sha256": sha256(WEIGHTS), "weight": 0.6, "cast_id": None}
+    ]
     # Remix runs the same request again, its LoRAs included.
     assert lstore.core.remix_request(output).loras[0].id == STYLE.id
 
@@ -431,5 +433,7 @@ steps:
     assert job.loras == [WorkerLora(name="test-style.safetensors", sha256=sha256(WEIGHTS), weight=0.5)]
     finish_job(lstore.core, worker_id, job.job_id, job.lease_id)
     provenance = lstore.core.get_asset(lstore.core.get_job(job.job_id).outputs[0]).provenance
-    assert [lora.model_dump() for lora in provenance.loras] == [{"name": STYLE.name, "sha256": sha256(WEIGHTS), "weight": 0.5}]
+    assert [lora.model_dump() for lora in provenance.loras] == [
+        {"name": STYLE.name, "sha256": sha256(WEIGHTS), "weight": 0.5, "cast_id": None}
+    ]
     assert (provenance.recipe.id, provenance.recipe.version) == ("styled-still", 1)

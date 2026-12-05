@@ -257,6 +257,7 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
       aspect,
       count,
       candidates: 1, // the quality loop (#16) is offered over MCP for now
+      cast_loras: true, // a cast entry's trained LoRA (#15) applies where it fits
       recipe: activePreset ? activePreset.recipe : null,
       cast: activeCast,
     };

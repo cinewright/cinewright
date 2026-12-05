@@ -416,6 +416,16 @@ class EngineBinding(Contract):
     )
     model_type: str = Field(description="Engine-side model id, e.g. Wan2GP `model_type`")
     quant: str = Field(description="Quantization id this binding serves")
+    capabilities: list[Capability] = Field(
+        default_factory=list,
+        description="The capabilities of the model this binding serves; empty: every capability of the model except "
+        "`lora_training`, which a binding serves only when it names it (a trainer is another engine than the one that generates, #15)",
+    )
+
+    def serves(self, capability: Capability) -> bool:
+        if self.capabilities:
+            return capability in self.capabilities
+        return capability != Capability.LORA_TRAINING
 
 
 class TierParams(Contract):
@@ -431,6 +441,27 @@ def pixels(resolution: str) -> int:
     """Pixel count of a `WIDTHxHEIGHT` resolution."""
     width, _, height = resolution.lower().partition("x")
     return int(width) * int(height)
+
+
+MAX_TRAINING_STEPS = 20_000  # most steps one LoRA training runs (#15)
+TrainingRank = Annotated[int, Field(ge=2, le=256, description="LoRA rank (network dimension)")]
+
+
+class TrainingSpec(Contract):
+    """How the registry trains LoRAs for a model (#15): the defaults and limits of its `lora_training` jobs."""
+
+    resolution: str = Field(pattern=r"^\d{2,5}x\d{2,5}$", description="`WIDTHxHEIGHT` the training images are bucketed around")
+    steps: int = Field(ge=1, le=MAX_TRAINING_STEPS, description="Training steps when a job names none")
+    max_steps: int = Field(ge=1, le=MAX_TRAINING_STEPS, description="Most training steps a job may ask for")
+    rank: TrainingRank = 16
+    min_images: int = Field(default=4, ge=1, le=20, description="Fewest reference images of the cast entry a training needs")
+    weight: float = Field(default=1.0, ge=-4.0, le=4.0, description="Weight a generation applies the trained LoRA at")
+
+    @model_validator(mode="after")
+    def _steps_within(self) -> Self:
+        if self.steps > self.max_steps:
+            raise ValueError("training steps exceed max_steps")
+        return self
 
 
 class ModelSource(Contract):
@@ -496,6 +527,10 @@ class ModelDescriptor(Contract):
         pattern=r"^[a-z0-9][a-z0-9_.]*$",
         description="Wan2GP's LoRA folder of the model's types (its family handler's `get_lora_dir`); null when it takes no LoRAs",
     )
+    training: TrainingSpec | None = Field(
+        default=None,
+        description="LoRA training for the model (#15): set exactly when it offers `lora_training`; the trained LoRA fits its family",
+    )
 
     @property
     def upscaler(self) -> bool:
@@ -535,6 +570,28 @@ class ModelDescriptor(Contract):
         sizes = [pixels(self.quality_tiers[t].resolution) for t in QualityTier]
         if sizes != sorted(sizes):
             raise ValueError("quality tiers: draft has no more pixels than balanced, and balanced no more than best")
+        return self
+
+    @model_validator(mode="after")
+    def _training(self) -> Self:
+        trains = Capability.LORA_TRAINING in self.capabilities
+        if trains != (self.training is not None):
+            raise ValueError("a model offers lora_training exactly when it has a training block")
+        if trains:
+            if self.lora_dir is None:
+                raise ValueError("a model that offers lora_training takes LoRAs (lora_dir), so its trained LoRAs can be used")
+            if self.capabilities == [Capability.LORA_TRAINING]:
+                raise ValueError("a model that offers lora_training also generates with the LoRAs it trains")
+            if not any(binding.serves(Capability.LORA_TRAINING) for binding in self.engines):
+                raise ValueError("a model that offers lora_training names a binding that serves it")
+            if self.limits.resolutions and self.training is not None and self.training.resolution not in self.limits.resolutions:
+                raise ValueError(f"training resolution {self.training.resolution} is not in limits.resolutions")
+        for binding in self.engines:
+            unknown = [c.value for c in binding.capabilities if c not in self.capabilities]
+            if unknown:
+                raise ValueError(
+                    f"binding {binding.engine} {binding.model_type} serves {', '.join(unknown)}, which the model does not offer"
+                )
         return self
 
     @model_validator(mode="after")
@@ -890,6 +947,15 @@ class LoraRef(Contract):
 
 
 MAX_JOB_LORAS = 4
+
+
+class TrainingParams(Contract):
+    """What a `lora_training` job (#15) trains; a field left null takes the model's registry `training` default."""
+
+    steps: int | None = Field(default=None, ge=1, le=MAX_TRAINING_STEPS, description="Training steps, at most the model's `max_steps`")
+    rank: TrainingRank | None = None
+
+
 MAX_JOB_CAST = 4  # most cast entries one request names (#14)
 CastId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$", description="A cast entry's id (`GET /cast`)")]
 MAX_RECIPE_STEPS = 16  # most steps one recipe has (#12)
@@ -959,7 +1025,19 @@ class JobRequest(Contract):
         max_length=MAX_JOB_CAST,
         description="Cast entries in the job (#14), each once: their descriptions join the prompt, their reference images go to "
         "a model that takes them (`reference_images`), the strictest of their data classes applies (a real person is "
-        "`biometric`, so the job stays local), and the outputs' provenance names them. With a recipe, every step takes them",
+        "`biometric`, so the job stays local), and the outputs' provenance names them. With a recipe, every step takes them. "
+        "A `lora_training` job names exactly one entry: the one it trains a LoRA for (#15)",
+    )
+    cast_loras: bool = Field(
+        default=True,
+        description="Apply the trained LoRA of each cast entry (#15) when the routed model is of its family; a model with one "
+        "ranks before one without. false runs the cast without them",
+    )
+    training: TrainingParams | None = Field(
+        default=None,
+        description="Only for `lora_training` (#15): steps and rank; null takes the model's registry defaults. The job trains "
+        "on every reference image of its one cast entry, with `prompt` as each image's caption, runs at batch priority on "
+        "the local host, and its result is the entry's LoRA for the model's family (`CastSummary.loras`), not a Library asset",
     )
 
     @field_validator("cast")
@@ -1200,6 +1278,11 @@ class ProvenanceAsset(Contract):
     sha256: Sha256
     media_type: str
     size_bytes: int
+    resolution: str | None = Field(
+        default=None,
+        description="WIDTHxHEIGHT of the file as made, read from its header; it may differ from the requested `params.resolution` "
+        "(an engine can follow an input image's aspect ratio). null for audio, unreadable files and records of earlier releases",
+    )
 
 
 class ProvenanceModel(Contract):
@@ -1236,6 +1319,7 @@ class ProvenanceLora(Contract):
     name: str
     sha256: Sha256 | None = None
     weight: float
+    cast_id: CastId | None = Field(default=None, description="The cast entry whose trained LoRA this is (#15); null for a registry LoRA")
 
 
 class ProvenanceCast(Contract):
@@ -1248,6 +1332,9 @@ class ProvenanceCast(Contract):
     description: str | None = None
     references: list[Sha256] = Field(default_factory=list, description="The entry's reference images then, in its order")
     consent_id: str | None = Field(default=None, description="The consent record (`CastConsent`) of a real person; null otherwise")
+    lora: Sha256 | None = Field(
+        default=None, description="The entry's trained LoRA (#15) the job applied (also in the output's `loras`); null when none"
+    )
     conditioning: Literal["reference_images", "prompt"] = Field(
         description="How the job used the entry: its reference images went to the model (and are the output's `reference` "
         "parents), or the model takes none and only the description in the prompt carried it"
@@ -1653,6 +1740,24 @@ class CastPatch(Contract):
         return value
 
 
+class CastLora(Contract):
+    """A LoRA trained for a cast entry (#15) on this computer, for the models of one family."""
+
+    id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    family: str = Field(description="The `family` of the registry models it fits; a job with the entry applies it on those")
+    model_id: ModelId = Field(description="The registry model it was trained on")
+    models: list[ModelId] = Field(default_factory=list, description="The registry models of its family")
+    sha256: Sha256
+    size_bytes: int
+    steps: int
+    rank: int
+    images: int = Field(description="Reference images it was trained on")
+    cast_version: int = Field(ge=1, description="The entry's version it was trained on; a later change of the images does not retrain it")
+    weight: float = Field(description="Weight a generation applies it at")
+    job_id: str
+    created_at: datetime
+
+
 class CastSummary(Contract):
     """A cast entry (#14): a character, a real person, a product or a pet that stays the same across jobs."""
 
@@ -1665,6 +1770,9 @@ class CastSummary(Contract):
     consent: CastConsent | None = Field(default=None, description="A real person's consent record; null for the other kinds")
     version: int = Field(ge=1)
     shots: int = Field(default=0, ge=0, description="Library assets whose provenance names the entry")
+    loras: list[CastLora] = Field(
+        default_factory=list, description="LoRAs trained for the entry (#15), newest first; a job applies the newest of the routed family"
+    )
     created_at: datetime
     updated_at: datetime
 
@@ -1845,6 +1953,14 @@ class WorkerLora(Contract):
     weight: float = Field(ge=-MAX_LORA_WEIGHT, le=MAX_LORA_WEIGHT)
 
 
+class WorkerTraining(Contract):
+    """The resolved training of a `lora_training` job (#15)."""
+
+    steps: int = Field(ge=1, le=MAX_TRAINING_STEPS)
+    rank: TrainingRank
+    resolution: str = Field(pattern=r"^\d{2,5}x\d{2,5}$")
+
+
 class WorkerJob(Contract):
     job_id: str
     lease_id: str
@@ -1866,6 +1982,11 @@ class WorkerJob(Contract):
         default=None,
         gt=0,
         description="Benchmarks only: the worker stops the job this many seconds after it started it and fails it with code `time_limit`",
+    )
+    training: WorkerTraining | None = Field(
+        default=None,
+        description="`lora_training` only (#15): what to train. The inputs are the cast entry's reference images (role "
+        "`reference`), `prompt` is each image's caption, and the job uploads one output: the LoRA as a safetensors file",
     )
     candidate_seeds: list[Annotated[int, Field(ge=0)]] = Field(
         default_factory=list,

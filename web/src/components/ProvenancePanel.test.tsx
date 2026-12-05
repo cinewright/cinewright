@@ -103,6 +103,15 @@ describe('ProvenancePanel', () => {
     }
   });
 
+  it('shows the size the file has next to the requested resolution', () => {
+    stubClipboard();
+    const params = { resolution: '1024x1024', steps: 30 };
+    render(<ProvenancePanel provenance={provenance({ asset: { sha256: ASSET, media_type: 'image/jpeg', size_bytes: 1, resolution: '1344x784' }, params })} />);
+
+    expect(cell('Size').textContent).toBe('1344x784');
+    expect(cell('Parameters').textContent).toBe('1024x1024 · 30 steps');
+  });
+
   it('says so in the row when the clipboard is unavailable', async () => {
     stubClipboard('missing');
     render(<ProvenancePanel provenance={provenance()} />);

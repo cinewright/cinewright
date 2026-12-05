@@ -18,6 +18,7 @@ export type CapabilityEntry = Schemas['CapabilityEntry'];
 export type CastCreate = Schemas['CastCreate'];
 export type CastKind = Schemas['CastKind'];
 export type CastSummary = Schemas['CastSummary'];
+export type CastLora = Schemas['CastLora'];
 export type DataClass = Schemas['DataClass'];
 export type EngineInfo = Schemas['EngineInfo'];
 export type Estimate = Schemas['Estimate'];
@@ -311,6 +312,8 @@ export const api = {
   createCast: (spec: CastCreate) => request<CastSummary>('POST', '/api/v1/cast', { body: spec }),
   /** Deletes the entry (204); a person's consent record stays, revoked, and the photos stay in the Library. */
   deleteCast: (castId: string) => request<void>('DELETE', '/api/v1/cast/{cast_id}', { params: { cast_id: castId } }),
+  deleteCastLora: (castId: string, loraId: string) =>
+    request<void>('DELETE', '/api/v1/cast/{cast_id}/loras/{lora_id}', { params: { cast_id: castId, lora_id: loraId } }),
 
   hosts: (signal?: AbortSignal) => request<Schemas['HostList']>('GET', '/api/v1/hosts', { signal }),
   /** A new text encoder variant is switched in the background (202); GET /hosts shows it once the switch is done. */
