@@ -849,6 +849,10 @@ def test_a_casts_reference_images_become_image_refs(tmp_path):
     job = dataclasses.replace(make_job(tmp_path, inputs=(start, first, second)), input_roles=("start", "reference", "reference"))
     settings = build_settings({**DEFAULTS, "model_type": "i2v_2_2"}, job)
     assert (settings["image_start"], settings["image_refs"]) == (start, [first, second])
+    # VACE's default removes the backgrounds with rembg's u2net model, which Cinewright does not install.
+    vace = dataclasses.replace(make_job(tmp_path, "vace_14B_2_2", (first,)), input_roles=("reference",))
+    settings = build_settings({**DEFAULTS, "model_type": "vace_14B_2_2", "remove_background_images_ref": 1}, vace)
+    assert (settings["image_refs"], settings["remove_background_images_ref"]) == ([first], 0)
     still = dataclasses.replace(make_job(tmp_path, "z_image", (first,), capability="t2i"), input_roles=("reference",))
     assert build_settings({**DEFAULTS, "model_type": "z_image"}, still)["image_refs"] == [first]
     # Without roles (a core before #14) every image is a frame, as before.

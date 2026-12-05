@@ -60,6 +60,7 @@ def media_type_for(path: str) -> str:
 MOCK_STAND_IN_MODELS = (
     "z_image",
     "t2v_2_2",
+    "vace_14B_2_2",
     "i2v_2_2",
     "ti2v_2_2",
     "longcat_video",

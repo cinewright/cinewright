@@ -16,6 +16,7 @@ from cinewright.api.schemas import (
     CalibrationStatus,
     Capability,
     ClientKind,
+    InputRole,
     JobCompletion,
     JobFailure,
     JobKind,
@@ -123,6 +124,7 @@ def test_benchmarks_run_the_fixed_steps_or_the_model_s_locked_schedule():
         "ltx-2.3-distilled-22b": 8,  # the distilled pipeline locks 8 steps
         "wan-2.2-i2v-14b": BENCHMARK_STEPS,
         "wan-2.2-t2v-14b": BENCHMARK_STEPS,
+        "wan-2.2-vace-14b": BENCHMARK_STEPS,
         "wan-2.2-ti2v-5b": BENCHMARK_STEPS,
         "longcat-video": BENCHMARK_STEPS,
         "z-image-turbo": BENCHMARK_STEPS,
@@ -132,6 +134,16 @@ def test_benchmarks_run_the_fixed_steps_or_the_model_s_locked_schedule():
     }
     z_image = registry.get("z-image-turbo").model_copy(update={"defaults": {"steps": 2}})
     assert benchmark_steps(z_image) == 2  # a model whose default is smaller keeps it
+
+
+def test_a_model_that_needs_reference_images_is_benchmarked_with_the_fixed_image_as_each():
+    registry = Registry.load()
+    planned, _ = plan_benchmarks(registry, {("wan-2.2-vace-14b", "int8")}, {("wan2gp", "vace_14B_2_2")})
+    assert planned and all(b.capability == Capability.T2V and b.needs_image and b.references == 1 for b in planned)
+    request = planned[0].request("ab" * 32)
+    assert [(item.sha256, item.role) for item in request.inputs] == [("ab" * 32, InputRole.REFERENCE)]
+    t2v = plan_benchmarks(registry, {("wan-2.2-t2v-14b", "int8")}, {("wan2gp", "t2v_2_2")})[0][0]
+    assert not t2v.needs_image and t2v.request("ab" * 32).inputs == []
 
 
 def test_a_run_plans_each_installed_quantization_at_each_quality_tier_resolution_balanced_first():
