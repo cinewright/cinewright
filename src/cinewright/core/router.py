@@ -668,7 +668,7 @@ def _model_load(
 ) -> tuple[float | None, str]:
     """The load time to add when no serving worker holds the model in the quantization (#170), and the reason saying so."""
     if any(worker.loaded == (engine_model, quant) for worker in serving):
-        return None, f"runtime: the worker on {host_id} holds {model_id} {quant}, so no model load"
+        return None, f"runtime: the worker on {host_id} holds {engine_model} {quant}, so no model load"
     other = next((worker.loaded for worker in serving if worker.loaded is not None), None)
     holds = f"holds {other[0]} {other[1]}" if other is not None else "holds no model"
     load = load_times.get((host_id, model_id, quant))

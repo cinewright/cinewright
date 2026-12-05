@@ -108,7 +108,7 @@ def test_the_estimate_counts_the_load_when_the_heartbeat_reports_another_model(t
     holds(core, worker, "test_image", "bf16")
     warm = core.estimate(request)
     assert (warm.eta_seconds, warm.load_seconds) == (15.0, None)
-    assert warm.reasons[-1] == "runtime: the worker on local holds test-image bf16, so no model load"
+    assert warm.reasons[-1] == "runtime: the worker on local holds test_image bf16, so no model load"
 
 
 def test_the_host_view_shows_the_model_the_worker_holds(two_quants):
@@ -192,3 +192,22 @@ def test_a_remix_whose_quantization_is_no_longer_installed_lets_the_router_choos
     core.db.execute("DELETE FROM installed_models WHERE model_id = ? AND quant = ?", ("test-image", made.route.quant))
     remix = core.remix_request(made.outputs[0])
     assert (remix.model, remix.quant) == (None, None)
+
+
+def test_a_worker_of_an_earlier_start_neither_routes_nor_names_its_model_until_it_reports(two_quants):
+    core, worker = two_quants
+    holds(core, worker, "test_image")
+    core.started_at = core.clock()  # as after a restart: the worker's last heartbeat came from the start before
+    assert [w.id for w in core._online_workers()] == []
+    holds(core, worker, "test_image")  # a worker that lived through the restart counts again once it reports
+    assert [w.id for w in core._online_workers()] == [worker]
+
+
+def test_worker_rows_unseen_for_a_day_are_deleted(two_quants, clock):
+    core, worker = two_quants
+    clock.advance(23 * 3600)
+    core.expire_leases()
+    assert core.db.query_one("SELECT id FROM workers WHERE id = ?", (worker,)) is not None
+    clock.advance(2 * 3600)
+    core.expire_leases()
+    assert core.db.query_one("SELECT id FROM workers WHERE id = ?", (worker,)) is None

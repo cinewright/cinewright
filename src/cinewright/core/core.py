@@ -213,6 +213,7 @@ log = logging.getLogger(__name__)
 LOCAL_HOST_ID = "local"
 LOCAL_HOST_NAME = "Local"
 WORKER_STALE_SECONDS = 120.0  # a worker without contact for this long serves no new routes
+WORKER_ROW_KEEP_S = 24 * 3600.0  # a worker row without contact for this long is deleted at a maintenance tick
 # How long a worker that holds the GPU has to free it for another engine on its host before the waiting job fails (#170).
 GPU_RELEASE_TIMEOUT_S = 120.0
 GPU_RELEASE_TIMEOUT = "gpu_release_timeout"  # error code of the job that waited for it
@@ -658,7 +659,13 @@ class Core:
 
     def _online_workers(self) -> list[router.WorkerInfo]:
         cutoff = to_iso(self.clock() - timedelta(seconds=WORKER_STALE_SECONDS))
-        rows = self.db.query("SELECT * FROM workers WHERE last_seen_at >= ? ORDER BY registered_at", (cutoff,))
+        # A worker of an earlier start counts only once it reports to this one: until then it is the process that start
+        # stopped, whose last heartbeat would otherwise route (and name its model) for up to `WORKER_STALE_SECONDS`.
+        started = to_iso(self.started_at)
+        rows = self.db.query(
+            "SELECT * FROM workers WHERE last_seen_at >= ? AND (registered_at >= ? OR last_seen_at >= ?) ORDER BY registered_at",
+            (cutoff, started, started),
+        )
         rows = [row for row in rows if WorkerHealth.model_validate_json(row["health"]).state != "failed"]
         # A worker retired by a restart (after a model change) still routes until its replacement registered, so jobs
         # submitted meanwhile wait for the replacement; from then on its model list from before the change routes nothing.
@@ -1972,7 +1979,8 @@ class Core:
         """The upscale step tier `best` ends with (#147, part 2), planned like a recipe step: its start input is the
         output of the job it follows. None when the request gets no such step: another tier, a recipe (its steps say
         what they do), a capability that makes no image or clip, an explicit resolution (it wins over the tier) or no
-        route for the request itself. The step's plan may have no route: no upscaler is installed or can run here."""
+        route for the request itself. The step's plan may have no route: no upscaler is installed or can run here. Its
+        time is the latest upscale's on this PC, scaled (`_upscale_seconds`), so the queued step carries it too."""
         if (
             request.quality != QualityTier.BEST
             or request.recipe is not None
@@ -1988,7 +1996,17 @@ class Core:
             data_class=data_class,
             quality=QualityTier.BEST,
         )
-        return step_request, self._plan(step_request, prefer_held=False, step=True)[0]
+        step = self._plan(step_request, prefer_held=False, step=True)[0]
+        scale = step.params.scale if step.params is not None else None
+        if step.route is not None and step.eta_seconds is None and scale and plan.params is not None:
+            measured = self._upscale_seconds(step.route, plan.params, scale, request.capability not in router.IMAGE_CAPABILITIES)
+            if measured is not None:  # the latest upscale replaces the reasons that say it was never calibrated
+                seconds, why = measured
+                uncalibrated = (f"feasibility: calibration on {step.route.host_id}: not measured", "runtime: unknown until calibrated")
+                reasons = [*(r for r in step.reasons if r not in uncalibrated), f"runtime: about {seconds:.0f} s, {why}"]
+                route = step.route.model_copy(update={"reasons": reasons})
+                step = replace(step, route=route, reasons=reasons, eta_seconds=seconds)
+        return step_request, step
 
     def _with_best_upscale(self, request: JobRequest, plan: router.Plan, data_class: DataClass) -> router.Plan:
         """The request's plan with the upscale step of tier `best` added (`_best_upscale`): its cost, load and any known
@@ -2003,13 +2021,6 @@ class Core:
             return replace(plan, reasons=[*plan.reasons, *reasons])
         scale = step.params.scale if step.params is not None else None
         reasons = [f"upscale step: best ends with {step.route.model_id} {step.route.quant}" + (f" at x{scale:g}" if scale else "")]
-        if step.eta_seconds is None and scale and plan.params is not None:
-            clip = request.capability not in router.IMAGE_CAPABILITIES
-            measured = self._upscale_seconds(step.route, plan.params, scale, clip)
-            if measured is not None:
-                seconds, why = measured
-                step = replace(step, eta_seconds=seconds)
-                reasons.append(f"upscale step: about {seconds:.0f} s, {why}")
         if step.eta_seconds is None:
             reasons.append("upscale step: its time is not measured, so the ETA covers the render only")
         reasons += [f"upscale step: {reason}" for reason in step.reasons]
@@ -3593,6 +3604,13 @@ class Core:
         cutoff = to_iso(tx.now - timedelta(seconds=WORKER_STALE_SECONDS))
         seen = tx.conn.execute("SELECT id FROM workers WHERE last_seen_at >= ?", (cutoff,)).fetchall()
         keep = {row["id"] for row in seen if row["id"] not in self._retired} | {row["worker_id"] for row in active}
+        # Every registration is a new row; rows unseen for `WORKER_ROW_KEEP_S` go (their jobs keep a null worker_id).
+        forgotten = to_iso(tx.now - timedelta(seconds=WORKER_ROW_KEEP_S))
+        tx.conn.execute(
+            "DELETE FROM workers WHERE last_seen_at < ? "
+            "AND id NOT IN (SELECT worker_id FROM jobs WHERE state IN (?, ?) AND worker_id IS NOT NULL)",
+            (forgotten, *ACTIVE_STATES),
+        )
 
         def forget() -> None:  # after commit, under the lock that serializes `_note_preemptions` and `Scheduler._pick`
             for job_id, lease_id in list(self._preempt_sent.items()):
