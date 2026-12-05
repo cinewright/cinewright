@@ -3,9 +3,9 @@
 
 # Cinewright
 
-Cinewright is a platform for generating images, video and audio on your own computer with open-weight models. A local core decides which model, quantization and computer runs a job. Workers run the generation engines; the first engine is WanGP (Wan2GP). You use Cinewright in your browser, and AI agents can use it through its MCP server. Cinewright is free software under the MIT licence.
+Cinewright is a platform for generating images, video and audio on your own computer with open-weight models. A local core decides which model, quantization and computer runs a job. Workers run the generation engines behind an adapter layer, so engines are interchangeable: Cinewright picks from the market of open-weight models and engines, and you choose within what your hardware can do. The first engine adapter is for WanGP (Wan2GP); others can be added beside it. You use Cinewright in your browser, and AI agents can use it through its MCP server. Cinewright is free software under the MIT licence.
 
-> **Status: phase 1 in progress.** Models can be installed and jobs run on WanGP. Generation was checked on the reference PC (RTX 5080) with LTX-2 2.3 Distilled int8 and Z-Image Turbo bf16. The walking skeleton still runs jobs on a mock engine for tests and the tutorial below.
+> **Status: phase 2 in progress.** Models can be installed and jobs run on the WanGP adapter, the only engine adapter so far. Generation was checked on the reference PC (RTX 5080) with LTX-2 2.3 Distilled int8 and Z-Image Turbo bf16. The walking skeleton still runs jobs on a mock engine for tests and the tutorial below.
 
 ## What works now
 
@@ -18,6 +18,7 @@ Cinewright is a platform for generating images, video and audio on your own comp
 - **MCP server.** It runs over streamable HTTP at `/mcp` and offers eight tools. Agents can upload their own start image for image-to-video, see the latest preview frame while a job runs, and get small images back as image content. `tests/test_e2e_mock.py` runs an image-to-video job over MCP with the mock engine.
 - **Model registry.** It has descriptors for Z-Image Turbo 6B, LTX-2 2.3 Distilled 22B, Wan 2.2 Image-to-Video and Text-to-Video 14B, Wan 2.2 TextImage-to-Video 5B, and LongCat Video 13.6B. Every model file is pinned by SHA-256, including the text encoders, VAEs, upscalers, tokenizer and config files WanGP needs next to the model.
 - **Windows installer.** `scripts/build.py` builds it.
+- **Engine adapters.** The worker builds its engine's adapter from a table of engines (`cinewright_worker.engines.ADAPTERS`), and a model's registry entry names its engine per quantization, so a further engine adds an adapter and its bindings without changes to the core's routing. Today there are two: `wan2gp` and the `mock` engine for tests.
 - **WanGP adapter.** The worker side exists. It runs each job in the quantization the router chose, after checking that this quantization's files are installed, makes still images with LTX-2 and Wan 2.2 Text-to-Video (see [Images from video models](#images-from-video-models)), and reports which model settings it passed on to WanGP unchanged. When a job runs out of video memory, the error names the step it reached. An earlier version was checked against a WanGP checkout without any downloaded models; the per-quantization file checks have not been run against a real checkout yet. `tests/test_wan2gp_generation.py` runs an image-to-video and a text-to-image job from the request to the provenance record on a stand-in for WanGP.
 - **WanGP setup.** On the first start of the installed app, the core sets up WanGP in the background: the pinned WanGP commit, ffmpeg and WanGP's own Python environment, with every file checked against its pinned SHA-256. The Setup view shows the progress. Once WanGP is ready, the core starts its worker on it. Later starts reuse the installation. Windows only.
 - **Model installs.** In the Models view you install a model in one quantization, follow its download, and remove it again. The core installs it with the shared files it needs into its model store, each file checked by SHA-256. The view also shows each installed model's size, the store's total, the storage quota and the free disk space, and lets you switch your computer's text encoder variant. After every change the core restarts the local worker, so a model can run seconds after its install. The API offers the same (`POST /api/v1/models/{model_id}/install?quant=`, `DELETE /api/v1/models/{model_id}`, `PATCH /api/v1/hosts/local`); `tests/test_e2e_model_install.py` runs an install end to end with the mock engine.
@@ -342,7 +343,7 @@ End users never need these. They exist for CI and development.
 | `python -m cinewright` | Starts the core and opens the web UI in the browser |
 | `python -m cinewright --version` | Prints `cinewright <version>` |
 | `python -m cinewright --quit` | Asks the running core to stop (`POST /api/v1/system/shutdown`) and waits until its process has ended; starts none. Run from an installation, it stops only a core of that installation. Exit code 0: stopped or none running, 1: it did not stop, 3: that core has no quit command (0.2.0 and older), 4: that core is not from this installation |
-| `python -m cinewright_worker --engine mock\|wan2gp [--wan2gp-root PATH] [--once] [--stop-on-stdin-eof]` | Runs a worker. It needs `CINEWRIGHT_ENROLLMENT_TOKEN` from the core; the installed app starts one on WanGP once WanGP is set up. `mock` stands in for WanGP and serves its model types; the core routes jobs only to quantizations recorded as installed, so a hand-started mock worker gets jobs only for those. With `--stop-on-stdin-eof` the worker stops when its standard input closes; the core starts its worker this way |
+| `python -m cinewright_worker --engine ENGINE [--engine-root PATH] [--once] [--stop-on-stdin-eof]` | Runs a worker on one engine of the adapter table (`mock`, `wan2gp`); `--engine-root` is the folder of the engine's installation, which `wan2gp` needs (`--wan2gp-root` is its former name). It needs `CINEWRIGHT_ENROLLMENT_TOKEN` from the core; the installed app starts one on WanGP once WanGP is set up. `mock` stands in for WanGP and serves its model types; the core routes jobs only to quantizations recorded as installed, so a hand-started mock worker gets jobs only for those. With `--stop-on-stdin-eof` the worker stops when its standard input closes; the core starts its worker this way |
 | `python -m cinewright.devtools openapi [PATH]` | Writes the OpenAPI document |
 | `python -m cinewright.devtools surface` | Prints the public surface: routes, schemas and MCP tools |
 | `python -m cinewright.devtools upstream-check [--json]` | Reports a Wan2GP commit that is eligible for a pin update. Exit code 0: none, 10: one is eligible, 1: the check failed |
@@ -384,7 +385,7 @@ Jobs submitted and inputs uploaded over MCP carry the client `mcp` and the name 
 
 ### Models in the registry
 
-| Registry id | WanGP model types | Capabilities | Clip frames and fps | Licence |
+| Registry id | Engine model types (WanGP) | Capabilities | Clip frames and fps | Licence |
 | --- | --- | --- | --- | --- |
 | `longcat-video` | `longcat_video` | t2v, i2v (silent, 13.6B; Auto takes it only where it is the one that fits, after the Wan 5B model) | 5 + a multiple of 4, up to 737; 15 fps | MIT |
 | `z-image-turbo` | `z_image` | t2i | none (images only) | Apache-2.0 |
@@ -400,8 +401,8 @@ Jobs submitted and inputs uploaded over MCP carry the client `mcp` and the name 
 | Path | Contents |
 | --- | --- |
 | `src/cinewright/` | Core: API, router, scheduler, asset store, database, MCP server, launcher |
-| `src/cinewright_worker/` | Worker and engine adapters (`mock`, `wan2gp`) |
-| `src/cinewright/registry/` | Model descriptors, shared engine files and the WanGP pin |
+| `src/cinewright_worker/` | Worker and engine adapters (adapter table in `engines/__init__.py`; `mock`, `wan2gp`) |
+| `src/cinewright/registry/` | Model descriptors, shared engine files and the engine pins (`engines.yaml`; WanGP so far) |
 | `web/` | Web UI (React, TypeScript, Vite), built into `src/cinewright/web_dist/` |
 | `installer/` | NSIS script, icon renderer, pins and notices of the Windows installer |
 | `scripts/build.py` | Build script |
@@ -412,7 +413,7 @@ Jobs submitted and inputs uploaded over MCP carry the client `mcp` and the name 
 
 ### Core and workers
 
-The core decides and the workers compute. The core owns the API, the registry, the router, the queue and the asset store. Workers are separate processes that pull jobs from the core (`POST /worker/lease`). Each worker drives one engine through an adapter, reports progress, uploads its outputs and completes the job. The worker package uses only the Python standard library, so it can run inside an engine's own environment. WanGP, for example, needs Python 3.11, while the core needs Python 3.12.
+The core decides and the workers compute. The core owns the API, the registry, the router, the queue and the asset store. Workers are separate processes that pull jobs from the core (`POST /worker/lease`). Each worker drives one engine through an adapter (`EngineAdapter`), the layer that keeps engines interchangeable: the core never talks to an engine directly. The worker reports progress, uploads its outputs and completes the job. The worker package uses only the Python standard library, so it can run inside an engine's own environment. WanGP, for example, needs Python 3.11, while the core needs Python 3.12.
 
 ### Worker supervision
 

@@ -154,7 +154,7 @@ from cinewright.core.clock import Clock, from_iso, to_iso, utcnow
 from cinewright.core.engines import load_engine_pins
 from cinewright.core.errors import Conflict, CoreError, Infeasible, Invalid, NotFound, NotImplementedFeature, Unauthorized
 from cinewright.core.events import EventLog, Published
-from cinewright.core.licenses import WANGP_NAME, WANGP_NOTICE, license_notices
+from cinewright.core.licenses import license_notices
 from cinewright.core.modelstore import (
     GB,
     Eviction,
@@ -343,10 +343,11 @@ class Core:
         # worker. Changed only inside write transactions, which the core serializes.
         self._release_asked: dict[str, tuple[datetime, str]] = {}
         self._holding: set[str] = set()  # workers that hold their host's GPU (`_note_holding`), besides those in a job
+        self._engine_pins = load_engine_pins()
         self.provisioner = (
             provisioner
             if provisioner is not None
-            else EngineProvisioner(self.paths, load_engine_pins()[WAN2GP], uv=bundled_uv(), clock=clock)
+            else EngineProvisioner(self.paths, self._engine_pins[WAN2GP], uv=bundled_uv(), clock=clock)
         )
         self.provisioner.on_change = self._engine_changed
         self.provisioner.driver = self._engine_driver
@@ -427,7 +428,7 @@ class Core:
                 supervisor = self._worker_supervisor(launch)
                 supervisor.start(core_url=core_url, enrollment_token=self.enrollment_token, paths=self.paths, clock=self.clock)
             except Exception:  # noqa: BLE001 - the core keeps serving; the Hosts view shows no worker
-                log.exception("Starting the local worker on %s failed", launch.wan2gp_root)
+                log.exception("Starting the local worker on %s failed", launch.engine_root)
                 return
             self._own_supervisor = self.supervisor = supervisor
         log.info("The engine is ready; starting the local worker with %s.", launch.python)
@@ -632,10 +633,10 @@ class Core:
         status = status if status is not None else self.provisioner.status()
         return EngineInfo(
             id=WAN2GP,
-            name=WANGP_NAME,
+            name=self._engine_pins[WAN2GP].name,
             version=status.version,
             state=status.state,
-            notice=WANGP_NOTICE,
+            notice=self._engine_pins[WAN2GP].licence.notice,
             progress=status.progress,
             error=status.error,
         )
@@ -680,7 +681,7 @@ class Core:
         return Health(status="ok" if ok else "degraded", checks=checks)
 
     def license_notices(self) -> LicenseNotices:
-        return license_notices()
+        return license_notices(self._engine_pins)
 
     def get_settings(self) -> Settings:
         stored = {row["key"]: json.loads(row["value"]) for row in self.db.query("SELECT key, value FROM settings")}
@@ -1288,7 +1289,7 @@ class Core:
 
     def _engine_root(self) -> Path | None:
         launch = self.provisioner.worker_launch()
-        return launch.wan2gp_root if launch is not None else None
+        return launch.engine_root if launch is not None else None
 
     def _in_background(self, name: str, target: Callable[[], None]) -> None:
         """Run `target` in a thread that `close` waits for; it ends early once `_closed` is set."""
@@ -2091,7 +2092,7 @@ class Core:
     def _engine_poster(self, video: Path) -> bytes | None:
         """The default poster maker: the engine environment's ffmpeg, or None while the engine is not ready."""
         launch = self.provisioner.worker_launch()
-        ffmpeg = launch.wan2gp_root / FFMPEG_DIR / "ffmpeg.exe" if launch is not None else None
+        ffmpeg = launch.engine_root / FFMPEG_DIR / "ffmpeg.exe" if launch is not None else None
         if ffmpeg is None or not ffmpeg.is_file():
             return None
         return posters.ffmpeg_poster(ffmpeg, video)

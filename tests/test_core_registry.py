@@ -83,6 +83,28 @@ def test_loads_descriptors_and_finds_bindings(registry_dir):
     assert registry.requirements("test-image") == []
 
 
+def test_a_model_may_bind_several_engines(tmp_path):
+    second = {"engine": "other_engine", "model_type": "other_image", "quant": TEST_IMAGE["engines"][0]["quant"]}
+    write(tmp_path, "test-image.yaml", {**TEST_IMAGE, "engines": [*TEST_IMAGE["engines"], second]})
+    registry = Registry.load(tmp_path, engines=["wan2gp", "other_engine"])
+    assert registry.binding("test-image", second["quant"], "other_engine").model_type == "other_image"
+    assert registry.binding("test-image", second["quant"], "wan2gp") is not None
+
+
+def test_a_binding_to_an_unknown_engine_is_an_error(tmp_path):
+    binding = {**TEST_IMAGE["engines"][0], "engine": "other_engine"}
+    write(tmp_path, "test-image.yaml", {**TEST_IMAGE, "engines": [binding]})
+    with pytest.raises(RegistryError, match="unknown engine other_engine"):
+        Registry.load(tmp_path, engines=["wan2gp"])
+    assert Registry.load(tmp_path).binding("test-image", binding["quant"], "other_engine") is not None  # no engine list given
+
+
+@pytest.mark.parametrize("engine", ["", "Wan2GP", "1engine", "a-b", "a" * 65])
+def test_engine_ids_follow_the_pin_pattern(engine):
+    with pytest.raises(ValidationError):
+        ModelDescriptor.model_validate({**TEST_IMAGE, "engines": [{**TEST_IMAGE["engines"][0], "engine": engine}]})
+
+
 def test_invalid_descriptor_is_an_error(tmp_path):
     (tmp_path / "broken.yaml").write_text(yaml.safe_dump({**TEST_IMAGE, "capabilities": []}), encoding="utf-8")
     with pytest.raises(RegistryError, match=r"broken\.yaml"):

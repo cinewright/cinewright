@@ -1390,9 +1390,9 @@ export interface components {
         EngineBinding: {
             /**
              * Engine
-             * @constant
+             * @description Engine id, a key of the engine pins (e.g. `wan2gp`); a model may name several engines, one binding each
              */
-            engine: "wan2gp";
+            engine: string;
             /**
              * Model Type
              * @description Engine-side model id, e.g. Wan2GP `model_type`

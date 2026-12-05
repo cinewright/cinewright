@@ -381,7 +381,11 @@ class PromptDialect(Contract):
 
 
 class EngineBinding(Contract):
-    engine: Literal["wan2gp"]
+    engine: str = Field(
+        pattern=r"^[a-z][a-z0-9_]*$",
+        max_length=64,
+        description="Engine id, a key of the engine pins (e.g. `wan2gp`); a model may name several engines, one binding each",
+    )
     model_type: str = Field(description="Engine-side model id, e.g. Wan2GP `model_type`")
     quant: str = Field(description="Quantization id this binding serves")
 
