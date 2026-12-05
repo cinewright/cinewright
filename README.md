@@ -170,7 +170,7 @@ The test comes with Cinewright and runs with Cinewright's own Python. Release 0.
 
 With `--installer`, the test installs a build into a temporary folder and tests it there. Your own installation keeps its Start menu and desktop shortcuts and its Installed apps entry. This takes a long time, because the temporary Cinewright first sets up WanGP and installs the smoke models, like a new installation. The test runs with the Python of your installed Cinewright, so that installation must already contain the smoke test (see above). With 0.1.0 installed, install the build normally instead and use "Test the installed Cinewright".
 
-1. Quit Cinewright, so that the temporary Cinewright has the GPU and the models to itself: end the `pythonw.exe` process in Task Manager.
+1. Quit Cinewright, so that the temporary Cinewright has the GPU and the models to itself: choose **Quit** at the top right of the web UI (see "Stop Cinewright").
 2. The first time, create a folder for the models of the test (step 3 explains it):
 
    ```bat
