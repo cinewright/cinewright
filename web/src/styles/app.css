@@ -1325,7 +1325,8 @@ a.cw-btn {
 /* Apps (#150): the featured app spans the row, its frame beside the text; the others use the preset grid. */
 .app-featured { list-style: none; margin: 0; padding: 0; }
 .app-card--featured { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: var(--space-4); align-items: start; }
-.app-card .kv { margin: 0; }
+.app-card .kv { margin: 0; grid-template-columns: minmax(0, 1fr); gap: 0 var(--space-4); }
+.app-card .kv dd { white-space: normal; margin-bottom: var(--space-2); }  /* card text wraps instead of being cut off */
 @media (max-width: 720px) {
   .app-card--featured { grid-template-columns: 1fr; }
 }

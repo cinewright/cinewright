@@ -1,10 +1,12 @@
 # An app (#150): a photo becomes a seamless vertical loop. One image-to-video step that takes the photo as its start and
 # its end frame, so the clip ends where it began and plays as a loop; it needs a model that takes an end frame (#148).
+# The step asks for 9:16, but with a start image the engine keeps the photo's orientation (checked on the reference PC:
+# a landscape photo gave 1280x704), so the app asks for a portrait photo until the engine adapter honours the aspect.
 schema: cinewright.recipe/1
 id: loop-for-socials
 version: 1
 name: Loop for socials
-description: A photo becomes a seamless loop, cut for 9:16.
+description: A portrait photo becomes a seamless vertical loop for 9:16 feeds.
 app:
   category: social
   icon: repeat
@@ -14,10 +16,10 @@ app:
     default: subtle natural motion
   inputs:
     - role: start
-      label: Photo
+      label: Portrait photo
       media: [image]
   output:
-    description: A vertical 9:16 clip that ends on its first frame
+    description: A clip that ends on its first frame, 9:16 from a portrait photo
 steps:
   - id: loop
     capability: i2v

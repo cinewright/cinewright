@@ -236,7 +236,7 @@ export function HomeView() {
         </div>
         <div className="entry-grid">
           <Entry href="#/apps/photo-to-clip" icon={Clapperboard} title="Photo to clip" caption="A photo becomes a shot with camera motion." />
-          <Entry href="#/apps/loop-for-socials" icon={Repeat} title="Loop for socials" caption="A photo becomes a seamless 9:16 loop." />
+          <Entry href="#/apps/loop-for-socials" icon={Repeat} title="Loop for socials" caption="A portrait photo becomes a seamless loop." />
           <Entry href="#/apps/upscale-and-restore" icon={Maximize2} title="Upscale and restore" caption="Sharper and larger, image or clip." />
           <Entry href="#/apps/character-sheet" icon={Contact} title="Character sheet" caption="One reference, every side." />
           <Entry href="#/apps" icon={ShoppingBag} title="Product ad" caption="A photo and one line become a 15 s ad." later="Studio" />
