@@ -851,7 +851,9 @@ class JobInput(Contract):
     sha256: Sha256 = Field(description="The input asset (uploaded with POST /assets)")
     role: InputRole = Field(
         description="What the input is for: at most one `start`, and for i2v at most one `end` frame with it, on a model whose "
-        "registry entry has `end_frame` (#148); `reference` images come from the request's `cast`, not from `inputs`"
+        "registry entry has `end_frame` (#148); `reference` images come from the request's `cast`, not from `inputs`. For i2v the "
+        "`start` may be a clip: the new clip continues it from its last frame (extend, #148; GET /assets/{sha256}/last-frame shows "
+        "that frame)"
     )
 
 

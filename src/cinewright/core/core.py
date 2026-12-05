@@ -311,13 +311,15 @@ class Core:
         download_transport: httpx.BaseTransport | None = None,
         free_disk: Callable[[Path], int] = disk_free,
         poster_maker: Callable[[Path], bytes | None] | None = None,
+        frame_maker: Callable[[Path], bytes | None] | None = None,
     ) -> None:
         """`provisioner` defaults to provisioning the pinned Wan2GP with the installation's bundled uv.
 
         `worker_supervisor` builds the local worker's supervisor from the launch the provisioning record gives
         (`run_local_worker_when_ready`); tests swap in the mock engine and their own interpreter.
         `download_transport` and `free_disk` replace the network and the disk measurement of model installs (tests).
-        `poster_maker` makes a video's poster frame (`make_posters`); it defaults to the engine environment's ffmpeg.
+        `poster_maker` makes a video's poster frame (`make_posters`), `frame_maker` its last frame (`last_frame`); both
+        default to the engine environment's ffmpeg and return None while the engine is not ready.
         """
         self.config = config
         self.paths = config.paths
@@ -342,6 +344,8 @@ class Core:
         self._closed = False
         self._poster_maker = poster_maker or self._engine_poster
         self._poster_lock = threading.Lock()
+        self._frame_maker = frame_maker or self._engine_last_frame
+        self._frame_lock = threading.Lock()
         self._leasing = True
         self._retired: set[str] = set()  # workers replaced by a restart of the local worker: they get no new job
         # Batch jobs the core asked their worker to preempt, with the lease it asked for: only those may come back as
@@ -1503,6 +1507,7 @@ class Core:
                 raise Invalid("A job takes at most one end input; name one asset with the role end.")
             if not step and not any(item.role == InputRole.START for item in request.inputs):
                 raise Invalid("An end frame needs a start image: the clip runs from the start image to the end frame.")
+        self._check_clip_inputs(request)
         loras = self._request_loras(request)
         data_class = self._data_class(request)
         with self.db.transaction() as conn:
@@ -1523,6 +1528,19 @@ class Core:
             references=references,
         )
         return plan, data_class
+
+    def _check_clip_inputs(self, request: JobRequest) -> None:
+        """A clip (video asset) is an input only as the start of image-to-video, which continues it from its last frame
+        (#148, extend). An input that does not exist is left to `_data_class`, which names it."""
+        for item in request.inputs:
+            row = self.db.query_one("SELECT media_type FROM assets WHERE sha256 = ?", (item.sha256,))
+            if row is None or not row["media_type"].startswith("video/"):
+                continue
+            if request.capability != Capability.I2V or item.role != InputRole.START:
+                raise Invalid(
+                    f"Asset {item.sha256} is a clip; a clip is an input only as the start of image-to-video, which continues it "
+                    "from its last frame. Name an image here."
+                )
 
     def _recipe_steps(self, request: JobRequest) -> tuple[Recipe, list[tuple[RecipeStep, JobRequest]], DataClass]:
         """The recipe a request runs and one plain request per step, in the recipe's order (#12).
@@ -1794,13 +1812,67 @@ class Core:
     def submit_job(self, request: JobRequest, client: ClientKind, agent: str | None) -> Job:
         """Queue the request's jobs, one per variation (`count`), and return the first; the others share its generation.
 
-        A request that runs a recipe queues one job per step instead and returns the output step's job (`_queue_recipe`)."""
+        A request that runs a recipe queues one job per step instead and returns the output step's job (`_queue_recipe`).
+        A clip as a start input gets its last frame made first, outside every lock (`_clip_frames`)."""
+        self._clip_frames(request)
         # Store lock before the transaction: no removal or eviction takes the routed quantization away until it is queued.
         with self.models.routing():
             if request.recipe is not None:
                 return self.get_job(self._queue_recipe(request, client, agent))
             job_ids = self._queue_job(request, client, agent)
         return self.get_job(job_ids[0])
+
+    def _clip_frames(self, request: JobRequest) -> None:
+        """Make the last frame of each clip the request names as a start input, so a worker can lease the job at once.
+        The request is checked first, so a refused one runs no ffmpeg."""
+        clips = [
+            item.sha256
+            for item in request.inputs
+            if item.role == InputRole.START
+            and (row := self.db.query_one("SELECT media_type FROM assets WHERE sha256 = ?", (item.sha256,))) is not None
+            and row["media_type"].startswith("video/")
+        ]
+        if not clips:
+            return
+        if request.recipe is None:
+            self._check_clip_inputs(request)
+        for sha256 in clips:
+            self.last_frame(sha256)
+
+    def last_frame(self, sha256: str) -> str:
+        """The SHA-256 of the clip's last frame, a PNG blob of the asset store, made with the engine's ffmpeg on the
+        first call (#148, extend). It is no asset of its own: it goes with the clip, like the poster frame."""
+        with self._frame_lock:
+            row = self.db.query_one("SELECT media_type, last_frame_sha256 FROM assets WHERE sha256 = ?", (sha256,))
+            if row is None:
+                raise NotFound(f"Asset {sha256} does not exist.")
+            if not row["media_type"].startswith("video/"):
+                raise Invalid(f"Asset {sha256} is no clip ({row['media_type']}), so it has no last frame.")
+            if row["last_frame_sha256"] is not None and self.blobs.exists(row["last_frame_sha256"]):
+                return row["last_frame_sha256"]
+            if not self.blobs.exists(sha256):
+                raise NotFound(f"The file of asset {sha256} is missing.")
+            try:
+                data = self._frame_maker(self.blobs.path(sha256))
+            except posters.PosterError as exc:
+                raise Invalid(f"The last frame of clip {sha256} could not be read: {exc}") from exc
+            if data is None:
+                raise Conflict("Continuing a clip needs the engine's ffmpeg to read its last frame; try again once the engine is ready.")
+            writer = self.blobs.writer()
+            try:
+                writer.write(data)
+                staged = writer.finish()
+                with self.db.transaction() as conn:
+                    if conn.execute("SELECT 1 FROM assets WHERE sha256 = ?", (sha256,)).fetchone() is None:
+                        raise NotFound(f"Asset {sha256} does not exist.")  # deleted meanwhile; the writer's file goes below
+                    frame = self.blobs.place(staged)
+                    conn.execute("UPDATE assets SET last_frame_sha256 = ? WHERE sha256 = ?", (frame, sha256))
+            finally:
+                writer.discard()  # no-op once placed
+            return frame
+
+    def last_frame_path(self, sha256: str) -> Path:
+        return self.blobs.path(self.last_frame(sha256))
 
     def _queue_job(self, request: JobRequest, client: ClientKind, agent: str | None) -> list[str]:
         """Route the request and store one job per variation under one generation id; returns the job ids in order.
@@ -2110,13 +2182,21 @@ class Core:
                     writer.discard()  # no-op once placed
             return made
 
-    def _engine_poster(self, video: Path) -> bytes | None:
-        """The default poster maker: the engine environment's ffmpeg, or None while the engine is not ready."""
+    def _engine_ffmpeg(self) -> Path | None:
+        """The engine environment's ffmpeg, or None while the engine is not ready."""
         launch = self.provisioner.worker_launch()
         ffmpeg = launch.wan2gp_root / FFMPEG_DIR / "ffmpeg.exe" if launch is not None else None
-        if ffmpeg is None or not ffmpeg.is_file():
-            return None
-        return posters.ffmpeg_poster(ffmpeg, video)
+        return ffmpeg if ffmpeg is not None and ffmpeg.is_file() else None
+
+    def _engine_poster(self, video: Path) -> bytes | None:
+        """The default poster maker: the engine environment's ffmpeg, or None while the engine is not ready."""
+        ffmpeg = self._engine_ffmpeg()
+        return None if ffmpeg is None else posters.ffmpeg_poster(ffmpeg, video)
+
+    def _engine_last_frame(self, video: Path) -> bytes | None:
+        """The default last frame maker, like `_engine_poster`."""
+        ffmpeg = self._engine_ffmpeg()
+        return None if ffmpeg is None else posters.ffmpeg_last_frame(ffmpeg, video)
 
     def _posters_soon(self) -> None:
         """Make posters in the background, so a worker's completion does not wait for ffmpeg."""
@@ -2231,17 +2311,17 @@ class Core:
             )
             # Assets made from it keep their provenance; only the link rows naming it as a parent go (its own ones cascade).
             conn.execute("DELETE FROM asset_parents WHERE parent_sha256 = ?", (sha256,))
-            poster = conn.execute("SELECT poster_sha256 FROM assets WHERE sha256 = ?", (sha256,)).fetchone()["poster_sha256"]
+            frames = conn.execute("SELECT poster_sha256, last_frame_sha256 FROM assets WHERE sha256 = ?", (sha256,)).fetchone()
             conn.execute("DELETE FROM assets WHERE sha256 = ?", (sha256,))
-            if (
-                poster is not None
-                and not conn.execute("SELECT 1 FROM assets WHERE sha256 = ? OR poster_sha256 = ?", (poster, poster)).fetchone()
-            ):
+            for kind, frame in (("poster", frames["poster_sha256"]), ("last", frames["last_frame_sha256"])):
+                if frame is None or _blob_named(conn, frame):
+                    continue
                 try:
-                    self.blobs.remove(poster)
+                    self.blobs.remove(frame)
                 except OSError:
-                    log.warning("The poster frame of asset %s could not be deleted; it stays as an unused file.", sha256)
-            if conn.execute("SELECT 1 FROM job_outputs WHERE sha256 = ?", (sha256,)).fetchone() is None:
+                    log.warning("The %s frame of asset %s could not be deleted; it stays as an unused file.", kind, sha256)
+            # The same bytes may also be another clip's poster or last frame; they stay for it.
+            if conn.execute("SELECT 1 FROM job_outputs WHERE sha256 = ?", (sha256,)).fetchone() is None and not _blob_named(conn, sha256):
                 try:
                     self.blobs.remove(sha256)  # last, under the database's lock: no upload of these bytes interleaves
                 except PermissionError as exc:
@@ -2705,11 +2785,15 @@ class Core:
         ordered = sorted(request.inputs, key=lambda item: _INPUT_ORDER[item.role])
         ordered += [JobInput(sha256=sha256, role=InputRole.REFERENCE) for sha256 in self._job_references(entries, model)]
         for item in ordered:
-            asset = conn.execute("SELECT media_type FROM assets WHERE sha256 = ?", (item.sha256,)).fetchone()
+            sha256 = item.sha256
+            asset = conn.execute("SELECT media_type, last_frame_sha256 FROM assets WHERE sha256 = ?", (sha256,)).fetchone()
+            media_type = asset["media_type"]
+            if media_type.startswith("video/") and asset["last_frame_sha256"] is not None:
+                sha256, media_type = asset["last_frame_sha256"], "image/png"  # a clip continues from its last frame (#148)
             # Path only: the worker resolves it against its own core URL, which may name the loopback
             # address differently (localhost vs 127.0.0.1) than the core's configuration.
-            url = f"{API_PREFIX}/worker/inputs/{item.sha256}"
-            inputs.append(WorkerInput(sha256=item.sha256, media_type=asset["media_type"], url=url, role=item.role))
+            url = f"{API_PREFIX}/worker/inputs/{sha256}"
+            inputs.append(WorkerInput(sha256=sha256, media_type=media_type, url=url, role=item.role))
         return WorkerJob(
             job_id=row["id"],
             lease_id=row["lease_id"],
@@ -2741,14 +2825,18 @@ class Core:
         rows = self.db.query(
             "SELECT request, route, cast_snapshot FROM jobs WHERE worker_id = ? AND state IN (?, ?)", (worker_id, *ACTIVE_STATES)
         )
+        requested = {sha256 for row in rows for sha256 in JobRequest.model_validate_json(row["request"]).input_hashes}
+        hashes = set(requested)
+        if requested:  # a clip's input is its last frame (`_worker_job`)
+            marks = ", ".join("?" * len(requested))
+            frames = self.db.query(f"SELECT last_frame_sha256 FROM assets WHERE sha256 IN ({marks})", sorted(requested))  # noqa: S608
+            hashes |= {row["last_frame_sha256"] for row in frames if row["last_frame_sha256"] is not None}
 
-        def uses(row: sqlite3.Row) -> bool:
-            if sha256 in JobRequest.model_validate_json(row["request"]).input_hashes:
-                return True
+        def referenced(row: sqlite3.Row) -> bool:
             model = self.registry.get(Route.model_validate_json(row["route"]).model_id)
             return sha256 in self._job_references(casting.load(row["cast_snapshot"]), model)
 
-        if any(uses(row) for row in rows) and self.blobs.exists(sha256):
+        if (sha256 in hashes or any(referenced(row) for row in rows)) and self.blobs.exists(sha256):
             return self.blobs.path(sha256)
         raise NotFound(f"Input {sha256} belongs to no job leased to this worker.")
 
@@ -3032,6 +3120,14 @@ class LibraryQuery:
     favourite: bool = False
     preset: str | None = None
     cast: str | None = None
+
+
+def _blob_named(conn: sqlite3.Connection, sha256: str) -> bool:
+    """Whether a remaining asset is these bytes, or names them as its poster or last frame."""
+    row = conn.execute(
+        "SELECT 1 FROM assets WHERE sha256 = ? OR poster_sha256 = ? OR last_frame_sha256 = ? LIMIT 1", (sha256, sha256, sha256)
+    ).fetchone()
+    return row is not None
 
 
 def _fts_match(text: str) -> str | None:

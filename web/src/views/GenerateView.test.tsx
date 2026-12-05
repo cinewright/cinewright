@@ -670,6 +670,46 @@ describe('GenerateView', () => {
     return { calls, source, panel, preview };
   }
 
+  it('extends a finished clip from the feed: image-to-video with the clip as its start, the prompt kept', async () => {
+    const { calls, source, panel } = await submitWithPreview({
+      'GET /api/v1/capabilities': () => ({ items: [entry('t2v', LTX, LTX_NAME, LTX_LIMITS), entry('i2v', LTX, LTX_NAME, LTX_LIMITS)] }),
+      'GET /api/v1/models': () => ({ items: [model(LTX, LTX_NAME, ['t2v', 'i2v'])] }),
+      [`GET /api/v1/assets/${OUTPUT_SHA}`]: () => output('video/mp4'),
+    });
+    act(() => source().emit('state', event('state', 3, { state: 'succeeded', outputs: [OUTPUT_SHA] })));
+    fireEvent.click(await within(panel).findByRole('button', { name: 'Extend' }));
+
+    const frame = await screen.findByRole('img', { name: 'Start image: last frame of the clip' });
+    expect(frame.getAttribute('src')).toBe(`/api/v1/assets/${OUTPUT_SHA}/last-frame`);
+    expect(screen.getByText('Continues the clip from its last frame')).toBeTruthy();
+    expect(select('Capability').value).toBe('i2v');
+    expect((screen.getByRole('textbox', { name: /^Prompt/ }) as HTMLTextAreaElement).value).toBe('Harbour at night');
+    await waitFor(() => expect(estimates(calls).at(-1)).toMatchObject({ capability: 'i2v', inputs: [{ sha256: OUTPUT_SHA, role: 'start' }] }));
+  });
+
+  it('offers no Extend for a finished image', async () => {
+    const { source, panel } = await submitWithPreview({ [`GET /api/v1/assets/${OUTPUT_SHA}`]: () => output('image/png') });
+    act(() => source().emit('state', event('state', 3, { state: 'succeeded', outputs: [OUTPUT_SHA] })));
+    fireEvent.load(await findResult(panel));
+    expect(within(panel).queryByRole('button', { name: 'Extend' })).toBeNull();
+  });
+
+  it('starts from a Library clip with ?extend=, taking the clip prompt', async () => {
+    const clip = output('video/mp4');
+    clip.provenance = { ...clip.provenance, prompt: 'A door swings open' };
+    window.location.hash = `#/create/video?extend=${OUTPUT_SHA}`;
+    const { calls } = renderView({
+      'GET /api/v1/capabilities': () => ({ items: [entry('i2v', LTX, LTX_NAME, LTX_LIMITS)] }),
+      'GET /api/v1/models': () => ({ items: [model(LTX, LTX_NAME, ['i2v'])] }),
+      'POST /api/v1/estimate': () => feasible(LTX),
+      [`GET /api/v1/assets/${OUTPUT_SHA}`]: () => clip,
+    });
+    expect(await screen.findByRole('img', { name: 'Start image: last frame of the clip' })).toBeTruthy();
+    expect((screen.getByRole('textbox', { name: /^Prompt/ }) as HTMLTextAreaElement).value).toBe('A door swings open');
+    await waitFor(() => expect(estimates(calls).at(-1)).toMatchObject({ capability: 'i2v', inputs: [{ sha256: OUTPUT_SHA, role: 'start' }] }));
+    window.location.hash = '';
+  });
+
   it('shows a finished clip as a muted player with controls that does not start by itself, once its asset has loaded', async () => {
     let answer: ((asset: Asset) => void) | undefined;
     const { source, panel, preview } = await submitWithPreview({

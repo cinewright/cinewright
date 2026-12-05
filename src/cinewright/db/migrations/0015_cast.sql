@@ -1,4 +1,4 @@
--- Cinewright core database, migration 0014: cast entries (#14).
+-- Cinewright core database, migration 0015: cast entries (#14).
 -- A cast entry is a character, a real person, a product, a pet, a place or a style with reference images and a description; jobs name entries
 -- in `JobRequest.cast`. A real person (`person`) is biometric data and needs a consent record: who agreed, when the user
 -- confirmed it and which version of the consent text. A consent record outlives its entry (marked revoked), as provenance
