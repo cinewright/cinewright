@@ -1606,7 +1606,9 @@ class Core:
         loras = self._request_loras(request)
         data_class = self._data_class(request)
         with self.db.transaction() as conn:
-            references = len(casting.reference_hashes(casting.resolve(conn, request.cast)))
+            entries = casting.resolve(conn, request.cast)
+            references = len(casting.reference_hashes(entries))
+            undescribed = [entry.name for entry in entries if entry.references and not entry.description]
             families = casting.lora_families(conn, request.cast) if request.cast_loras else frozenset()
         plan = router.plan(
             request,
@@ -1623,6 +1625,7 @@ class Core:
             prefer_held=prefer_held,
             references=references,
             cast_lora_families=families,
+            undescribed=undescribed,
         )
         return plan, data_class
 

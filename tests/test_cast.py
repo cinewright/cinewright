@@ -160,6 +160,22 @@ def test_a_character_in_two_clips_is_recorded_in_both_provenances(cast_core, cas
     assert sorted(item["sha256"] for item in library["items"]) == sorted(made)
 
 
+def test_an_entry_without_a_description_is_a_warning_on_a_reference_model_only(cast_core, cast_client):
+    register(cast_core, "test_image", "test_refs")
+    rook = create(cast_client, references=[upload(cast_client, PNG)]).json()
+    juno = create(cast_client, kind="pet", name="Juno", references=[upload(cast_client, PNG + b"j")], description="a grey cat").json()
+    body = {"capability": "t2i", "prompt": "Rook and Juno", "cast": [rook["id"], juno["id"]]}
+    reasons = cast_client.post(f"{API}/estimate", json=body).json()["reasons"]
+    assert any(
+        reason.endswith("; warning: Rook has no description, and a reference model may lose its look without one: describe it in Cast")
+        for reason in reasons
+    )
+    pinned = cast_client.post(f"{API}/estimate", json={**body, "model": "test-image"}).json()["reasons"]
+    assert not any("warning" in reason for reason in pinned)  # the cast reaches it through the prompt anyway
+    cast_client.patch(f"{API}/cast/{rook['id']}", json={"description": "a raven-haired thief"})
+    assert not any("warning" in reason for reason in cast_client.post(f"{API}/estimate", json=body).json()["reasons"])
+
+
 def test_a_model_that_takes_reference_images_gets_them(cast_core, cast_client):
     worker_id = register(cast_core, "test_image", "test_refs")
     images = [upload(cast_client, PNG + bytes([n])) for n in range(3)]
@@ -168,7 +184,8 @@ def test_a_model_that_takes_reference_images_gets_them(cast_core, cast_client):
     body = {"capability": "t2i", "prompt": "Rook and Juno", "cast": [rook["id"], juno["id"]]}
     estimate = cast_client.post(f"{API}/estimate", json=body).json()
     assert estimate["route"]["model_id"] == "test-refs"  # ranks before a model that takes none, despite its preference
-    assert "feasibility: test-refs takes 2 of the cast's 3 reference images" in estimate["reasons"]
+    warning = "; warning: Rook, Juno has no description, and a reference model may lose its look without one: describe it in Cast"
+    assert f"feasibility: test-refs takes 2 of the cast's 3 reference images{warning}" in estimate["reasons"]
     cast_core.submit_job(JobRequest.model_validate(body), ClientKind.UI, None)
     # A change after queueing leaves the job alone.
     cast_client.patch(f"{API}/cast/{rook['id']}", json={"references": [images[1]]})

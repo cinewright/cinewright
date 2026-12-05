@@ -317,11 +317,16 @@ class _Candidate:
     cast_lora_missing: bool = False  # the request's cast has a trained LoRA (#15), but not for this model's family
 
 
-def _cast_reason(model: ModelDescriptor, references: int) -> str:
+def _cast_reason(model: ModelDescriptor, references: int, undescribed: Sequence[str] = ()) -> str:
     if model.reference_images == 0:
         return f"feasibility: {model.id} takes no reference images, so the cast reaches it through the prompt only"
     taken = min(references, model.reference_images)
-    return f"feasibility: {model.id} takes {taken} of the cast's {references} reference images"
+    reason = f"feasibility: {model.id} takes {taken} of the cast's {references} reference images"
+    if undescribed:
+        # On the reference PC VACE kept a character only when the entry's description named its look (#14).
+        names = ", ".join(undescribed)
+        reason += f"; warning: {names} has no description, and a reference model may lose its look without one: describe it in Cast"
+    return reason
 
 
 def plan(
@@ -340,6 +345,7 @@ def plan(
     prefer_held: bool = True,
     references: int = 0,
     cast_lora_families: Set[str] = frozenset(),
+    undescribed: Sequence[str] = (),
 ) -> Plan:
     """Choose a route for `request`; `data_class` is the strictest class of the request and its inputs.
 
@@ -352,7 +358,8 @@ def plan(
     reference images of the request's cast (#14): with any, a model that takes reference images ranks before one that does
     not, right after cost; one that takes none still runs the job, with the cast described in the prompt only.
     `cast_lora_families` are the families of the trained LoRAs of the request's cast (#15), which only local hosts hold:
-    with any, a local route on a model of such a family ranks next, before preference.
+    with any, a local route on a model of such a family ranks next, before preference. `undescribed` names the cast's
+    entries with reference images but no description; a route on a model that takes reference images warns about them.
     """
     if request.capability == Capability.LORA_TRAINING:
         return plan_training(request, data_class, models, hosts, workers, settings, installed=installed, references=references)
@@ -486,7 +493,7 @@ def plan(
                     f"cost: €{cost:.2f} on {host.id}" if cost is not None else f"cost: unknown on {host.id}",
                     _runtime_reason(steps_eta, measured, scale, params.frames, model.defaults.get("frames"), request.candidates),
                     switch_reason,
-                    *([_cast_reason(model, references)] if references else []),
+                    *([_cast_reason(model, references, undescribed)] if references else []),
                     *([f"feasibility: the cast's trained LoRA fits {model.id}"] if cast_lora else []),
                 ]
                 route = Route(model_id=model.id, quant=quant.id, host_id=host.id, engine=binding.engine, reasons=route_reasons)
