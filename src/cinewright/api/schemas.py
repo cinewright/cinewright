@@ -1054,7 +1054,12 @@ class Job(Contract):
     started_at: datetime | None = None
     finished_at: datetime | None = None
     recipe: RecipeRef | None = Field(default=None, description="The recipe run the job is a step of; its generation holds the other steps")
-    step: str | None = Field(default=None, description="The recipe step the job runs; `variation` is its index in the recipe")
+    step: str | None = Field(
+        default=None,
+        description="The recipe step the job runs; `variation` is its index in the recipe. Without `recipe`: `render` or "
+        "`upscale`, the two steps of tier best where an upscaler is installed (#147); the upscale steps follow the renders "
+        "in `variation`",
+    )
 
 
 class JobPreview(Contract):

@@ -140,7 +140,7 @@ def end_waiting_steps(tx: Tx) -> None:
     while index < len(tx.unsuccessful):
         ended = tx.conn.execute("SELECT state, step, error FROM jobs WHERE id = ?", (tx.unsuccessful[index],)).fetchone()
         waiting = tx.conn.execute(
-            "SELECT jobs.id, jobs.step FROM job_needs JOIN jobs ON jobs.id = job_needs.job_id "
+            "SELECT jobs.id, jobs.step, jobs.recipe FROM job_needs JOIN jobs ON jobs.id = job_needs.job_id "
             "WHERE job_needs.needs_job_id = ? AND jobs.state IN ('queued', 'awaiting_approval')",
             (tx.unsuccessful[index],),
         ).fetchall()
@@ -150,12 +150,15 @@ def end_waiting_steps(tx: Tx) -> None:
                 transition(tx, row["id"], JobState.CANCELLED, {"reason": "step_cancelled"}, finished_at=to_iso(tx.now))
                 continue
             cause = JobError.model_validate_json(ended["error"]) if ended["error"] else None
+            of = " of the recipe" if row["recipe"] is not None else ""  # else the upscale step of tier best (#147)
             if cause is not None and cause.code == RECIPE_STEP_FAILED:
                 message = cause.message  # it names the step that failed first and why
             else:
                 why = f" ({cause.code}: {cause.message})" if cause is not None else ""
-                message = f"Step {ended['step']} of the recipe failed{why}, so step {row['step']}, which uses its output, did not run."
-            error = JobError(code=RECIPE_STEP_FAILED, message=message)
+                message = f"Step {ended['step']}{of} failed{why}, so step {row['step']}, which uses its output, did not run."
+            # The upscale step of tier best passes on the render's ways out (#142): they patch the request as sent.
+            alternatives = cause.alternatives if cause is not None and row["recipe"] is None else []
+            error = JobError(code=RECIPE_STEP_FAILED, message=message, alternatives=alternatives)
             transition(
                 tx, row["id"], JobState.FAILED, {"error": error.model_dump()}, error=error.model_dump_json(), finished_at=to_iso(tx.now)
             )

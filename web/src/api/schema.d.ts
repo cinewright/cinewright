@@ -1991,7 +1991,7 @@ export interface components {
             state: components["schemas"]["JobState"];
             /**
              * Step
-             * @description The recipe step the job runs; `variation` is its index in the recipe
+             * @description The recipe step the job runs; `variation` is its index in the recipe. Without `recipe`: `render` or `upscale`, the two steps of tier best where an upscaler is installed (#147); the upscale steps follow the renders in `variation`
              */
             step?: string | null;
             /**

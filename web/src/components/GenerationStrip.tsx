@@ -52,6 +52,10 @@ export function GenerationStrip({ generationId }: { generationId: string }) {
     return () => controller.abort();
   }, [generationId, tick]);
   if (jobs.length < 2) return null;
+  // Tier best with an upscaler (#147): the upscale steps follow the renders, one per variation.
+  const renders = jobs.filter((job) => job.step !== 'upscale').length;
+  const label = (job: Job) =>
+    job.step === 'upscale' ? `Variation ${(job.variation ?? 0) - renders + 1}, upscaled` : `Variation ${(job.variation ?? 0) + 1}`;
   return (
     <section className="panel stack" aria-label="Variations">
       <h2 className="panel__title">Variations</h2>
@@ -62,7 +66,7 @@ export function GenerationStrip({ generationId }: { generationId: string }) {
             <div key={job.id} className="variation">
               <span className="asset__frame">{output ? <Result sha256={output} /> : null}</span>
               <span className="variation__meta">
-                <span className="text-label">Variation {(job.variation ?? 0) + 1}</span>
+                <span className="text-label">{label(job)}</span>
                 <span className="text-caption cw-muted">{STATE_WORDS[job.state]}</span>
               </span>
               {output ? <a href={`#/library/${output}`}>Open in Library</a> : null}

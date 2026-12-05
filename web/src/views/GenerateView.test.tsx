@@ -604,6 +604,31 @@ describe('GenerateView', () => {
     expect(calls.some((call) => call.path === '/api/v1/jobs' && call.method === 'GET' && call.query?.generation_id === JOB_ID)).toBe(true);
   });
 
+  it('shows the render of best while its upscale step waits, one generation of two steps', async () => {
+    const UPSCALE_ID = 'job-upscale';
+    const render = { generation_id: JOB_ID, variation: 0, state: 'running', step: 'render' };
+    const upscale = { id: UPSCALE_ID, generation_id: JOB_ID, variation: 1, state: 'queued', step: 'upscale' };
+    renderView({
+      'GET /api/v1/capabilities': () => ({ items: [entry('t2v', LTX, LTX_NAME, LTX_LIMITS)] }),
+      'GET /api/v1/models': () => ({ items: [model(LTX, LTX_NAME, ['t2v'])] }),
+      'POST /api/v1/estimate': () => feasible(LTX),
+      'POST /api/v1/jobs': (body) => ({ ...job(body as JobRequest), ...upscale }),
+      'GET /api/v1/jobs': () => ({
+        items: [{ ...job({} as JobRequest), ...upscale }, { ...job({} as JobRequest), ...render }],
+        next_cursor: null,
+      }),
+    });
+    await screen.findByRole('option', { name: LTX_NAME });
+    enterPrompt();
+    pinModel(LTX);
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+
+    const strip = await screen.findByRole('region', { name: 'Variations' });
+    expect(within(strip).getByText('Variation 1')).toBeTruthy();
+    expect(within(strip).getByText('Variation 1, upscaled')).toBeTruthy();
+    expect(within(strip).getByText('Running')).toBeTruthy();
+  });
+
   it('offers an end image on a model that takes one and sends it as the end frame', async () => {
     const END_SHA = 'e'.repeat(64);
     const PLAIN = 'plain-i2v';
