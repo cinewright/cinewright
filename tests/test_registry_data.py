@@ -27,6 +27,7 @@ MVP_MODEL_IDS = {
     "longcat-video",
     "seedvr2-3b",
     "seedvr2-7b",
+    "relayvsr",
 }
 FILE_HOSTS = {"huggingface.co", "civitai.com"}
 EXTENSIONS = {".safetensors": "safetensors", ".gguf": "gguf"}
@@ -422,6 +423,7 @@ WAN2GP_SHARED_FILES = {
     "longcat_video": {"repo": "DeepBeepMeep/Wan2.1", "text_encoder": WAN_14B["text_encoder"], "files": LONGCAT_FILES},
     "seedvr2": SEEDVR2,
     "seedvr2_7b": SEEDVR2,
+    "relayvsr": {"repo": "DeepBeepMeep/Wan2.1", "text_encoder": None, "files": []},  # its four files are its own
 }
 TEXT_ENCODER_VARIANTS = ("bf16", "int8")
 SHARED_EXTENSIONS = {".safetensors", ".gguf", ".json", ".txt", ".model"}
@@ -504,6 +506,7 @@ LORA_DIRS = {
     "z-image-turbo": "z_image",
     "seedvr2-3b": None,  # an upscaler takes no LoRAs
     "seedvr2-7b": None,
+    "relayvsr": None,
 }
 
 

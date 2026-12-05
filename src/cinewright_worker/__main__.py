@@ -30,6 +30,7 @@ MOCK_STAND_IN_MODELS = (
     "longcat_video",
     "seedvr2",
     "seedvr2_7b",
+    "relayvsr",
     "ltx2_22B_distilled",
     "ltx2_22B_distilled_gguf_q4_k_m",
     "ltx2_22B_distilled_gguf_q6_k",
