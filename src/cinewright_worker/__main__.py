@@ -10,7 +10,8 @@ and closes the worker's standard input to ask it to stop; without the flag, stan
 `--engine mock` stands in for Wan2GP: it registers as engine `wan2gp` serving the Wan2GP model types
 of the bundled registry, because registry bindings name only real engines. It needs no GPU and is
 meant for tests and development; its outputs record engine version `mock-1` in their provenance. It scores
-quality-loop candidates (#16) with `scoring.MockScorer`; the Wan2GP worker scores none yet.
+quality-loop candidates (#16) with `scoring.MockScorer`; other engines with the vision-language model the core configured in
+`<data dir>/engines/scorer.json` (`scoring.LlamaCppScorer`), if any.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ import threading
 from cinewright_worker.client import WorkerClient
 from cinewright_worker.engines import ADAPTERS
 from cinewright_worker.loop import CORE_URL_ENV, DEFAULT_CORE_URL, ENROLLMENT_TOKEN_ENV, WorkerLoop
-from cinewright_worker.scoring import MockScorer, Scorer
+from cinewright_worker.scoring import CONFIG_NAME, LlamaCppScorer, MockScorer, Scorer
 
 
 def data_dir() -> str:
@@ -101,8 +102,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     adapter = spec.build(args.engine_root, data_dir())
-    # The scorer is the quality loop's own adapter layer (#16); until its vision-language backends arrive only the mock scores.
-    scorer: Scorer | None = MockScorer() if args.engine == "mock" else None
+    # The scorer is the quality loop's own adapter layer (#16): the mock's, or the vision-language model the core set up.
+    scorer: Scorer | None
+    if args.engine == "mock":
+        scorer = MockScorer()
+    else:
+        home = data_dir()
+        scorer = LlamaCppScorer.from_config(os.path.join(home, "engines", CONFIG_NAME), log_dir=os.path.join(home, "logs"))
 
     stop = threading.Event()
 

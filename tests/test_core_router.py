@@ -348,14 +348,14 @@ def test_another_resolution_is_judged_from_the_nearest_row_and_the_reasons_say_s
 
 def test_a_request_without_tier_or_resolution_resolves_to_today_s_defaults_on_every_registry_model():
     # Gate 1 runs the default request; the balanced tier must not change what it renders.
-    for model in (m for m in Registry.load().all() if not m.upscaler):  # an upscaler has no tiers
+    for model in (m for m in Registry.load().all() if not m.input_sized):  # upscalers and scorers have no tiers
         capability = model.capabilities[0]
         params = effective_params(request(capability=capability), model)
         assert (params.resolution, params.steps) == model.tier_params(QualityTier.BALANCED), model.id
         assert (params.resolution, params.steps) == (model.defaults["resolution"], model.defaults["steps"]), model.id
 
 
-@pytest.mark.parametrize("model", [m for m in Registry.load().all() if not m.upscaler], ids=lambda m: m.id)
+@pytest.mark.parametrize("model", [m for m in Registry.load().all() if not m.input_sized], ids=lambda m: m.id)
 def test_every_tier_and_aspect_resolves_to_a_listed_resolution_and_the_native_aspect_keeps_the_tier_s_own(model):
     for tier in QualityTier:
         base, _ = model.tier_params(tier)

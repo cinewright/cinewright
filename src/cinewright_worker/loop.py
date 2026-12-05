@@ -551,6 +551,11 @@ class WorkerLoop:
             code, message, retryable = stopped
             return self._fail(job, code, message, retryable=retryable)
         self._events(job, [{"kind": "progress", "data": {"phase": "scoring", "step": None, "total_steps": None, "percent": 100.0}}])
+        if getattr(self.scorer, "needs_gpu", False):
+            try:  # the scorer's model needs the memory the engine's model holds; the next job loads it again
+                self.adapter.release()
+            except Exception as exc:  # noqa: BLE001 - scoring may still fit; a failure to load shows as its own error
+                log.warning("The engine could not free its model before scoring: %s", exc)
         try:
             scores = [float(score) for score in self.scorer.score(engine_job.prompt, candidates)]
             if len(scores) != len(candidates) or not all(math.isfinite(score) for score in scores):

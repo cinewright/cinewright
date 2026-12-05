@@ -1,0 +1,53 @@
+# Qwen3.5-9B, a natively multimodal model by Qwen (about 10B with its vision encoder), as the scorer of the quality loop (#16): it rates how well a
+# generated image or the frames of a clip match the prompt. llama.cpp runs it (engine `llamacpp`) with its vision
+# projector, the shared component qwen-3.5-9b-mmproj.
+# Qwen publishes no GGUF of Qwen3.5, so these are plain llama.cpp conversions of Qwen's original weights (base model
+# Qwen/Qwen3.5-9B) by bartowski, not fine-tunes or abliterated variants.
+# Hashes and sizes: lfs.oid and size from https://huggingface.co/api/models/bartowski/Qwen_Qwen3.5-9B-GGUF/tree/<revision>, read twice on 2026-12-05.
+id: qwen-3.5-9b
+name: Qwen3.5 9B
+vendor: Qwen
+family: Qwen3.5
+capabilities: [understand]
+limits:
+  resolutions: []
+  max_frames: null
+  min_frames: null
+  frames_step: null
+  fps: []
+  max_duration_s: null
+license:
+  # Hugging Face card and LICENSE of Qwen/Qwen3.5-9B: Apache-2.0 (read 2026-12-05); the GGUF repository names the same.
+  name: Apache-2.0
+  url: https://www.apache.org/licenses/LICENSE-2.0
+  commercial_use: true
+  geo_exclusions: []
+quantizations:
+  - id: Q4_K_M
+    format: gguf
+    files:
+      - name: Qwen_Qwen3.5-9B-Q4_K_M.gguf
+        url: https://huggingface.co/bartowski/Qwen_Qwen3.5-9B-GGUF/resolve/182be2fd6c7bc44887d88a91cb03ff009cc9f549/Qwen_Qwen3.5-9B-Q4_K_M.gguf
+        sha256: d784ce9eda1a5a7b51e8f705a9e6310844bf4f173654d115823c775fdea56d43
+        size_bytes: 6169341984
+  - id: Q8_0
+    format: gguf
+    files:
+      - name: Qwen_Qwen3.5-9B-Q8_0.gguf
+        url: https://huggingface.co/bartowski/Qwen_Qwen3.5-9B-GGUF/resolve/182be2fd6c7bc44887d88a91cb03ff009cc9f549/Qwen_Qwen3.5-9B-Q8_0.gguf
+        sha256: b58fe056b5435070240de259f3f981aa38fee96825bbd78c088d5fd90e46f2b5
+        size_bytes: 9804541984
+requires: [qwen-3.5-9b-mmproj]
+prompt_dialect:
+  style: natural
+  notes: The scorer asks the model to rate the match between the images and the job's prompt from 0 to 9.
+defaults: {}
+# Among scorers the user installed, the core takes the largest; preference only orders equal ones.
+preference: 0
+source:
+  provider: huggingface
+  repo: bartowski/Qwen_Qwen3.5-9B-GGUF
+  revision: 182be2fd6c7bc44887d88a91cb03ff009cc9f549
+engines:
+  - {engine: llamacpp, model_type: qwen-3.5-9b, quant: Q4_K_M}
+  - {engine: llamacpp, model_type: qwen-3.5-9b, quant: Q8_0}

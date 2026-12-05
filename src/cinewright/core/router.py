@@ -172,6 +172,8 @@ def effective_params(request: JobRequest, model: ModelDescriptor, seed: int | No
     if request.capability == Capability.LORA_TRAINING:  # a training has no generation parameters, only its resolution (#15)
         resolution = model.training.resolution if model.training is not None else None
         return JobParams(resolution=resolution, seed=seed if seed is not None else request.params.seed)
+    if model.understander:  # no media out, so no resolution, frames or scale (#16)
+        return JobParams(seed=seed if seed is not None else request.params.seed, extra=dict(request.params.extra))
     if model.upscaler:
         scale = request.params.scale if request.params.scale is not None else model.defaults.get("scale")
         return JobParams(scale=scale, seed=seed if seed is not None else request.params.seed, extra=dict(request.params.extra))
@@ -428,7 +430,7 @@ def plan(
         if not quants:
             reasons.append(f"feasibility: {model.id} has no quantization {request.quant}")
             continue
-        if not model.upscaler and request.params.resolution is None and tier_resolution(request, model) is None:
+        if not model.input_sized and request.params.resolution is None and tier_resolution(request, model) is None:
             base, _ = model.tier_params(request.quality)
             reasons.append(f"feasibility: {model.id} lists no {request.aspect} resolution near its {request.quality} tier's {base}")
             continue

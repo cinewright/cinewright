@@ -112,6 +112,13 @@ describe('ProvenancePanel', () => {
     expect(cell('Parameters').textContent).toBe('1024x1024 · 30 steps');
   });
 
+  it('shows the factor of an upscale, which records no resolution', () => {
+    stubClipboard();
+    render(<ProvenancePanel provenance={provenance({ params: { scale: 2 } })} />);
+
+    expect(cell('Parameters').textContent).toBe('x2');
+  });
+
   it('says so in the row when the clipboard is unavailable', async () => {
     stubClipboard('missing');
     render(<ProvenancePanel provenance={provenance()} />);
