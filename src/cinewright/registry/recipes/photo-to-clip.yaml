@@ -1,0 +1,39 @@
+# An app (#150): one photo becomes a short shot with camera motion. One image-to-video step without a model pin, so any
+# installed image-to-video model runs it; the camera move is a typed choice that joins the prompt.
+schema: cinewright.recipe/1
+id: photo-to-clip
+version: 1
+name: Photo to clip
+description: Any photo becomes a short shot with camera motion.
+parameters:
+  motion:
+    label: Camera
+    default: the camera slowly pushes in toward the subject
+    choices:
+      - the camera slowly pushes in toward the subject
+      - the camera slowly pulls back, revealing the scene
+      - the camera pans slowly from left to right
+      - the camera orbits slowly around the subject
+      - a gentle handheld camera follows the subject
+      - the camera stays still
+    description: How the camera moves through the shot.
+app:
+  category: film
+  icon: clapperboard
+  featured: true
+  prompt:
+    label: What happens
+    placeholder: The woman turns toward the window and smiles
+    default: the scene comes to life with natural motion
+  inputs:
+    - role: start
+      label: Photo
+      media: [image]
+      cast: true
+  output:
+    description: A short clip that starts on your photo
+steps:
+  - id: clip
+    capability: i2v
+    prompt: "{prompt}, {motion}"
+    inputs: [{input: start, role: start}]

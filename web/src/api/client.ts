@@ -36,6 +36,7 @@ export type Limits = Schemas['Limits'];
 export type ModelStoreUsage = Schemas['ModelStoreUsage'];
 export type ModelSummary = Schemas['ModelSummary'];
 export type PresetSummary = Schemas['PresetSummary'];
+export type AppSummary = Schemas['AppSummary'];
 export type Priority = Schemas['Priority'];
 export type Progress = Schemas['Progress'];
 export type Provenance = Schemas['Provenance'];
@@ -193,10 +194,19 @@ async function request<T>(method: string, path: ApiPath, options: RequestOptions
 export const UPLOAD_IMAGE_TYPES: readonly string[] = ['image/png', 'image/jpeg', 'image/webp'];
 const IMAGE_FORMATS = 'PNG, JPEG or WebP';
 
-/** Why `file` is not uploaded as an image, or null. Browsers leave `File.type` empty for a type they do not know. */
-export function imageTypeProblem(file: File): string | null {
-  if (!file.type) return `${file.name} has no known image type, so it is not uploaded; choose a ${IMAGE_FORMATS} image.`;
-  if (!UPLOAD_IMAGE_TYPES.includes(file.type)) return `${file.name} is ${file.type}, so it is not uploaded; choose a ${IMAGE_FORMATS} image.`;
+/** Clip types an input upload may have (an app that upscales a clip, #150): the video types of the core's allow-list. */
+export const UPLOAD_CLIP_TYPES: readonly string[] = ['video/mp4', 'video/webm'];
+const CLIP_FORMATS = 'an MP4 or WebM clip';
+
+/**
+ * Why `file` is not uploaded as an image (or, with `clips`, as an image or a clip), or null. Browsers leave `File.type`
+ * empty for a type they do not know.
+ */
+export function imageTypeProblem(file: File, clips = false): string | null {
+  const wanted = clips ? `a ${IMAGE_FORMATS} image or ${CLIP_FORMATS}` : `a ${IMAGE_FORMATS} image`;
+  const allowed = clips ? [...UPLOAD_IMAGE_TYPES, ...UPLOAD_CLIP_TYPES] : UPLOAD_IMAGE_TYPES;
+  if (!file.type) return `${file.name} has no known ${clips ? 'media' : 'image'} type, so it is not uploaded; choose ${wanted}.`;
+  if (!allowed.includes(file.type)) return `${file.name} is ${file.type}, so it is not uploaded; choose ${wanted}.`;
   return null;
 }
 
@@ -285,9 +295,12 @@ export const api = {
     request<JobRequest>('GET', '/api/v1/assets/{sha256}/remix-request', { params: { sha256 }, signal }),
   /** Deletes an asset with its file, for good (204); 409 while a job that has not ended uses it, or its file is still open. */
   deleteAsset: (sha256: string) => request<void>('DELETE', '/api/v1/assets/{sha256}', { params: { sha256 } }),
-  /** Uploads an input image as the raw body with its media type; a type outside UPLOAD_IMAGE_TYPES is refused before sending. */
-  uploadImage: async (file: File, dataClass: DataClass): Promise<Asset> => {
-    const problem = imageTypeProblem(file);
+  /**
+   * Uploads an input image (with `clips`, also a clip) as the raw body with its media type; a type outside
+   * UPLOAD_IMAGE_TYPES (and UPLOAD_CLIP_TYPES) is refused before sending.
+   */
+  uploadImage: async (file: File, dataClass: DataClass, clips = false): Promise<Asset> => {
+    const problem = imageTypeProblem(file, clips);
     if (problem) throw new Error(problem);
     try {
       return await request<Asset>('POST', '/api/v1/assets', { query: { data_class: dataClass }, file: { data: file, mediaType: file.type } });
@@ -296,6 +309,8 @@ export const api = {
     }
   },
 
+  /** The apps (#150): recipes with typed inputs and an output, the featured one first; each runs as its recipe. */
+  apps: (signal?: AbortSignal) => request<Schemas['AppList']>('GET', '/api/v1/apps', { signal }),
   /** The presets (#13): one-step recipes with a category, the models they run with and whether they run on this PC. */
   presets: (signal?: AbortSignal) => request<Schemas['PresetList']>('GET', '/api/v1/presets', { signal }),
   /** Stores a recipe or preset file in the data folder (201); 409 `recipe_exists` when its id and version exist, 422 when invalid. */

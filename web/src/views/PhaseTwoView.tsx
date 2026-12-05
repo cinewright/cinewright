@@ -1,13 +1,8 @@
-// Apps arrive with phase 2 and audio with Studio (phase 3); until then each view is an empty state.
+// Audio arrives with Studio (phase 3); until then its view is an empty state.
 
 import { EmptyState } from '../components/Feedback';
 
 const COPY = {
-  apps: {
-    title: 'Apps',
-    display: 'Apps arrive in phase 2',
-    body: 'An app is a ready-made workflow: bring your material, get a finished piece. Simple apps come first, complex ones with Studio.',
-  },
   audio: {
     title: 'Create audio',
     display: 'Audio arrives with Studio',
