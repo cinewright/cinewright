@@ -93,6 +93,7 @@ class QualityTier(StrEnum):
 
 
 MAX_VARIATIONS = 4  # most variations one request queues (`JobRequest.count`)
+MAX_CANDIDATES = 4  # most candidates one job generates for the quality loop (`JobRequest.candidates`, #16)
 
 
 class InputRole(StrEnum):
@@ -903,6 +904,15 @@ class JobRequest(Contract):
         le=MAX_VARIATIONS,
         description="Variations: one job each under a shared `generation_id`, with consecutive seeds from the resolved seed",
     )
+    candidates: int = Field(
+        default=1,
+        ge=1,
+        le=MAX_CANDIDATES,
+        description="Quality loop (#16): the job generates this many candidates, a local vision-language model on the worker scores "
+        "each against the prompt, and only the best-scored one becomes the job's output; the others are discarded and their scores "
+        "stay in the job's log events. Candidate k runs with the job's seed plus 4 * k, so it never repeats another variation's "
+        "seed. Above 1 the router picks only a host whose worker scores candidates; not with a recipe",
+    )
 
     @field_validator("inputs", mode="before")
     @classmethod
@@ -922,6 +932,12 @@ class JobRequest(Contract):
         if twice:
             raise ValueError(f"name each LoRA once ({', '.join(twice)} appears more than once)")
         return value
+
+    @model_validator(mode="after")
+    def _candidates_without_recipe(self) -> Self:
+        if self.candidates > 1 and self.recipe is not None:
+            raise ValueError("`candidates` above 1 is not available for a recipe yet; send the request without a recipe")
+        return self
 
     @property
     def input_hashes(self) -> list[str]:
@@ -1618,6 +1634,11 @@ class WorkerRegistration(Contract):
     engine_version: str | None = None
     models: list[str] = Field(description="Engine model ids (e.g. Wan2GP model_type) this worker can serve")
     health: WorkerHealth
+    scorer: str | None = Field(
+        default=None,
+        max_length=200,
+        description="The scorer the worker rates candidates with (#16), e.g. its vision-language model; null when it scores none",
+    )
 
 
 class WorkerRegistered(Contract):
@@ -1692,6 +1713,12 @@ class WorkerJob(Contract):
         gt=0,
         description="Benchmarks only: the worker stops the job this many seconds after it started it and fails it with code `time_limit`",
     )
+    candidate_seeds: list[Annotated[int, Field(ge=0)]] = Field(
+        default_factory=list,
+        max_length=MAX_CANDIDATES,
+        description="Quality loop (#16): with two or more seeds the worker generates one candidate per seed, scores them and "
+        "uploads only the best one's outputs; empty for a job of one candidate",
+    )
 
 
 class Lease(Contract):
@@ -1755,6 +1782,13 @@ class JobCompletion(Contract):
         default=None,
         max_length=100,
         description="Keys of the job's `params.extra` the worker passed on to the engine as asked; null when it does not report them",
+    )
+    candidate: int | None = Field(
+        default=None,
+        ge=0,
+        le=MAX_CANDIDATES - 1,
+        description="Quality loop (#16): index in `candidate_seeds` of the candidate whose outputs these are; "
+        "null for a job of one candidate",
     )
 
     @model_validator(mode="after")

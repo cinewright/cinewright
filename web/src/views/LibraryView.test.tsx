@@ -570,6 +570,7 @@ describe('LibraryView', () => {
           quality: 'balanced',
           priority: 'interactive',
           count: 1,
+          candidates: 1,
         },
       ]);
     });
