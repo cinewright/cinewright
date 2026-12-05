@@ -370,6 +370,7 @@ class WorkerLoop:
             output_dir=outputs_dir,
             capability=str(job.get("capability") or ""),
             loras=tuple((str(lora["name"]), float(lora["weight"])) for lora in job.get("loras") or []),
+            training=dict(job["training"]) if job.get("training") else None,
         )
         prepare_started = time.monotonic()
         try:

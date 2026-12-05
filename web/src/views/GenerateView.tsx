@@ -55,7 +55,7 @@ const ALL_CAPABILITIES = Object.keys(CAPABILITIES) as Capability[];
 const DATA_CLASS_ORDER: DataClass[] = ['public', 'private', 'biometric'];
 const ESTIMATE_DELAY_MS = 300;
 
-type EstimateState = { status: 'idle' } | { status: 'loading' } | { status: 'done'; estimate: Estimate } | { status: 'error'; error: unknown };
+export type EstimateState = { status: 'idle' } | { status: 'loading' } | { status: 'done'; estimate: Estimate } | { status: 'error'; error: unknown };
 
 /**
  * `#/create/<medium>?remix=<sha256>`, `#/create/video?animate=<sha256>` (an image) or `#/create/video?extend=<sha256>`
@@ -75,7 +75,7 @@ function parseSeed(text: string): number | null | undefined {
 }
 
 /** An infeasible problem (409) is an answer, not a failure: show it like `feasible: false`. */
-function asEstimate(error: unknown): Estimate | null {
+export function asEstimate(error: unknown): Estimate | null {
   return error instanceof ApiError && error.infeasible ? { feasible: false, reasons: error.reasons, requires_approval: false } : null;
 }
 
@@ -257,6 +257,7 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
       aspect,
       count,
       candidates: 1, // the quality loop (#16) is offered over MCP for now
+      cast_loras: true, // a cast entry's trained LoRA (#15) applies where it fits
       recipe: activePreset ? activePreset.recipe : null,
       cast: activeCast,
     };
@@ -863,11 +864,32 @@ export function EstimatePanel({
   );
 }
 
+/** The warnings the router adds to its reasons ("…; warning: <text>"), such as a cast entry without a description (#14). */
+export function routeWarnings(reasons: readonly string[]): string[] {
+  return reasons.flatMap((reason) => {
+    const at = reason.indexOf('; warning: ');
+    return at < 0 ? [] : [reason.slice(at + '; warning: '.length)];
+  });
+}
+
 function EstimateDetails({ estimate }: { estimate: Estimate }) {
   const route = estimate.route;
   const reasons = estimate.reasons ?? [];
+  const warnings = routeWarnings(reasons);
   return (
     <>
+      {warnings.map((warning) => (
+        <div key={warning} className="cw-banner" role="status">
+          <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true">
+            <path d="M9 2.5 16 15H2z" />
+            <path d="M9 7.5v3.5M9 13v.01" strokeLinecap="round" />
+          </svg>
+          <div className="cw-banner__text">
+            <p className="cw-banner__title">Check the cast</p>
+            <p className="cw-banner__body">{warning.charAt(0).toUpperCase() + warning.slice(1)}.</p>
+          </div>
+        </div>
+      ))}
       {estimate.requires_approval ? (
         <div className="cw-banner" role="status">
           <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true">

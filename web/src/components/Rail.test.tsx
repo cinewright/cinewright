@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { EventsProvider } from '../api/events';
@@ -45,12 +45,14 @@ describe('Rail GPU card', () => {
     const { setUsed } = renderRail(true);
     expect(await screen.findByText('1 running')).toBeTruthy();
     expect(screen.getByRole('progressbar', { name: 'Video memory in use' }).getAttribute('aria-valuenow')).toBe('20');
+    // "1 running" can render before React ran the effect that starts the poll; let it run before the clock moves.
+    await settle();
     setUsed(12_000);
     act(() => {
       vi.advanceTimersByTime(VRAM_POLL_MS);
     });
-    await settle();
-    expect(screen.getByRole('progressbar', { name: 'Video memory in use' }).getAttribute('aria-valuenow')).toBe('75');
+    // The reload's fetch and state updates may take more than a few macrotasks on a loaded CI runner: wait for the value.
+    await waitFor(() => expect(screen.getByRole('progressbar', { name: 'Video memory in use' }).getAttribute('aria-valuenow')).toBe('75'));
   });
 
   it('does not poll while no job runs', async () => {

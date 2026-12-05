@@ -74,6 +74,8 @@ _OOM = re.compile(r"out of memory|outofmemoryerror|tried to allocate|(?:un|in)su
 FFMPEG_DIR = "ffmpeg_bins"
 FFMPEG_BINARIES = ("ffmpeg.exe", "ffprobe.exe", "ffplay.exe") if os.name == "nt" else ("ffmpeg", "ffprobe", "ffplay")
 DEFAULT_ATTENTION = "sdpa"
+# Wan2GP's multi_prompts_gen_type "All the Lines are Part of the Same Prompt" (shared/utils/prompt_parser.py at the pin).
+SINGLE_PROMPT_MODE = "FG"
 # SageAttention modes of wgp.py's --attention; provisioning records one only when its probe found it working.
 SAGE_ATTENTION_MODES = ("sage", "sage2")
 # wgp.py's --vram-allocator: PyTorch's own allocator instead of Wan2GP's default MMGP allocator (vmm_spill). On the
@@ -259,6 +261,9 @@ def _job_settings(job: EngineJob) -> dict[str, Any]:
     """Settings from the job's own fields, which the core filled from the registry defaults; they win over extras."""
     params = job.params
     settings: dict[str, Any] = {"model_type": job.engine_model, "prompt": job.prompt, "seed": job.seed}
+    # One job is one generation: every line of the prompt belongs to it (a cast entry adds its own line, #14). Wan2GP's
+    # default "PG" would split paragraphs into separate requests and refuse the task.
+    settings["multi_prompts_gen_type"] = SINGLE_PROMPT_MODE
     if job.negative_prompt is not None:
         settings["negative_prompt"] = job.negative_prompt
     if params.get("resolution"):
@@ -294,6 +299,9 @@ def _input_settings(job: EngineJob) -> dict[str, Any]:
     settings: dict[str, Any] = {}
     if references:  # a cast's reference images (#14); Wan2GP infers the reference mode from `image_refs`
         settings["image_refs"] = references
+        # Kept as they are: Wan2GP's background removal (VACE's default) would load rembg's u2net model, which
+        # Cinewright does not install.
+        settings["remove_background_images_ref"] = 0
     if job.capability == "i2i":
         if references:
             raise EngineError("unsupported_input", "An i2i job takes no cast reference images, only the image to edit.")

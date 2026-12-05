@@ -1,4 +1,4 @@
-"""Hosts, approvals and the phase 2 libraries (recipes, cast, presets)."""
+"""Hosts, approvals and the phase 2 libraries (recipes, cast, presets, apps)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from fastapi.responses import PlainTextResponse
 from cinewright.api.deps import Core
 from cinewright.api.problems import PROBLEM_RESPONSE
 from cinewright.api.schemas import (
+    AppList,
     ApprovalList,
     CastConsentText,
     CastCreate,
@@ -138,11 +139,27 @@ def update_cast(patch: CastPatch, core: Core, cast_id: str = CAST_ID) -> CastSum
 @router.delete("/cast/{cast_id}", status_code=204, tags=["library"], operation_id="deleteCast")
 def delete_cast(core: Core, cast_id: str = CAST_ID) -> Response:
     """Delete an entry. Its consent record stays, marked revoked, as earlier outputs' provenance names it; its reference
-    images stay in the Library. Jobs queued before still run with it."""
+    images stay in the Library. Its trained LoRAs are deleted with their files (#15). Jobs queued before still run with
+    it, without its LoRAs."""
     core.delete_cast(cast_id)
+    return Response(status_code=204)
+
+
+@router.delete("/cast/{cast_id}/loras/{lora_id}", status_code=204, tags=["library"], operation_id="deleteCastLora")
+def delete_cast_lora(core: Core, cast_id: str = CAST_ID, lora_id: str = Path(pattern=r"^[0-9a-f]{32}$")) -> Response:
+    """Delete one trained LoRA of an entry with its file (#15); a queued job that applies it runs without it."""
+    core.delete_cast_lora(cast_id, lora_id)
     return Response(status_code=204)
 
 
 @router.get("/presets", response_model=PresetList, tags=["library"], operation_id="listPresets")
 def list_presets(core: Core) -> PresetList:
     return core.list_presets()
+
+
+@router.get("/apps", response_model=AppList, tags=["library"], operation_id="listApps")
+def list_apps(core: Core) -> AppList:
+    """Apps (#150): ready-made workflows, each a recipe with typed inputs and an output description, the featured one first.
+    Run one with `POST /jobs`: `recipe` (with the parameters in `recipe.params`), the app's `capability`, the prompt (the
+    app's `prompt.default` when the user writes none) and its inputs by role."""
+    return core.list_apps()
