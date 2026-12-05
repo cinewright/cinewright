@@ -9,6 +9,9 @@ things more, which `Wan2GPStoreHook` does:
   in `<wan2gp root>/finetunes/`, when an architecture for it is known (none is yet: every registry type is built in);
 - an upscale model needs neither, since Wan2GP runs it as a post-processing plugin (#147).
 
+musubi-tuner (#15) needs only the store root, which `MusubiStoreHook` writes into
+`<data dir>/engines/musubi_tuner/store.json`; its worker adapter knows the paths of the files it trains with.
+
 A further engine adds its own hook here and the core passes it to the store.
 """
 
@@ -24,6 +27,8 @@ from cinewright.core.modelstore import MODEL_TYPE, EngineStoreHook, ModelStoreEr
 from cinewright.paths import DataPaths
 
 WAN2GP = "wan2gp"
+MUSUBI = "musubi_tuner"
+MUSUBI_STORE = "store.json"  # in <data dir>/engines/musubi_tuner/ (`cinewright_worker.engines.musubi.STORE_CONFIG`)
 WGP_CONFIG = "wgp_config.json"  # in <data dir>/engines/wan2gp/, where the Wan2GP adapter points Wan2GP
 FINETUNES_DIR = "finetunes"  # below the Wan2GP root
 
@@ -162,5 +167,40 @@ class Wan2GPStoreHook:
             finetune_path(root, model_type).unlink(missing_ok=True)
 
 
+class MusubiStoreHook:
+    """The model store's hook for musubi-tuner: the store root in `store.json`, read by the worker adapter at each job."""
+
+    engine = MUSUBI
+
+    def __init__(self, paths: DataPaths, engine_root: Callable[[], Path | None] = lambda: None) -> None:
+        self.config_path = paths.engines_dir / MUSUBI / MUSUBI_STORE
+
+    def register(self, store_root: Path, variant: str) -> RegisterResult:
+        """Write the store root; always `unchanged`, since the adapter reads the file at each job and its worker needs no
+        restart (`updated` would restart the local workers). The text encoder variant does not matter: training loads the
+        unquantized text encoder its own quantization installs."""
+        config = {"models_root": str(store_root.resolve())}
+        try:
+            if json.loads(self.config_path.read_text(encoding="utf-8")) == config:
+                return "unchanged"
+        except (OSError, ValueError):
+            pass
+        self.config_path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(self.config_path, config)
+        return "unchanged"
+
+    def check(self, model: ModelDescriptor, quant: str, label: str) -> None:
+        return None
+
+    def installed(self, model: ModelDescriptor, quant: str) -> None:
+        return None
+
+    def removed(self, model: ModelDescriptor, installed_quants: Collection[str]) -> None:
+        return None
+
+
 # The store hook of each engine that needs one, by engine id: `factory(paths, engine_root)`.
-STORE_HOOKS: dict[str, Callable[[DataPaths, Callable[[], Path | None]], EngineStoreHook]] = {WAN2GP: Wan2GPStoreHook}
+STORE_HOOKS: dict[str, Callable[[DataPaths, Callable[[], Path | None]], EngineStoreHook]] = {
+    WAN2GP: Wan2GPStoreHook,
+    MUSUBI: MusubiStoreHook,
+}

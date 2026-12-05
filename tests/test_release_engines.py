@@ -15,7 +15,7 @@ import pytest
 
 from cinewright.core.engines import ReleasePin, load_engine_pins
 from cinewright.core.local_engines import default_provisioners
-from cinewright.core.provisioning import Downloader
+from cinewright.core.provisioning import Downloader, EngineProvisioner
 from cinewright.core.release_engines import RECORD, ReleaseProvisioner
 from cinewright.paths import DataPaths
 
@@ -154,9 +154,11 @@ def test_it_stays_not_installed_off_windows(tmp_path):
 def test_the_core_gets_a_release_provisioner_for_llama_cpp(tmp_path):
     pins = load_engine_pins()
     made = default_provisioners(DataPaths(tmp_path / "data"), pins, clock=lambda: None)
-    assert [each.engine_id for each in made] == ["wan2gp", "llamacpp"]
+    assert [each.engine_id for each in made] == ["wan2gp", "llamacpp", "musubi_tuner"]
     llama = made[1]
     assert isinstance(llama, ReleaseProvisioner) and llama.name == "llama.cpp" and "MIT" in llama.notice
+    musubi = made[2]
+    assert isinstance(musubi, EngineProvisioner) and musubi.label == "musubi-tuner" and "Apache" in musubi.notice
 
 
 @pytest.fixture(autouse=True)

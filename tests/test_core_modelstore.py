@@ -89,7 +89,7 @@ def fixture_registry() -> tuple[Registry, dict[str, bytes]]:
 
     models = [
         model.model_copy(
-            update={"quantizations": [q.model_copy(update={"files": [small(f, f.name) for f in q.files]}) for q in model.quantizations]}
+            update={"quantizations": [q.model_copy(update={"files": [small(f, f.path) for f in q.files]}) for q in model.quantizations]}
         )
         for model in real.all()
     ]

@@ -21,6 +21,8 @@ wan2gp:
   torch_index: https://download.pytorch.org/whl/cu130
   # Path inside the Wan2GP checkout.
   requirements: requirements.txt
+  # Provisioning checks that the unpacked checkout holds this file: the Wan2GP root.
+  entry: wgp.py
   # Hash-locked engine environment for win_amd64 and Python 3.11 (PEP 751), relative to this file. It records the URL
   # and SHA-256 of every artifact, so installing it needs no extra index option. Its six sdist-only entries
   # (antlr4-python3-runtime, docopt, iopath, moviepy, openai-whisper, unidic-lite) are built at install time, without
@@ -119,3 +121,40 @@ llamacpp:
     name: MIT
     url: https://github.com/ggml-org/llama.cpp/blob/09c1410642fa0395ca234571980093bc5c7f2ef5/LICENSE
     notice: "llama.cpp, Copyright (c) 2023-2026 The ggml authors, MIT License."
+musubi_tuner:
+  # musubi-tuner trains the LoRA of a cast entry (#15), as its own engine beside Wan2GP: a source archive with a
+  # hash-locked Python environment like WanGP, without ffmpeg and attention wheels. Its worker runs the training scripts
+  # of the checkout (cinewright_worker.engines.musubi); nothing of it runs inside WanGP. Cinewright uses only the FLUX.2
+  # scripts; the checkout's Tencent-licensed HunyuanVideo code is unpacked with the archive but never run.
+  name: musubi-tuner
+  repo: https://github.com/kohya-ss/musubi-tuner
+  # Tag v0.3.6 (a lightweight tag).
+  commit: f8a1b03794a49239a3539015075f5123d6c07d66
+  committed_at: "2026-09-27T21:25:26+09:00"
+  # Re-read as for WanGP: download the archive twice, compare, then take its SHA-256 and size (read on the reference PC,
+  # 2026-12-05: two downloads, identical).
+  archive_url: https://github.com/kohya-ss/musubi-tuner/archive/f8a1b03794a49239a3539015075f5123d6c07d66.zip
+  archive_sha256: 570e17add3659415ccb0f243b7305c269427798ec78a7c4810fe953ffb8ab67d
+  archive_size: 3768944
+  python: "3.11.14"
+  torch: "torch==2.10.0 torchvision==0.25.0 torchaudio==2.10.0"
+  torch_index: https://download.pytorch.org/whl/cu130
+  # Path inside the checkout: upstream's dependencies are its pyproject.toml.
+  requirements: pyproject.toml
+  # The checkout is not installed as a package; the worker puts <root>/src on PYTHONPATH and runs the scripts as modules.
+  entry: src/musubi_tuner/flux_2_train_network.py
+  # Hash-locked environment for win_amd64 and Python 3.11 (PEP 751). Input: musubi_tuner/pyproject.toml (upstream
+  # dependencies at `commit`, plus `torch`). No sdist-only entries. Regenerate as described in
+  # src/cinewright/registry/README.md, section "musubi-tuner lock".
+  lock: musubi_tuner/pylock.win_amd64.toml
+  min_driver: "580"
+  verified:
+    date: "2026-12-05"
+    gpu: RTX 5080
+    result: 300-step FLUX.2 Klein base 4B LoRA, 9.9 GB peak VRAM; WanGP loads the LoRA for FLUX.2 Klein 4B
+  licence:
+    name: Apache-2.0
+    url: https://github.com/kohya-ss/musubi-tuner/blob/f8a1b03794a49239a3539015075f5123d6c07d66/LICENSE
+    notice: >-
+      Cinewright trains LoRAs with musubi-tuner by kohya-ss, licensed under the Apache License 2.0. musubi-tuner is
+      downloaded from its official repository during setup; it is not part of Cinewright.

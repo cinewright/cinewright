@@ -25,9 +25,12 @@ from cinewright.paths import DataPaths
 
 log = logging.getLogger(__name__)
 
+# How setup messages name an engine whose pin `name` is longer than needed there; others use the pin's name.
+ENGINE_LABELS = {WAN2GP: "WanGP"}
+
 
 class Provisioner(Protocol):
-    """Installs one engine and says how its worker starts. `EngineProvisioner` is the one for Wan2GP's kind of pin."""
+    """Installs one engine and says how its worker starts. `EngineProvisioner` is the one for source-archive pins."""
 
     engine_id: str
     name: str
@@ -74,14 +77,17 @@ def default_provisioners(
 ) -> list[Provisioner]:
     """One provisioner per engine pin whose kind the core can provision, in the pins' order.
 
-    Wan2GP's kind (a GitHub source archive with a hash-locked Python environment) gets `EngineProvisioner`, which
-    `given` replaces (tests); a release pin (prebuilt binaries, llama.cpp) gets `ReleaseProvisioner`. A pin of another
-    kind needs its provisioner here first, and is skipped with a warning.
+    A source-archive pin (a GitHub source archive with a hash-locked Python environment: Wan2GP, musubi-tuner) gets
+    `EngineProvisioner`, which `given` replaces for Wan2GP (tests); a release pin (prebuilt binaries, llama.cpp) gets
+    `ReleaseProvisioner`. A pin of another kind needs its provisioner here first, and is skipped with a warning.
     """
     provisioners: list[Provisioner] = []
     for engine_id, pin in pins.items():
         if engine_id == WAN2GP and isinstance(pin, EnginePin):
             provisioners.append(given if given is not None else EngineProvisioner(paths, pin, uv=bundled_uv(), clock=clock))
+        elif isinstance(pin, EnginePin):
+            label = ENGINE_LABELS.get(engine_id, pin.name)
+            provisioners.append(EngineProvisioner(paths, pin, uv=bundled_uv(), clock=clock, engine_id=engine_id, label=label))
         elif isinstance(pin, ReleasePin):
             provisioners.append(ReleaseProvisioner(paths, engine_id, pin))
         else:

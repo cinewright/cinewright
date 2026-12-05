@@ -539,3 +539,12 @@ def test_a_benchmark_completes_with_measurements_only_and_a_generation_job_with_
     assert leased.job_id == generation.id and leased.kind == JobKind.GENERATION and leased.time_limit_s is None
     with pytest.raises(Invalid):
         core.complete_job(worker_id, generation.id, measured(leased.lease_id))
+
+
+def test_a_training_only_quantization_is_skipped_with_a_reason():
+    registry = Registry.load()
+    installed = {("flux2-klein-4b", "base"), ("flux2-klein-4b", "int8")}
+    served = {("wan2gp", "flux2_klein_4b"), ("musubi_tuner", "flux2_klein_base_4b")}
+    planned, skipped = plan_benchmarks(registry, installed, served)
+    assert {(b.model.id, b.quant) for b in planned} == {("flux2-klein-4b", "int8")}
+    assert skipped == ["Flux 2 Klein 4B base is only for LoRA training, so it was not benchmarked."]

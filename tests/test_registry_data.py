@@ -499,7 +499,13 @@ def required_shared_files(registry: Registry, model_id: str, variant: str) -> li
 
 
 def mvp_model_types() -> list[tuple[str, str]]:
-    pairs = {(path.stem, binding.model_type) for path in MODEL_FILES if path.stem in MVP_MODEL_IDS for binding in descriptor(path).engines}
+    pairs = {
+        (path.stem, binding.model_type)
+        for path in MODEL_FILES
+        if path.stem in MVP_MODEL_IDS
+        for binding in descriptor(path).engines
+        if binding.engine == "wan2gp"
+    }
     return sorted(pairs)
 
 
@@ -544,6 +550,8 @@ def test_quantization_urls_name_the_source_revision(path):
     # revision another registry entry already pins for that repository.
     pinned = {(other.source.repo, other.source.revision) for other in map(descriptor, MODEL_FILES)}
     pinned |= {(component.source.repo, component.source.revision) for component in Registry.load().components()}
+    # A training-only quantization from the upstream repository of the undistilled base model, which no other entry pins (#15).
+    pinned |= {("black-forest-labs/FLUX.2-klein-base-4B", "a3b4f4849157f664bdbc776fd7453c2783562f4d")}
     used_own = False
     for quant in model.quantizations:
         for file in quant.files:

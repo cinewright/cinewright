@@ -304,7 +304,7 @@ def test_first_start_provisions_the_pinned_engine(setup):
     states = [event.state for event in setup.events]
     assert states[0] == "provisioning" and states[-1] == "ready" and set(states) == {"provisioning", "ready"}
     progress = [event.progress for event in setup.events if event.progress is not None]
-    assert progress[0].phase == STEPS[0].phase
+    assert progress[0].phase == "Downloading WanGP"
     assert {p.step for p in progress} == set(range(1, len(STEPS) + 1))
     assert all(p.total_steps == len(STEPS) for p in progress)
     percents = [p.percent for p in progress]
@@ -322,6 +322,38 @@ def test_first_start_provisions_the_pinned_engine(setup):
     assert record["python"] == str(setup.engine_dir / "env" / "Scripts" / "python.exe")
     assert record["attention"] == "sdpa"  # the fake probe printed nothing
     assert record["optional_wheels"] == {"triton-windows": "installed", "sageattention": "installed"}
+
+
+def test_an_engine_without_ffmpeg_and_wheels_skips_those_steps_in_its_own_folder(setup):
+    """A further engine of the source-archive kind (musubi-tuner, #15): its own folder, entry and label, no ffmpeg, no probe."""
+    pin = setup.pin.model_copy(update={"ffmpeg": None, "optional_wheels": {}, "entry": "shared/api.py"})
+    provisioner = EngineProvisioner(
+        setup.paths,
+        pin,
+        uv=setup.uv,
+        lock=setup.lock,
+        downloader=Downloader(httpx.MockTransport(setup.server.handler)),
+        runner=setup.runner,
+        platform="win32",
+        environ={"PATH": "/bin"},
+        engine_id="musubi_tuner",
+        label="Trainer",
+    )
+    provisioner.on_change = setup.events.append
+    assert provisioner.start()
+    assert finish(provisioner) == ProvisioningStatus("ready", version=COMMIT)
+    progress = [event.progress for event in setup.events if event.progress is not None]
+    assert [p.phase for p in progress if p.percent == 0.0][0] == "Downloading Trainer"
+    assert {p.phase for p in progress} <= {"Downloading Trainer", "Unpacking Trainer", "Setting up Python", "Installing packages"}
+    assert all(p.total_steps == 4 for p in progress)
+    root = setup.paths.engines_dir.resolve() / "musubi_tuner" / COMMIT
+    assert (root / "shared" / "api.py").is_file() and not (root / "ffmpeg_bins").exists()
+    record = json.loads((setup.paths.engines_dir / "musubi_tuner" / "provisioning.json").read_text(encoding="utf-8"))
+    assert record["engine"] == "musubi_tuner" and record["optional_wheels"] == {} and record["attention"] == "sdpa"
+    assert provisioner.installed() and provisioner.ffmpeg() is None
+    launch = provisioner.worker_launch()
+    assert launch is not None and (launch.engine, launch.engine_root) == ("musubi_tuner", root)
+    assert not (setup.paths.engines_dir / "wan2gp").exists()
 
 
 def test_uv_installs_exactly_the_lock_without_any_index(setup):
@@ -577,7 +609,7 @@ def test_a_later_start_tries_an_undownloaded_optional_wheel_again_without_the_ma
     assert not later.start()
     assert later.retry_optional()
     status = later.status()
-    assert status.state == "provisioning" and status.progress.phase == STEPS[-1].phase
+    assert status.state == "provisioning" and status.progress.phase == STEPS[-1].phase.format(engine="WanGP")
     assert later.worker_launch() is None  # no worker starts while the pass runs
     assert finish(later) == ProvisioningStatus("ready", version=COMMIT)
 

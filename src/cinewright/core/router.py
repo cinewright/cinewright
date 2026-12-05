@@ -442,9 +442,12 @@ def plan(
         for quant_index, quant in enumerate(model.quantizations):
             if quant not in quants:
                 continue
-            bindings = [b for b in model.engines if b.quant == quant.id and b.serves(request.capability)]
+            quant_bindings = [b for b in model.engines if b.quant == quant.id]
+            bindings = [b for b in quant_bindings if b.serves(request.capability)]
+            if not bindings and quant_bindings and request.quant != quant.id:
+                continue  # a quantization for other jobs only, such as the base model LoRA training uses (#15)
             if not bindings:
-                reasons.append(f"feasibility: no engine binding for {model.id} {quant.id}")
+                reasons.append(f"feasibility: no engine binding for {model.id} {quant.id} serves {request.capability}")
                 continue
             for host_index, host in accepted_hosts:
                 host_installed = installed.get(host.id)

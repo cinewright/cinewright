@@ -73,9 +73,11 @@ def test_engine_threshold_follows_min_driver_of_the_engine_pin(monkeypatch, tmp_
 
     raw = yaml.safe_load(DEFAULT_PATH.read_text(encoding="utf-8"))
     raw["wan2gp"]["min_driver"] = "590.10"
-    lock = tmp_path / raw["wan2gp"]["lock"]  # a pin names a lock next to engines.yaml
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(REGISTRY_DIR / raw["wan2gp"]["lock"], lock)
+    for pin in raw.values():  # a source-archive pin names a lock next to engines.yaml
+        if "lock" in pin:
+            lock = tmp_path / pin["lock"]
+            lock.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(REGISTRY_DIR / pin["lock"], lock)
     path = tmp_path / "engines.yaml"
     path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     assert hardware.engine_min_driver(path) == "590.10"
