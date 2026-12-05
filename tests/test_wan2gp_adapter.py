@@ -54,6 +54,7 @@ from cinewright_worker.engines.wan2gp import (
     oom_message,
     require_int8_precision,
     skip_unused_files,
+    skip_unused_preloads,
 )
 from cinewright_worker.engines.wan2gp import build_settings as adapter_build_settings
 
@@ -102,6 +103,8 @@ MODEL_DEFAULTS = {
     "i2v_2_2": {"image_prompt_type": "S", "guidance_phases": 2, "sample_solver": "unipc"},
     "ltx2_22B_distilled": {"guidance_phases": 2},
     "ltx2_22B_distilled_gguf_q6_k": {"guidance_phases": 2},
+    # models/qwen/qwen_handler.py update_default_settings: no reference mode until the user picks one.
+    "qwen_image_edit_plus2_20B": {"guidance_scale": 4, "sample_solver": "default", "video_prompt_type": "", "image_mode": 1},
 }
 MODEL_DEFS = [
     {"model_type": "z_image", "name": "Z-Image Turbo 6B", "metadata": {"main_output": ["image"], "outputs": ["image"]}},
@@ -155,6 +158,16 @@ WGP_DEFS: dict[str, dict[str, Any]] = {
         ],
     },
     "ltx2_22B_distilled_gguf_q6_k": {**_LTX_SHARED, "URLs": [f"{HF}/LTX-2/resolve/main/ltx-2.3-22b-distilled-Q6_K_light.gguf"]},
+    "qwen_image_edit_plus2_20B": {
+        "guidance_max_phases": 1,  # qwen_handler.query_model_def
+        "URLs": [
+            f"{HF}/Qwen_image/resolve/main/qwen_image_edit_plus2_20B_bf16.safetensors",
+            f"{HF}/Qwen_image/resolve/main/qwen_image_edit_plus2_20B_quanto_bf16_int8.safetensors",
+        ],
+        "text_encoder_URLs": ["Qwen2.5-VL-7B-Instruct_bf16.safetensors", "Qwen2.5-VL-7B-Instruct_quanto_bf16_int8.safetensors"],
+        "text_encoder_folder": "Qwen2.5-VL-7B-Instruct",
+        "VAE_URLs": [],
+    },
     "i2v_2_2": {
         **_WAN_SHARED,
         "URLs": [
@@ -1270,6 +1283,88 @@ def test_an_i2i_job_is_refused_before_it_reaches_wan2gp(fake_api, tmp_path, inpu
     assert fake_api[0].submitted == []
     with pytest.raises(EngineError):
         accepted_extra(dict(DEFAULTS), job)
+
+
+# ---------------------------------------------------------------------- instruction-based image edits (#108)
+
+QWEN_EDIT = "qwen_image_edit_plus2_20B"
+
+
+def test_an_i2i_job_on_an_edit_model_sends_its_image_as_the_main_reference(fake_api, tmp_path):
+    adapter = checkout(tmp_path, (QWEN_EDIT, "int8"))
+    image = tmp_path / "photo.png"
+    image.write_bytes(render_png(5, 4, 4))
+    params = {"resolution": "1024x1024", "steps": 30, "frames": 121, "fps": 24}
+    job = make_job(tmp_path / "job", QWEN_EDIT, (str(image),), capability="i2i", quant="int8", **params)
+    (tmp_path / "job").mkdir()
+
+    engine_job_id = adapter.submit(job)
+
+    settings, handle = fake_api[0].submitted[0]
+    # The photo is the first reference image in mode "KI": the main subject or scene the edit keeps.
+    assert (settings["image_refs"], settings["video_prompt_type"]) == ([str(image)], "KI")
+    assert settings["remove_background_images_ref"] == 0  # else Wan2GP loads rembg's u2net, which is not installed
+    assert (settings["image_start"], settings["image_end"], settings["image_guide"]) == (None, None, None)
+    assert settings["image_mode"] == 1
+    assert (settings["resolution"], settings["num_inference_steps"]) == ("1024x1024", 30)
+    assert (settings["video_length"], settings["force_fps"]) == (241, "")  # a still: frames and fps do not apply
+    assert settings["overrides"] == "transformer_quantization='int8'"
+    produced = tmp_path / "engine" / "edit.png"
+    produced.parent.mkdir()
+    produced.write_bytes(render_png(1, 4, 4))
+    handle.finish(success=True, files=[str(produced)])
+    assert wait_state(adapter, engine_job_id, ("succeeded", "failed")).state == "succeeded"
+    assert [o.media_type for o in adapter.fetch_outputs(engine_job_id)] == ["image/png"]
+
+
+@pytest.mark.parametrize("inputs", [(), ("a.png", "b.png")])
+def test_an_i2i_job_takes_exactly_one_image(tmp_path, inputs):
+    job = make_job(tmp_path, QWEN_EDIT, tuple(str(tmp_path / name) for name in inputs), capability="i2i")
+    with pytest.raises(EngineError) as raised:
+        build_settings(defaults_of(QWEN_EDIT), job)
+    assert raised.value.code == "unsupported_input"
+    assert "exactly one image" in raised.value.message
+
+
+def test_an_i2i_job_cannot_set_the_reference_images_through_extra(tmp_path):
+    image = str(tmp_path / "photo.png")
+    extra = {"image_refs": ["C:/other.png"], "video_prompt_type": "I", "image_guide": "C:/guide.png"}
+    job = make_job(tmp_path, QWEN_EDIT, (image,), capability="i2i", extra=extra)
+    settings = build_settings(defaults_of(QWEN_EDIT), job)
+    assert (settings["image_refs"], settings["video_prompt_type"], settings["image_guide"]) == ([image], "KI", None)
+    assert accepted_extra(defaults_of(QWEN_EDIT), job) == ()
+
+
+def test_the_edit_models_unused_preload_is_dropped_after_init(fake_api, adapter, wgp, monkeypatch):
+    # defaults/qwen_image_edit_plus2_20B.json names qwen_image_edit_20B's preload, the inpainting LoRA, which only
+    # inpainting loads; Wan2GP's availability and download_models would otherwise want it present.
+    definitions = {QWEN_EDIT: {"preload_URLs": "qwen_image_edit_20B"}, "qwen_image_edit_20B": {"preload_URLs": ["lora.safetensors"]}}
+    monkeypatch.setattr(wgp, "models_def", definitions, raising=False)
+    adapter.capabilities()  # starts the session
+    assert definitions == {QWEN_EDIT: {"preload_URLs": []}, "qwen_image_edit_20B": {"preload_URLs": ["lora.safetensors"]}}
+    skip_unused_preloads(wgp)  # again: nothing changes
+    assert definitions[QWEN_EDIT] == {"preload_URLs": []}
+
+
+# The download entries of the Qwen family handler's query_model_files for the default VAE at the pinned commit.
+QWEN_TOKENIZER = {"repoId": "DeepBeepMeep/Qwen_image", "sourceFolderList": ["Qwen2.5-VL-7B-Instruct"], "fileList": [["vocab.json"]]}
+QWEN_VAE = {"repoId": "DeepBeepMeep/Qwen_image", "sourceFolderList": [""], "fileList": [["qwen_vae.safetensors", "qwen_vae_config.json"]]}
+QWEN_UPSCALE_VAE = {
+    "repoId": "DeepBeepMeep/Wan2.1",
+    "sourceFolderList": [""],
+    "fileList": [["Wan2.1_VAE_upscale2x_imageonly_real_v1.safetensors"]],
+}
+
+
+def test_the_edit_model_does_not_fetch_the_upscaling_vae(fake_api, adapter, wgp, monkeypatch):
+    def query_model_files(computeList, base_model_type, model_def=None):  # noqa: N803 - Wan2GP's name
+        return [QWEN_TOKENIZER, QWEN_VAE, QWEN_UPSCALE_VAE]
+
+    handler = type("family_handler", (), {"query_model_files": staticmethod(query_model_files)})
+    monkeypatch.setattr(wgp, "model_types_handlers", {QWEN_EDIT: handler, "qwen_image_20B": handler}, raising=False)
+    adapter.capabilities()
+    assert handler.query_model_files([], QWEN_EDIT, {}) == [QWEN_TOKENIZER, QWEN_VAE]
+    assert handler.query_model_files([], "qwen_image_20B", {}) == [QWEN_TOKENIZER, QWEN_VAE, QWEN_UPSCALE_VAE]
 
 
 def test_a_t2i_job_takes_no_input_image(tmp_path):

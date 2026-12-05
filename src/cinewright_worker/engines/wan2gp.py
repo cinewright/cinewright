@@ -15,8 +15,9 @@ Each job runs the quantization the core routed it to: `submit` names it in the t
 Wan2GP's own `set_override` (a checkout without it is not started), because Wan2GP otherwise loads its global
 default (`transformer_quantization`, int8). For the same reason the adapter checks files per quantization itself,
 from the Wan2GP root as `shared.api` does, instead of asking `shared.api`'s availability, which checks only the
-global default. t2i jobs on a video model run in Wan2GP's image mode. i2i jobs are refused: no model type the adapter
-runs takes an image to edit in image mode. Of `params.extra` the adapter passes on and reports only the keys Wan2GP's
+global default. t2i jobs on a video model run in Wan2GP's image mode. i2i jobs run only on the instruction-based edit
+models (`EDIT_MODEL_TYPES`), with the input image as their first reference image (`image_refs`, mode "KI"); any other
+model type refuses them. Of `params.extra` the adapter passes on and reports only the keys Wan2GP's
 validation leaves unchanged, as far as the adapter mirrors that validation (`_validated`, for the registry's model types
 at the pinned commit).
 
@@ -109,7 +110,13 @@ _LORA_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?\.safetens
 _MAX_TEXT_CHARS = 4000
 # Image mode renders Wan2GP's minimum frame count at 1 fps and keeps the first frame, whatever these say.
 _VIDEO_SETTINGS = frozenset({"video_length", "force_fps", "duration_seconds"})
-IMAGE_CAPABILITIES = frozenset({"t2i"})  # jobs that return one still image; i2i is refused (`_input_settings`)
+IMAGE_CAPABILITIES = frozenset({"t2i", "i2i"})  # jobs that return one still image
+# Instruction-based image editors (#108): Wan2GP model types whose image mode edits the images of `image_refs` as the
+# prompt says. Their handler's `image_ref_choices` offer "KI" at the pinned commit: the first reference image is the
+# main subject or scene, which the edit keeps, and any further ones are people or objects. Other model types take no
+# image to edit in image mode (LTX-2.3's only image input there is an IC-LoRA's Control Image), so they refuse i2i.
+EDIT_MODEL_TYPES = frozenset({"qwen_image_edit_plus2_20B"})
+EDIT_REFERENCE_MODE = "KI"
 # Wan2GP's `transformer_quantization_choices` at the pinned commit; `submit` reads the live list from wgp.
 TRANSFORMER_QUANTIZATIONS = ("int8", "fp8", "bf16")
 # Wan2GP's writer of the task setting `overrides` (`set_override`), which the adapter needs to select a quantization.
@@ -121,9 +128,19 @@ OVERRIDES_MODULE = "shared.utils.generation_overrides"
 # longcat_video: the LongCat handler lists the chinese-wav2vec2-base speech encoder for every type except
 # longcat_avatar_v1_5, but only the avatar types load it (longcat_main.py: `audio_encoder` is None for plain video).
 # Its weights are a pickle file (`pytorch_model.bin`), which the registry refuses.
+# qwen_image_edit_plus2_20B: the Qwen handler lists the 2x upscaling VAE (`Wan2.1_VAE_upscale2x_imageonly_real_v1`,
+# DeepBeepMeep/Wan2.1, root folder) for every Qwen Image type, but `load_vae` reads it only for VAE upsampling, a
+# generation setting `params.extra` cannot set.
 UNUSED_ENGINE_FILES: dict[str, frozenset[tuple[str, str]]] = {
     "longcat_video": frozenset({("DeepBeepMeep/Wan2.1", "chinese-wav2vec2-base")}),
+    "qwen_image_edit_plus2_20B": frozenset({("DeepBeepMeep/Wan2.1", "")}),
 }
+# Model types whose `preload_URLs` name a file only a mode the adapter never runs loads. Wan2GP's availability check and
+# `download_models` want every preload file present, so the adapter empties the list after `init()`
+# (`skip_unused_preloads`) and the registry need not ship it. qwen_image_edit_plus2_20B: its definition points to
+# qwen_image_edit_20B's preload, the inpainting LoRA `qwen_image_edit_inpainting.safetensors`, which `qwen_main.py`
+# loads only for inpainting (image mode 2 with model mode 1); the adapter runs image mode 1.
+UNUSED_PRELOADS = frozenset({"qwen_image_edit_plus2_20B"})
 
 # Model types whose transformer needs upstream's int8 precision rule (`require_int8_residual` in Wan2GP's
 # shared/kernels/int8_backend.py), installed on the loaded transformer before MMGP profiles it. Upstream uses the
@@ -256,10 +273,9 @@ def _job_settings(job: EngineJob) -> dict[str, Any]:
 
 
 def _input_settings(job: EngineJob) -> dict[str, Any]:
-    if job.capability == "i2i":
-        # Image mode of the registry's models offers no image to edit at the pinned commit. LTX-2.3's only image input
-        # there is the Control Image (`image_guide`, "VG"), a raw control input meant for an IC-LoRA: a video model,
-        # not an instruction editor, it returned a different picture when tried on the reference PC.
+    if job.capability == "i2i" and job.engine_model not in EDIT_MODEL_TYPES:
+        # LTX-2.3's only image input in image mode is the Control Image (`image_guide`, "VG"), a raw control input meant
+        # for an IC-LoRA: a video model, not an instruction editor, it returned a different picture on the reference PC.
         message = f"The Wan2GP adapter runs no i2i job: Wan2GP's image mode takes no image to edit for {job.engine_model}."
         raise EngineError("unsupported_input", message)
     if any(not media_type_for(path).startswith("image/") for path in job.input_paths):
@@ -270,6 +286,14 @@ def _input_settings(job: EngineJob) -> dict[str, Any]:
     settings: dict[str, Any] = {}
     if references:  # a cast's reference images (#14); Wan2GP infers the reference mode from `image_refs`
         settings["image_refs"] = references
+    if job.capability == "i2i":
+        if references:
+            raise EngineError("unsupported_input", "An i2i job takes no cast reference images, only the image to edit.")
+        if len(images) != 1:
+            raise EngineError("unsupported_input", "An i2i job takes exactly one image, the one to edit.")
+        # No background removal of the image to edit: Wan2GP would load rembg's u2net model for it, which Cinewright
+        # does not install (Qwen Image Edit's definition, unlike FLUX.2 Klein's, leaves removal on at the pin).
+        return {"image_refs": images, "video_prompt_type": EDIT_REFERENCE_MODE, "remove_background_images_ref": 0}
     if _image_job(job):
         if images:
             raise EngineError("unsupported_input", "A t2i job takes no input image.")
@@ -418,6 +442,16 @@ def skip_unused_files(wgp: Any) -> None:
         if current is None or getattr(current, "cinewright_unused_files", False):
             continue
         handler.query_model_files = staticmethod(without_unused_files(current))
+
+
+def skip_unused_preloads(wgp: Any) -> None:
+    """Empty `preload_URLs` of the UNUSED_PRELOADS model types in Wan2GP's model definitions, which `get_model_def` and
+    `get_model_recursive_prop` read; a model type without a definition is left alone."""
+    definitions = getattr(wgp, "models_def", None) or {}
+    for model_type in UNUSED_PRELOADS:
+        definition = definitions.get(model_type)
+        if isinstance(definition, dict) and definition.get("preload_URLs"):
+            definition["preload_URLs"] = []
 
 
 def with_int8_residual(load_model: Any, require: Callable[[Any, str], Any]) -> Any:
@@ -697,6 +731,8 @@ class Wan2GPAdapter:
                     console_output=False,
                 )
                 skip_unused_files(sys.modules.get("wgp"))
+                skip_unused_preloads(sys.modules.get("wgp"))
+
                 require_int8_precision(sys.modules.get("wgp"))
                 commit = self._provisioning.get("commit") if self._provisioning else None
                 if isinstance(commit, str) and commit:
