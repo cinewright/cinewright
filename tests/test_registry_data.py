@@ -27,6 +27,7 @@ MVP_MODEL_IDS = {
     "longcat-video",
     "seedvr2-3b",
     "qwen-image-edit-2511",
+    "flux2-klein-4b",
 }
 FILE_HOSTS = {"huggingface.co", "civitai.com"}
 EXTENSIONS = {".safetensors": "safetensors", ".gguf": "gguf"}
@@ -437,6 +438,29 @@ QWEN_EDIT = {
         "qwen_vae_config.json",
     ],
 }
+# FLUX.2 Klein 4B (flux_handler): the Qwen3 4B text encoder and its tokenizer files from the Z-Image repository, and the
+# FLUX.2 VAE from DeepBeepMeep/Flux2.
+FLUX2_KLEIN_4B = {
+    "repo": "DeepBeepMeep/Z-Image",
+    "text_encoder": {"bf16": "Qwen3/qwen3_bf16.safetensors", "int8": "Qwen3/qwen3_quanto_bf16_int8.safetensors"},
+    "files": [
+        *(
+            "Qwen3/" + name
+            for name in (
+                "config.json",
+                "generation_config.json",
+                "added_tokens.json",
+                "chat_template.jinja",
+                "merges.txt",
+                "special_tokens_map.json",
+                "tokenizer.json",
+                "tokenizer_config.json",
+                "vocab.json",
+            )
+        ),
+        ("DeepBeepMeep/Flux2", "flux2_vae.safetensors"),
+    ],
+}
 WAN2GP_SHARED_FILES = {
     "z_image": Z_IMAGE,
     "ltx2_22B_distilled": LTX_2_3,
@@ -449,9 +473,10 @@ WAN2GP_SHARED_FILES = {
     "longcat_video": {"repo": "DeepBeepMeep/Wan2.1", "text_encoder": WAN_14B["text_encoder"], "files": LONGCAT_FILES},
     "seedvr2": SEEDVR2,
     "qwen_image_edit_plus2_20B": QWEN_EDIT,
+    "flux2_klein_4b": FLUX2_KLEIN_4B,
 }
 TEXT_ENCODER_VARIANTS = ("bf16", "int8")
-SHARED_EXTENSIONS = {".safetensors", ".gguf", ".json", ".txt", ".model"}
+SHARED_EXTENSIONS = {".safetensors", ".gguf", ".json", ".txt", ".model", ".jinja"}
 
 
 def expected_shared_files(model_type: str, variant: str) -> set[tuple[str, str]]:
@@ -520,7 +545,8 @@ def test_no_resolve_main_url_in_registry():
 
 
 # Wan2GP's LoRA folder of each MVP model type: the family handler's `get_lora_dir` at the pinned commit (wan_handler,
-# ltx2_handler, z_image_handler, longcat_handler, qwen_handler). Wan 2.2 I2V shares the T2V folder (`test_i2v_2_2` excludes it
+# ltx2_handler, z_image_handler, longcat_handler, qwen_handler,
+# flux_handler). Wan 2.2 I2V shares the T2V folder (`test_i2v_2_2` excludes it
 # from `wan_i2v`).
 # Wan 2.2 TI2V 5B names none yet: its folder `wan_5B` does not fit the lower-case `lora_dir` pattern.
 LORA_DIRS = {
@@ -532,6 +558,7 @@ LORA_DIRS = {
     "z-image-turbo": "z_image",
     "seedvr2-3b": None,  # an upscaler takes no LoRAs
     "qwen-image-edit-2511": "qwen",
+    "flux2-klein-4b": "flux2_klein_4b",
 }
 
 

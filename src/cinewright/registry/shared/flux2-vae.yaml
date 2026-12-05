@@ -1,0 +1,14 @@
+# The FLUX.2 VAE Wan2GP loads for FLUX.2 Klein 4B: models/flux/flux_handler.py query_model_files at the pinned commit
+# (38758d3c73366422efcf609abb63cab8385f3552). Hashes and sizes: Hugging Face API (lfs.oid, lfs.size) for the repository
+# at the revision below, read on 2026-12-05. Licence: Apache-2.0, as part of black-forest-labs/FLUX.2-klein-4B, whose
+# repository ships this VAE (vae/) under the card's and LICENSE.md's Apache-2.0.
+id: flux2-vae
+source:
+  provider: huggingface
+  repo: DeepBeepMeep/Flux2
+  revision: 05915f948591ad870175c95958de0b411ad5aacc
+files:
+  - name: flux2_vae.safetensors
+    url: https://huggingface.co/DeepBeepMeep/Flux2/resolve/05915f948591ad870175c95958de0b411ad5aacc/flux2_vae.safetensors
+    sha256: 868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3
+    size_bytes: 336211292
