@@ -52,6 +52,7 @@ from cinewright_worker.engines.wan2gp import (
     accepted_extra,
     is_oom,
     oom_message,
+    require_int8_precision,
     skip_unused_files,
     skip_unused_preloads,
 )
@@ -666,6 +667,50 @@ def test_longcat_video_does_not_fetch_the_speech_encoder_only_the_avatar_types_l
     wrapped = handler.query_model_files
     skip_unused_files(wgp)  # a second install wraps nothing again
     assert handler.query_model_files is wrapped
+
+
+def longcat_loader(calls: list) -> type:
+    def load_model(model_filename, model_type, base_model_type, model_def, **kwargs):
+        calls.append(base_model_type)
+        return object(), {"transformer": f"transformer of {base_model_type}", "vae": "vae"}
+
+    return type("family_handler", (), {"load_model": staticmethod(load_model)})
+
+
+@pytest.fixture
+def int8_backend(monkeypatch):
+    """Upstream's shared.kernels.int8_backend with a recording `require_int8_residual`."""
+    required: list = []
+    module = types.ModuleType("shared.kernels.int8_backend")
+    module.require_int8_residual = lambda model, reason: required.append((model, reason))  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "shared.kernels.int8_backend", module)
+    return required
+
+
+def test_longcat_video_loads_with_upstreams_int8_precision_rule_the_avatar_types_without(fake_api, adapter, wgp, monkeypatch, int8_backend):
+    calls: list = []
+    handler = longcat_loader(calls)
+    monkeypatch.setattr(wgp, "model_types_handlers", {"longcat_video": handler, "longcat_avatar": handler}, raising=False)
+    adapter.capabilities()  # starts the session
+    # wgp.py passes files, model_type and base_model_type positionally, the rest by keyword
+    _model, pipe = handler.load_model(["f"], "longcat_video", "longcat_video", {}, quantizeTransformer=False)
+    assert pipe["transformer"] == "transformer of longcat_video"
+    handler.load_model(["f"], "longcat_avatar", "longcat_avatar", {})
+    assert calls == ["longcat_video", "longcat_avatar"]
+    assert int8_backend == [("transformer of longcat_video", "LongCat Video")]
+    wrapped = handler.load_model
+    require_int8_precision(wgp)  # a second install wraps nothing again
+    assert handler.load_model is wrapped
+
+
+def test_a_checkout_without_upstreams_int8_precision_rule_loads_longcat_as_before(fake_api, adapter, wgp, monkeypatch):
+    monkeypatch.setitem(sys.modules, "shared.kernels.int8_backend", types.ModuleType("shared.kernels.int8_backend"))
+    calls: list = []
+    handler = longcat_loader(calls)
+    original = handler.load_model
+    monkeypatch.setattr(wgp, "model_types_handlers", {"longcat_video": handler}, raising=False)
+    adapter.capabilities()
+    assert handler.load_model is original
 
 
 def test_a_checkout_without_the_family_handlers_starts_as_before(fake_api, adapter, wgp):

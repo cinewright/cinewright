@@ -142,6 +142,17 @@ UNUSED_ENGINE_FILES: dict[str, frozenset[tuple[str, str]]] = {
 # loads only for inpainting (image mode 2 with model mode 1); the adapter runs image mode 1.
 UNUSED_PRELOADS = frozenset({"qwen_image_edit_plus2_20B"})
 
+# Model types whose transformer needs upstream's int8 precision rule (`require_int8_residual` in Wan2GP's
+# shared/kernels/int8_backend.py), installed on the loaded transformer before MMGP profiles it. Upstream uses the
+# rule for Qwen Image 20B and the ACE-Step LM but not for LongCat. On the reference PC (RTX 5080) LongCat Video
+# int8 with the default Comfy Kitchen kernels drew coloured dots and grain into image-to-video clips from about the
+# middle on, at every seed; with the rule the clip was clean (832x480, 61 frames: 31 min instead of 12). Triton
+# (17 min) left a spot and grain; PyTorch and WGPKernels (39 min each) left a dark haze. The rule only changes
+# int8 linears, so the bf16 quantization runs as before. On an engine pin update, check whether upstream installs
+# the rule for LongCat itself; then this entry goes.
+INT8_RESIDUAL_MODEL_TYPES: dict[str, str] = {"longcat_video": "LongCat Video"}
+INT8_BACKEND_MODULE = "shared.kernels.int8_backend"
+
 
 def is_oom(messages: list[str]) -> bool:
     return any(_OOM.search(message or "") for message in messages)
@@ -443,6 +454,41 @@ def skip_unused_preloads(wgp: Any) -> None:
             definition["preload_URLs"] = []
 
 
+def with_int8_residual(load_model: Any, require: Callable[[Any, str], Any]) -> Any:
+    """Wrap a family handler's `load_model` so it installs the int8 precision rule on the transformer of the
+    INT8_RESIDUAL_MODEL_TYPES. wgp.py calls `load_model(files, model_type, base_model_type, model_def, ...)` and
+    profiles the returned pipe with MMGP right after, as the rule requires."""
+
+    def load(*args: Any, **kwargs: Any) -> Any:
+        loaded = load_model(*args, **kwargs)
+        base_model_type = kwargs.get("base_model_type", args[2] if len(args) > 2 else None)
+        reason = INT8_RESIDUAL_MODEL_TYPES.get(str(base_model_type))
+        pipe = loaded[1] if isinstance(loaded, tuple) and len(loaded) == 2 else None
+        transformer = pipe.get("transformer") if isinstance(pipe, Mapping) else None
+        if reason and transformer is not None:
+            require(transformer, reason)
+        return loaded
+
+    load.cinewright_int8_residual = True  # type: ignore[attr-defined]
+    return load
+
+
+def require_int8_precision(wgp: Any) -> None:
+    """Install `with_int8_residual` on the family handlers of the INT8_RESIDUAL_MODEL_TYPES, once. A checkout
+    without upstream's rule runs as before."""
+    handlers = getattr(wgp, "model_types_handlers", None) or {}
+    try:
+        require = importlib.import_module(INT8_BACKEND_MODULE).require_int8_residual
+    except (ImportError, AttributeError):
+        return
+    for model_type in INT8_RESIDUAL_MODEL_TYPES:
+        handler = handlers.get(model_type)
+        current = getattr(handler, "load_model", None)
+        if current is None or getattr(current, "cinewright_int8_residual", False):
+            continue
+        handler.load_model = staticmethod(with_int8_residual(current, require))
+
+
 def _basenames(names: list[str]) -> str:
     return ", ".join(name.replace("\\", "/").rsplit("/", 1)[-1] for name in names)
 
@@ -686,6 +732,8 @@ class Wan2GPAdapter:
                 )
                 skip_unused_files(sys.modules.get("wgp"))
                 skip_unused_preloads(sys.modules.get("wgp"))
+
+                require_int8_precision(sys.modules.get("wgp"))
                 commit = self._provisioning.get("commit") if self._provisioning else None
                 if isinstance(commit, str) and commit:
                     self._version = commit  # the pinned commit provisioning installed, so provenance names it
