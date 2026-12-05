@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, isInaccessible, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
-import { ApiError, type Asset, type CapabilityEntry, type Estimate, type Job, type JobRequest, type Limits, type ModelSummary, type PresetSummary } from '../api/client';
+import { ApiError, type Asset, type CapabilityEntry, type CastSummary, type Estimate, type Job, type JobRequest, type Limits, type ModelSummary, type PresetSummary } from '../api/client';
 import { EventsProvider } from '../api/events';
 import { formatDuration, formatEur } from '../lib/format';
 import { ProblemAnswer, StatusAnswer, stubApi, type ApiCall, type Routes } from '../test/api';
@@ -101,7 +101,7 @@ const OUTPUT_SHA = 'b'.repeat(64);
 const JOB_ID = '0193f2a4-7c1e-7b1a-9d3e-5f6a7b8c9d0e';
 
 function entry(capability: CapabilityEntry['capability'], modelId: string, modelName: string, limits: Limits, endFrame = false): CapabilityEntry {
-  return { capability, model_id: modelId, model_name: modelName, quant: 'int8', limits, status: null, hosts: ['local'], sound: false, end_frame: endFrame };
+  return { capability, model_id: modelId, model_name: modelName, quant: 'int8', limits, status: null, hosts: ['local'], sound: false, end_frame: endFrame, reference_images: 0 };
 }
 
 function model(id: string, name: string, capabilities: ModelSummary['capabilities']): ModelSummary {
@@ -1254,5 +1254,41 @@ describe('GenerateView presets', () => {
     await waitFor(() => expect(estimates(calls).length).toBeGreaterThan(0));
     expect(screen.queryByRole('group', { name: 'Preset' })).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('GenerateView cast', () => {
+  function member(id: string, name: string, dataClass: 'private' | 'biometric'): CastSummary {
+    return {
+      id: id.repeat(32),
+      kind: dataClass === 'biometric' ? 'person' : 'fictional',
+      name,
+      description: null,
+      data_class: dataClass,
+      references: ['c'.repeat(64)],
+      consent: null,
+      version: 1,
+      shots: 0,
+      created_at: CREATED,
+      updated_at: CREATED,
+    };
+  }
+  const routes: Routes = {
+    'GET /api/v1/capabilities': () => ({ items: [entry('t2v', LTX, LTX_NAME, LTX_LIMITS)] }),
+    'GET /api/v1/models': () => ({ items: [model(LTX, LTX_NAME, ['t2v'])] }),
+    'GET /api/v1/cast': () => ({ items: [member('a', 'Rook', 'private'), member('b', 'Mara', 'biometric')] }),
+    'POST /api/v1/estimate': () => feasible(LTX),
+  };
+
+  it('a cast member joins the request, and a real person says the job stays on this PC', async () => {
+    const { calls } = renderView(routes);
+    const mara = await screen.findByRole('button', { name: 'Mara' });
+    enterPrompt();
+    fireEvent.click(mara);
+    fireEvent.click(screen.getByRole('button', { name: 'Rook' }));
+    await waitFor(() => expect(estimates(calls).at(-1)).toMatchObject({ cast: ['b'.repeat(32), 'a'.repeat(32)] }));
+    expect(screen.getByText(/A real person is Biometric: this job stays on this PC/)).toBeTruthy();
+    fireEvent.click(mara);
+    await waitFor(() => expect(estimates(calls).at(-1)).toMatchObject({ cast: ['a'.repeat(32)] }));
   });
 });

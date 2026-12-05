@@ -241,8 +241,12 @@ def _tool_functions(api: httpx.AsyncClient | None, public_url: str) -> list[Call
         return await call("GET", "/recipes")
 
     async def list_cast() -> dict[str, Any]:
-        """List the available cast entries (recurring characters)."""
-        return await call("GET", "/cast")
+        """List the cast entries (characters, real people, products, pets, places, styles) to name in submit's request.cast."""
+        listed = await call("GET", "/cast")
+        # Compact, and without the consent record: who agreed is no business of an agent.
+        keys = ("id", "kind", "name", "description", "data_class", "shots")
+        items = [{**{key: item.get(key) for key in keys}, "references": len(item.get("references") or [])} for item in listed["items"]]
+        return {"items": items}
 
     async def list_loras() -> dict[str, Any]:
         """List the LoRAs (style and camera add-ons) and their install state; pass installed ones to `submit` in `loras`."""

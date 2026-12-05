@@ -294,6 +294,14 @@ class _Candidate:
     load_seconds: float | None = None
     steps_eta: float | None = None  # the runtime without a model load, which ranks candidates
     held: bool = False  # a serving worker holds the model in this quantization
+    cast_prompt_only: bool = False  # the request's cast has reference images this model does not take (#14)
+
+
+def _cast_reason(model: ModelDescriptor, references: int) -> str:
+    if model.reference_images == 0:
+        return f"feasibility: {model.id} takes no reference images, so the cast reaches it through the prompt only"
+    taken = min(references, model.reference_images)
+    return f"feasibility: {model.id} takes {taken} of the cast's {references} reference images"
 
 
 def plan(
@@ -310,6 +318,7 @@ def plan(
     installed_loras: Mapping[str, Set[str]] | None = None,
     load_times: Mapping[tuple[str, str, str], float] | None = None,
     prefer_held: bool = True,
+    references: int = 0,
 ) -> Plan:
     """Choose a route for `request`; `data_class` is the strictest class of the request and its inputs.
 
@@ -318,7 +327,9 @@ def plan(
     registry entries of the request's LoRAs, which the core resolved, and `installed_loras` maps a host id to the LoRA
     ids installed on it, again checked only for the hosts it names. `load_times` maps (host id, model id, quantization) to
     the seconds the latest load of that model took on the host. Without `prefer_held` the model a worker holds does not
-    break ties (recipe steps, #12: the same recipe picks the same route whatever ran before).
+    break ties (recipe steps, #12: the same recipe picks the same route whatever ran before). `references` counts the
+    reference images of the request's cast (#14): with any, a model that takes reference images ranks before one that does
+    not, right after cost; one that takes none still runs the job, with the cast described in the prompt only.
     """
     installed_loras = installed_loras or {}
     load_times = load_times or {}
@@ -354,6 +365,9 @@ def plan(
             continue
         if any(item.role == InputRole.END for item in request.inputs) and not model.end_frame:
             reasons.append(f"feasibility: {model.id} takes no end frame")
+            continue
+        if references < model.reference_images_min:
+            reasons.append(f"feasibility: {model.id} needs at least {model.reference_images_min} reference images of the cast")
             continue
         sound = _sound_problem(request, model)
         if sound:
@@ -446,12 +460,26 @@ def plan(
                     f"cost: €{cost:.2f} on {host.id}" if cost is not None else f"cost: unknown on {host.id}",
                     _runtime_reason(steps_eta, measured, scale, params.frames, model.defaults.get("frames"), request.candidates),
                     switch_reason,
+                    *([_cast_reason(model, references)] if references else []),
                 ]
                 route = Route(model_id=model.id, quant=quant.id, host_id=host.id, engine=binding.engine, reasons=route_reasons)
                 order = (model_index, quant_index, host_index)
                 load_part = load if steps_eta is not None else None
                 feasible.append(
-                    _Candidate(route, cost, model.preference, status, eta, order, measured.peak_vram_mb, params, load_part, steps_eta, held)
+                    _Candidate(
+                        route,
+                        cost,
+                        model.preference,
+                        status,
+                        eta,
+                        order,
+                        measured.peak_vram_mb,
+                        params,
+                        load_part,
+                        steps_eta,
+                        held,
+                        references > 0 and model.reference_images == 0,
+                    )
                 )
 
     if not feasible:
@@ -460,6 +488,7 @@ def plan(
         feasible,
         key=lambda c: (
             math.inf if c.cost is None else c.cost,
+            c.cast_prompt_only,
             -c.preference,
             _STATUS_RANK[c.status],
             prefer_held and not c.held,
