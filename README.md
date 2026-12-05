@@ -333,6 +333,7 @@ The core starts its worker with `CINEWRIGHT_CORE_URL`, `CINEWRIGHT_ENROLLMENT_TO
 | `assets/<sha[:2]>/<sha256>` | Inputs and outputs, stored by SHA-256 |
 | `models/` | Installed model files, where WanGP looks them up: transformer, VAE and upscaler files directly in it, each text encoder with its tokenizer and config files in its own folder (`umt5-xxl/`, `xlm-roberta-large/`, `Qwen3/`, `Qwen2.5-VL-7B-Instruct/`, `gemma-3-12b-it-qat-q4_0-unquantized/`). `models/.downloads/` holds downloads in progress; an interrupted one continues from its `.part` file |
 | `engines/` | Engine data, e.g. `engines/wan2gp/wgp_config.json` |
+| `tools/ffmpeg/` | Cinewright's own ffmpeg for poster frames and last frames, independent of the engines: copied from WanGP's pinned ffmpeg when that is the same build, else downloaded; `tools/downloads/` holds a download in progress |
 | `engines/wan2gp/<commit>/` | WanGP's source at the pinned commit (`wgp.py` lies directly in it), with the pinned ffmpeg in `ffmpeg_bins/` |
 | `engines/wan2gp/env/` | WanGP's Python environment (Python 3.11, PyTorch with CUDA 13.0, the locked packages) |
 | `engines/wan2gp/provisioning.json` | Record of a completed setup: commit, paths and the attention mode that worked (`sage2`, `sage` or `sdpa`) |
