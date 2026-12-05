@@ -41,6 +41,7 @@ class EngineJob:
     output_dir: str = ""
     capability: str = ""  # the WorkerJob's capability, e.g. "t2i" or "i2v"
     loras: tuple[tuple[str, float], ...] = ()  # (file name in the engine's LoRA folder, weight), as the core resolved them
+    input_roles: tuple[str, ...] = ()  # the role of each input path ("start", "end", "reference"); "" from cores before #14
 
 
 @dataclass

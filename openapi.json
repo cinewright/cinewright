@@ -717,6 +717,13 @@
             "title": "Quant",
             "type": "string"
           },
+          "reference_images": {
+            "default": 0,
+            "description": "Most reference images of the cast a job of it takes (#14)",
+            "minimum": 0.0,
+            "title": "Reference Images",
+            "type": "integer"
+          },
           "sound": {
             "default": false,
             "description": "A clip of this capability carries a soundtrack (`params.audio`, #149)",
@@ -845,6 +852,182 @@
         "title": "CapabilityRecommendation",
         "type": "object"
       },
+      "CastConsent": {
+        "additionalProperties": false,
+        "description": "A consent record (#14): who agreed, when it was confirmed, to which text. It stays when its entry is deleted, marked\nrevoked, so the provenance that names it can still be read.",
+        "properties": {
+          "confirmed_at": {
+            "format": "date-time",
+            "title": "Confirmed At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "subject": {
+            "title": "Subject",
+            "type": "string"
+          },
+          "text_version": {
+            "title": "Text Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "subject",
+          "text_version",
+          "confirmed_at"
+        ],
+        "title": "CastConsent",
+        "type": "object"
+      },
+      "CastConsentGiven": {
+        "additionalProperties": false,
+        "description": "The confirmation that a real person agreed to their likeness being stored and used (#14), sent with a `person` entry.",
+        "properties": {
+          "confirmed": {
+            "const": true,
+            "description": "The user confirmed the consent text; always true",
+            "title": "Confirmed",
+            "type": "boolean"
+          },
+          "subject": {
+            "description": "Who agreed: the person's name as the user gives it",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Subject",
+            "type": "string"
+          },
+          "text_version": {
+            "description": "The version of the consent text the user confirmed (`GET /cast/consent`)",
+            "minimum": 1.0,
+            "title": "Text Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "subject",
+          "text_version",
+          "confirmed"
+        ],
+        "title": "CastConsentGiven",
+        "type": "object"
+      },
+      "CastConsentText": {
+        "additionalProperties": false,
+        "description": "The text a user confirms for a real person's entry; `text_version` names it in the consent record.",
+        "properties": {
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "text"
+        ],
+        "title": "CastConsentText",
+        "type": "object"
+      },
+      "CastCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "consent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CastConsentGiven"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Required for a `person`, refused for the other kinds"
+          },
+          "data_class": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DataClass"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null: `biometric` for a `person`, else `private`. A `person` is always `biometric`"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the entry looks like; it joins the prompt of each job that uses it",
+            "title": "Description"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CastKind"
+          },
+          "name": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "references": {
+            "description": "Reference images, uploaded with POST /assets; each takes the entry's data class if that is stricter",
+            "items": {
+              "description": "Lowercase hex SHA-256",
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "References",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "references"
+        ],
+        "title": "CastCreate",
+        "type": "object"
+      },
+      "CastKind": {
+        "description": "What a cast entry is (#14). A `person` is a real person: their face is biometric data and needs their consent. A\n`place` is a location, a `style` a look; both keep a scene or a look the same across clips.",
+        "enum": [
+          "person",
+          "fictional",
+          "product",
+          "pet",
+          "place",
+          "style"
+        ],
+        "title": "CastKind",
+        "type": "string"
+      },
       "CastList": {
         "additionalProperties": false,
         "properties": {
@@ -862,25 +1045,152 @@
         "title": "CastList",
         "type": "object"
       },
+      "CastPatch": {
+        "additionalProperties": false,
+        "description": "Changes to a cast entry; each change counts its `version` up. The kind and the consent stay as created.",
+        "properties": {
+          "data_class": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DataClass"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Not for a `person`, which stays `biometric`"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An empty string removes it",
+            "title": "Description"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "references": {
+            "anyOf": [
+              {
+                "items": {
+                  "description": "Lowercase hex SHA-256",
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "References"
+          }
+        },
+        "title": "CastPatch",
+        "type": "object"
+      },
       "CastSummary": {
         "additionalProperties": false,
+        "description": "A cast entry (#14): a character, a real person, a product or a pet that stays the same across jobs.",
         "properties": {
+          "consent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CastConsent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A real person's consent record; null for the other kinds"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
           "data_class": {
             "$ref": "#/components/schemas/DataClass"
           },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
           "id": {
+            "description": "A cast entry's id (`GET /cast`)",
+            "pattern": "^[0-9a-f]{32}$",
             "title": "Id",
             "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CastKind"
           },
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "references": {
+            "description": "Reference images, in order; the first is the cover",
+            "items": {
+              "description": "Lowercase hex SHA-256",
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "title": "References",
+            "type": "array"
+          },
+          "shots": {
+            "default": 0,
+            "description": "Library assets whose provenance names the entry",
+            "minimum": 0.0,
+            "title": "Shots",
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
           }
         },
         "required": [
           "id",
+          "kind",
           "name",
-          "data_class"
+          "data_class",
+          "version",
+          "created_at",
+          "updated_at"
         ],
         "title": "CastSummary",
         "type": "object"
@@ -1644,7 +1954,7 @@
         "type": "object"
       },
       "InputRole": {
-        "description": "What a job input is for: the `start` frame or image, the `end` frame of a clip (#148); `reference` images arrive later\nin phase 2.",
+        "description": "What a job input is for: the `start` frame or image, the `end` frame of a clip (#148), a `reference` image of a cast\nentry (#14; the core adds those from the request's `cast`, a request does not send them).",
         "enum": [
           "start",
           "end",
@@ -2091,7 +2401,7 @@
         "properties": {
           "role": {
             "$ref": "#/components/schemas/InputRole",
-            "description": "What the input is for: at most one `start`, and for i2v at most one `end` frame with it, on a model whose registry entry has `end_frame` (#148); `reference` is not accepted yet. For i2v the `start` may be a clip: the new clip continues it from its last frame (extend, #148; GET /assets/{sha256}/last-frame shows that frame)"
+            "description": "What the input is for: at most one `start`, and for i2v at most one `end` frame with it, on a model whose registry entry has `end_frame` (#148); `reference` images come from the request's `cast`, not from `inputs`. For i2v the `start` may be a clip: the new clip continues it from its last frame (extend, #148; GET /assets/{sha256}/last-frame shows that frame)"
           },
           "sha256": {
             "description": "The input asset (uploaded with POST /assets)",
@@ -2314,6 +2624,17 @@
           },
           "capability": {
             "$ref": "#/components/schemas/Capability"
+          },
+          "cast": {
+            "description": "Cast entries in the job (#14), each once: their descriptions join the prompt, their reference images go to a model that takes them (`reference_images`), the strictest of their data classes applies (a real person is `biometric`, so the job stays local), and the outputs' provenance names them. With a recipe, every step takes them",
+            "items": {
+              "description": "A cast entry's id (`GET /cast`)",
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "maxItems": 4,
+            "title": "Cast",
+            "type": "array"
           },
           "count": {
             "default": 1,
@@ -3652,6 +3973,14 @@
           "asset": {
             "$ref": "#/components/schemas/ProvenanceAsset"
           },
+          "cast": {
+            "description": "The cast entries the job used (#14)",
+            "items": {
+              "$ref": "#/components/schemas/ProvenanceCast"
+            },
+            "title": "Cast",
+            "type": "array"
+          },
           "client": {
             "anyOf": [
               {
@@ -3805,6 +4134,82 @@
           "size_bytes"
         ],
         "title": "ProvenanceAsset",
+        "type": "object"
+      },
+      "ProvenanceCast": {
+        "additionalProperties": false,
+        "description": "A cast entry a job used (#14), as it was when the job was queued.",
+        "properties": {
+          "conditioning": {
+            "description": "How the job used the entry: its reference images went to the model (and are the output's `reference` parents), or the model takes none and only the description in the prompt carried it",
+            "enum": [
+              "reference_images",
+              "prompt"
+            ],
+            "title": "Conditioning",
+            "type": "string"
+          },
+          "consent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The consent record (`CastConsent`) of a real person; null otherwise",
+            "title": "Consent Id"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "id": {
+            "description": "A cast entry's id (`GET /cast`)",
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CastKind"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "references": {
+            "description": "The entry's reference images then, in its order",
+            "items": {
+              "description": "Lowercase hex SHA-256",
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "title": "References",
+            "type": "array"
+          },
+          "version": {
+            "description": "The entry's version: each change of its name, description or images counts one up",
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "version",
+          "conditioning"
+        ],
+        "title": "ProvenanceCast",
         "type": "object"
       },
       "ProvenanceClient": {
@@ -5271,6 +5676,17 @@
           "media_type": {
             "title": "Media Type",
             "type": "string"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InputRole"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the input is for; the core sends start, then end, then reference images (#14)"
           },
           "sha256": {
             "description": "Lowercase hex SHA-256",
@@ -6863,6 +7279,7 @@
     },
     "/api/v1/cast": {
       "get": {
+        "description": "Cast entries (#14): characters, real people, products and pets, with reference images, by name.",
         "operationId": "listCast",
         "responses": {
           "200": {
@@ -6910,6 +7327,345 @@
           }
         },
         "summary": "List Cast",
+        "tags": [
+          "library"
+        ]
+      },
+      "post": {
+        "description": "Create a cast entry from uploaded images. A `person` (a real person) is `biometric`, so its jobs stay on local hosts,\nand needs `consent` for the current consent text; 409 `cast_exists` when the name is taken.",
+        "operationId": "createCast",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CastCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CastSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Implemented"
+          }
+        },
+        "summary": "Create Cast",
+        "tags": [
+          "library"
+        ]
+      }
+    },
+    "/api/v1/cast/consent": {
+      "get": {
+        "description": "The consent text a user confirms for a real person's entry, with its version.",
+        "operationId": "getCastConsentText",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CastConsentText"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Implemented"
+          }
+        },
+        "summary": "Cast Consent Text",
+        "tags": [
+          "library"
+        ]
+      }
+    },
+    "/api/v1/cast/{cast_id}": {
+      "delete": {
+        "description": "Delete an entry. Its consent record stays, marked revoked, as earlier outputs' provenance names it; its reference\nimages stay in the Library. Jobs queued before still run with it.",
+        "operationId": "deleteCast",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cast_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{32}$",
+              "title": "Cast Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Implemented"
+          }
+        },
+        "summary": "Delete Cast",
+        "tags": [
+          "library"
+        ]
+      },
+      "get": {
+        "operationId": "getCast",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cast_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{32}$",
+              "title": "Cast Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CastSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Implemented"
+          }
+        },
+        "summary": "Get Cast",
+        "tags": [
+          "library"
+        ]
+      },
+      "patch": {
+        "description": "Change an entry's name, description, reference images or data class; jobs queued before keep the entry as it was.",
+        "operationId": "updateCast",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cast_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{32}$",
+              "title": "Cast Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CastPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CastSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Implemented"
+          }
+        },
+        "summary": "Update Cast",
         "tags": [
           "library"
         ]

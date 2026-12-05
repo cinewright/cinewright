@@ -267,20 +267,26 @@ def _input_settings(job: EngineJob) -> dict[str, Any]:
         # for an IC-LoRA: a video model, not an instruction editor, it returned a different picture on the reference PC.
         message = f"The Wan2GP adapter runs no i2i job: Wan2GP's image mode takes no image to edit for {job.engine_model}."
         raise EngineError("unsupported_input", message)
-    images = [path for path in job.input_paths if media_type_for(path).startswith("image/")]
-    if len(images) != len(job.input_paths):
+    if any(not media_type_for(path).startswith("image/") for path in job.input_paths):
         raise EngineError("unsupported_input", "The Wan2GP adapter accepts image inputs only.")
+    roles = job.input_roles if len(job.input_roles) == len(job.input_paths) else ("",) * len(job.input_paths)
+    references = [path for path, role in zip(job.input_paths, roles, strict=True) if role == "reference"]
+    images = [path for path, role in zip(job.input_paths, roles, strict=True) if role != "reference"]
+    settings: dict[str, Any] = {}
+    if references:  # a cast's reference images (#14); Wan2GP infers the reference mode from `image_refs`
+        settings["image_refs"] = references
     if job.capability == "i2i":
+        if references:
+            raise EngineError("unsupported_input", "An i2i job takes no cast reference images, only the image to edit.")
         if len(images) != 1:
             raise EngineError("unsupported_input", "An i2i job takes exactly one image, the one to edit.")
         return {"image_refs": images, "video_prompt_type": EDIT_REFERENCE_MODE}
     if _image_job(job):
         if images:
             raise EngineError("unsupported_input", "A t2i job takes no input image.")
-        return {}
+        return settings
     if len(images) > 2:
         raise EngineError("unsupported_input", "The Wan2GP adapter accepts at most two images (start and end frame).")
-    settings = {}
     if images:
         settings["image_start"] = images[0]  # Wan2GP infers the image prompt mode flags from these
     if len(images) > 1:
