@@ -1,4 +1,7 @@
-"""Licence notices shown in the UI: Cinewright itself, the WanGP disclosure and the core's Python dependencies."""
+"""Licence notices shown in the UI: Cinewright itself, each pinned engine's disclosure and the core's Python dependencies.
+
+The engine notices come from the engine pins (`registry/engines.yaml`, `licence`), so a new engine brings its own.
+"""
 
 from __future__ import annotations
 
@@ -6,17 +9,9 @@ import re
 from importlib import metadata
 
 from cinewright.api.schemas import LicenseNotice, LicenseNotices
+from cinewright.core.engines import EnginePin, load_engine_pins
 
 CINEWRIGHT_LICENSE_URL = "https://github.com/cinewright/cinewright/blob/main/LICENSE"
-
-WANGP_NAME = "WanGP (Wan2GP)"
-WANGP_LICENSE = "WanGP Community License 2.0"
-WANGP_LICENSE_URL = "https://github.com/deepbeepmeep/Wan2GP/blob/main/LICENSE.txt"
-# WanGP's licence requires integrations to disclose its use in UI and docs; use this text verbatim.
-WANGP_NOTICE = (
-    "Cinewright uses WanGP (Wan2GP) by deepbeepmeep as its first generation engine. WanGP is source-available under the "
-    "WanGP Community License 2.0 and is downloaded from its official repository during setup; it is not part of Cinewright."
-)
 
 _REQUIREMENT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*")
 
@@ -53,11 +48,17 @@ def dependency_notices() -> list[LicenseNotice]:
     return sorted(notices, key=lambda n: n.component.lower())
 
 
-def license_notices() -> LicenseNotices:
+def engine_notice(pin: EnginePin) -> LicenseNotice:
+    """The engine's licence and the disclosure its licence requires, verbatim from its pin."""
+    return LicenseNotice(component=pin.name, license=pin.licence.name, url=pin.licence.url, notice=pin.licence.notice)
+
+
+def license_notices(pins: dict[str, EnginePin] | None = None) -> LicenseNotices:
+    pins = load_engine_pins() if pins is None else pins
     return LicenseNotices(
         items=[
             LicenseNotice(component="Cinewright", license="MIT", url=CINEWRIGHT_LICENSE_URL),
-            LicenseNotice(component=WANGP_NAME, license=WANGP_LICENSE, url=WANGP_LICENSE_URL, notice=WANGP_NOTICE),
+            *(engine_notice(pin) for pin in pins.values()),
             *dependency_notices(),
         ]
     )

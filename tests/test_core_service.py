@@ -8,8 +8,8 @@ import pytest
 from conftest import stage
 
 from cinewright.api.schemas import ClientKind, DataClass, JobRequest, SettingsPatch, WorkerRegistration
+from cinewright.core.engines import load_engine_pins
 from cinewright.core.errors import Infeasible, Invalid, NotFound, NotImplementedFeature, Unauthorized
-from cinewright.core.licenses import WANGP_NOTICE
 
 REGISTRATION = WorkerRegistration(host_id="local", engine="wan2gp", engine_version="abc", models=["test_image"], health={"state": "ready"})
 
@@ -38,7 +38,7 @@ def test_system_info_discloses_wangp_and_reports_engine_state(core):
         "not_installed",
         None,
     )
-    assert engine.notice == WANGP_NOTICE
+    assert engine.notice == load_engine_pins()["wan2gp"].licence.notice
     # The state comes from engine provisioning (tests/test_core_provisioning.py), not from a registered worker.
     core.register_worker(REGISTRATION, core.enrollment_token)
     engine = core.system_info().engines[0]
@@ -53,6 +53,16 @@ def test_license_notices_name_cinewright_and_wangp(core):
     assert wangp.url == "https://github.com/deepbeepmeep/Wan2GP/blob/main/LICENSE.txt"
     assert wangp.notice.startswith("Cinewright uses WanGP (Wan2GP) by deepbeepmeep")
     assert "fastapi" in {name.lower() for name in items}
+
+
+def test_license_notices_disclose_every_pinned_engine():
+    from cinewright.core.licenses import license_notices
+
+    pin = load_engine_pins()["wan2gp"]
+    other = pin.model_copy(update={"name": "Other Engine", "licence": pin.licence.model_copy(update={"notice": "Uses Other Engine."})})
+    items = {item.component: item for item in license_notices({"wan2gp": pin, "other": other}).items}
+    assert items["WanGP (Wan2GP)"].notice == pin.licence.notice
+    assert items["Other Engine"].notice == "Uses Other Engine."
 
 
 def test_health_and_local_host(core):
