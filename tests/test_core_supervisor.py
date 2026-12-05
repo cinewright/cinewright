@@ -57,7 +57,7 @@ def make_env(platform: str = sys.platform, base: dict[str, str] | None = None, p
 
 
 def test_worker_command_runs_the_bootstrap_isolated_with_the_copy_directory():
-    launch = WorkerLaunch(python=Path("/engine/python"), engine="wan2gp", wan2gp_root=Path("/data/engines/wan2gp/abc"))
+    launch = WorkerLaunch(python=Path("/engine/python"), engine="wan2gp", engine_root=Path("/data/engines/wan2gp/abc"))
     assert worker_command(launch, Path("/data/engines/worker")) == [
         str(Path("/engine/python")),
         "-I",
@@ -67,11 +67,16 @@ def test_worker_command_runs_the_bootstrap_isolated_with_the_copy_directory():
         str(Path("/data/engines/worker")),
         "--engine",
         "wan2gp",
-        "--wan2gp-root",
+        "--engine-root",
         str(Path("/data/engines/wan2gp/abc")),
         "--stop-on-stdin-eof",
     ]
     assert WorkerLaunch(python=Path("p"), engine="mock").worker_args() == ["--engine", "mock", "--stop-on-stdin-eof"]
+
+
+def test_worker_launch_takes_only_engines_of_the_adapter_table():
+    with pytest.raises(ValueError, match="not an engine the worker knows"):
+        WorkerLaunch(python=Path("p"), engine="nope")
 
 
 def test_bootstrap_imports_the_copy_before_site_packages_and_hides_its_argument(tmp_path):

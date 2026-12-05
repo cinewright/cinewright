@@ -7,7 +7,20 @@ from fastapi.responses import PlainTextResponse
 
 from cinewright.api.deps import Core
 from cinewright.api.problems import PROBLEM_RESPONSE
-from cinewright.api.schemas import ApprovalList, CastList, HostList, HostPatch, PresetList, RecipeImport, RecipeImported, RecipeList
+from cinewright.api.schemas import (
+    ApprovalList,
+    CastConsentText,
+    CastCreate,
+    CastList,
+    CastPatch,
+    CastSummary,
+    HostList,
+    HostPatch,
+    PresetList,
+    RecipeImport,
+    RecipeImported,
+    RecipeList,
+)
 
 router = APIRouter(responses={404: PROBLEM_RESPONSE, 422: PROBLEM_RESPONSE, 501: PROBLEM_RESPONSE})
 
@@ -87,9 +100,47 @@ def export_recipe(
     return PlainTextResponse(core.recipe_file(recipe_id, version), media_type="application/yaml", headers=headers)
 
 
+CAST_ID = Path(pattern=r"^[0-9a-f]{32}$")
+
+
 @router.get("/cast", response_model=CastList, tags=["library"], operation_id="listCast")
 def list_cast(core: Core) -> CastList:
+    """Cast entries (#14): characters, real people, products and pets, with reference images, by name."""
     return core.list_cast()
+
+
+@router.get("/cast/consent", response_model=CastConsentText, tags=["library"], operation_id="getCastConsentText")
+def cast_consent_text(core: Core) -> CastConsentText:
+    """The consent text a user confirms for a real person's entry, with its version."""
+    return core.cast_consent_text()
+
+
+@router.post(
+    "/cast", status_code=201, response_model=CastSummary, tags=["library"], operation_id="createCast", responses={409: PROBLEM_RESPONSE}
+)
+def create_cast(spec: CastCreate, core: Core) -> CastSummary:
+    """Create a cast entry from uploaded images. A `person` (a real person) is `biometric`, so its jobs stay on local hosts,
+    and needs `consent` for the current consent text; 409 `cast_exists` when the name is taken."""
+    return core.create_cast(spec)
+
+
+@router.get("/cast/{cast_id}", response_model=CastSummary, tags=["library"], operation_id="getCast")
+def get_cast(core: Core, cast_id: str = CAST_ID) -> CastSummary:
+    return core.get_cast(cast_id)
+
+
+@router.patch("/cast/{cast_id}", response_model=CastSummary, tags=["library"], operation_id="updateCast", responses={409: PROBLEM_RESPONSE})
+def update_cast(patch: CastPatch, core: Core, cast_id: str = CAST_ID) -> CastSummary:
+    """Change an entry's name, description, reference images or data class; jobs queued before keep the entry as it was."""
+    return core.update_cast(cast_id, patch)
+
+
+@router.delete("/cast/{cast_id}", status_code=204, tags=["library"], operation_id="deleteCast")
+def delete_cast(core: Core, cast_id: str = CAST_ID) -> Response:
+    """Delete an entry. Its consent record stays, marked revoked, as earlier outputs' provenance names it; its reference
+    images stay in the Library. Jobs queued before still run with it."""
+    core.delete_cast(cast_id)
+    return Response(status_code=204)
 
 
 @router.get("/presets", response_model=PresetList, tags=["library"], operation_id="listPresets")

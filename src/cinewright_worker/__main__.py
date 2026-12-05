@@ -1,4 +1,7 @@
-"""python -m cinewright_worker --engine mock|wan2gp [--wan2gp-root PATH] [--once] [--stop-on-stdin-eof]
+"""python -m cinewright_worker --engine ENGINE [--engine-root PATH] [--once] [--stop-on-stdin-eof]
+
+`ENGINE` is an id of the adapter table (`cinewright_worker.engines.ADAPTERS`); `--engine-root` is the folder of
+the engine's installation, for engines that need one. `--wan2gp-root` is the former name of `--engine-root`.
 
 The core starts worker processes itself and passes `CINEWRIGHT_ENROLLMENT_TOKEN` (required) and
 `CINEWRIGHT_CORE_URL` (default http://127.0.0.1:8737) in the environment. It adds `--stop-on-stdin-eof`
@@ -20,22 +23,9 @@ import sys
 import threading
 
 from cinewright_worker.client import WorkerClient
+from cinewright_worker.engines import ADAPTERS
 from cinewright_worker.loop import CORE_URL_ENV, DEFAULT_CORE_URL, ENROLLMENT_TOKEN_ENV, WorkerLoop
 from cinewright_worker.scoring import MockScorer, Scorer
-
-# Wan2GP model types bound in the bundled registry (src/cinewright/registry/models/*.yaml).
-MOCK_STAND_IN_MODELS = (
-    "z_image",
-    "t2v_2_2",
-    "i2v_2_2",
-    "ti2v_2_2",
-    "longcat_video",
-    "seedvr2",
-    "ltx2_22B_distilled",
-    "ltx2_22B_distilled_gguf_q4_k_m",
-    "ltx2_22B_distilled_gguf_q6_k",
-    "ltx2_22B_distilled_gguf_q8_0",
-)
 
 
 def data_dir() -> str:
@@ -85,8 +75,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m cinewright_worker", description="Cinewright worker: pulls jobs from the core and runs them on one engine."
     )
-    parser.add_argument("--engine", choices=("mock", "wan2gp"), required=True)
-    parser.add_argument("--wan2gp-root", help="path of the Wan2GP checkout (required with --engine wan2gp)")
+    parser.add_argument("--engine", choices=sorted(ADAPTERS), required=True)
+    parser.add_argument(
+        "--engine-root",
+        "--wan2gp-root",
+        dest="engine_root",
+        help="folder of the engine's installation (required by engines that need one, such as wan2gp)",
+    )
     parser.add_argument("--once", action="store_true", help="exit after one job")
     parser.add_argument(
         "--stop-on-stdin-eof",
@@ -94,8 +89,9 @@ def main(argv: list[str] | None = None) -> int:
         help="stop when standard input reaches end of file; the core starts its worker with this and closes the input to stop it",
     )
     args = parser.parse_args(argv)
-    if args.engine == "wan2gp" and not args.wan2gp_root:
-        parser.error("--wan2gp-root is required with --engine wan2gp")
+    spec = ADAPTERS[args.engine]
+    if spec.needs_root and not args.engine_root:
+        parser.error(f"--engine-root is required with --engine {args.engine}")
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     # Taken out of the environment so engine code and its child processes never see it.
@@ -104,16 +100,9 @@ def main(argv: list[str] | None = None) -> int:
         logging.getLogger("cinewright_worker").error("%s is not set; the core passes it to the workers it starts.", ENROLLMENT_TOKEN_ENV)
         return 2
 
-    scorer: Scorer | None = None
-    if args.engine == "wan2gp":
-        from cinewright_worker.engines.wan2gp import Wan2GPAdapter
-
-        adapter = Wan2GPAdapter(root=args.wan2gp_root, data_dir=data_dir())
-    else:
-        from cinewright_worker.engines.mock import MockAdapter
-
-        adapter = MockAdapter(models=MOCK_STAND_IN_MODELS, engine="wan2gp")
-        scorer = MockScorer()
+    adapter = spec.build(args.engine_root, data_dir())
+    # The scorer is the quality loop's own adapter layer (#16); until its vision-language backends arrive only the mock scores.
+    scorer: Scorer | None = MockScorer() if args.engine == "mock" else None
 
     stop = threading.Event()
 

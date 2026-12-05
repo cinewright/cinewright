@@ -26,8 +26,8 @@ from cinewright.api.schemas import CalibrationStatus, Job, JobCompletion, JobReq
 from cinewright.core.core import Core, candidate_seeds, kept_seed
 from cinewright.core.errors import Invalid
 from cinewright.core.router import WorkerInfo
-from cinewright_worker.__main__ import MOCK_STAND_IN_MODELS
 from cinewright_worker.client import WorkerClient
+from cinewright_worker.engines import MOCK_STAND_IN_MODELS
 from cinewright_worker.engines.mock import MAX_SIDE, MockAdapter, fit_resolution, render_png
 from cinewright_worker.loop import WorkerLoop
 from cinewright_worker.scoring import Candidate, MockScorer, ScorerError, best

@@ -1,6 +1,6 @@
 """Supervise the local worker: start it in the engine's environment, watch it, restart it and stop it.
 
-The worker runs as `<engine python> -I -u -c <BOOTSTRAP> <copy dir> --engine <engine> [--wan2gp-root <root>]
+The worker runs as `<engine python> -I -u -c <BOOTSTRAP> <copy dir> --engine <engine> [--engine-root <root>]
 --stop-on-stdin-eof`:
 
 - `-I` keeps the engine interpreter away from the user's environment, but it implies `-E`, so `PYTHONPATH`
@@ -46,6 +46,7 @@ import cinewright_worker
 from cinewright.config import ENV_CORE_URL, ENV_ENROLLMENT_TOKEN, ENV_HOME
 from cinewright.core.clock import Clock, utcnow
 from cinewright.paths import DataPaths
+from cinewright_worker.engines import ADAPTERS
 
 log = logging.getLogger(__name__)
 
@@ -75,16 +76,24 @@ _CREATE_SUSPENDED = 0x00000004  # not exported by subprocess
 
 @dataclass(frozen=True)
 class WorkerLaunch:
-    """How to start the local worker: the engine environment's interpreter and engine (#1 provides them for Wan2GP)."""
+    """How to start the local worker: the engine environment's interpreter, the engine id (a key of the worker's
+    `cinewright_worker.engines.ADAPTERS`) and the folder of the engine's installation, if it has one.
+
+    Provisioning (#1) provides them for Wan2GP.
+    """
 
     python: Path
-    engine: Literal["wan2gp", "mock"] = "wan2gp"
-    wan2gp_root: Path | None = None
+    engine: str = "wan2gp"
+    engine_root: Path | None = None
+
+    def __post_init__(self) -> None:
+        if self.engine not in ADAPTERS:
+            raise ValueError(f"{self.engine} is not an engine the worker knows ({', '.join(sorted(ADAPTERS))}).")
 
     def worker_args(self) -> list[str]:
         args = ["--engine", self.engine]
-        if self.wan2gp_root is not None:
-            args += ["--wan2gp-root", str(self.wan2gp_root)]
+        if self.engine_root is not None:
+            args += ["--engine-root", str(self.engine_root)]
         return [*args, "--stop-on-stdin-eof"]
 
 

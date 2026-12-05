@@ -17,6 +17,7 @@ import yaml
 from pydantic import BaseModel, ValidationError
 
 from cinewright.api.schemas import LORA_DIR, EngineBinding, LoraDescriptor, ModelDescriptor, SharedComponent
+from cinewright.core.engines import load_engine_pins
 
 REGISTRY_ROOT = Path(__file__).resolve().parent.parent / "registry"
 DEFAULT_DIRECTORY = REGISTRY_ROOT / "models"
@@ -63,8 +64,14 @@ def _check_install_paths(components: Iterable[SharedComponent], models: Iterable
 
 class Registry:
     def __init__(
-        self, models: Iterable[ModelDescriptor] = (), shared: Iterable[SharedComponent] = (), loras: Iterable[LoraDescriptor] = ()
+        self,
+        models: Iterable[ModelDescriptor] = (),
+        shared: Iterable[SharedComponent] = (),
+        loras: Iterable[LoraDescriptor] = (),
+        engines: Iterable[str] | None = None,
     ) -> None:
+        """`engines`, when given, are the engine ids the application knows; a binding to any other engine is refused."""
+        known_engines = None if engines is None else frozenset(engines)
         self._shared: dict[str, SharedComponent] = {}
         for component in shared:
             if component.id in self._shared:
@@ -79,6 +86,11 @@ class Registry:
                     raise RegistryError(f"Model {model.id} requires unknown shared component {component_id}.")
             if len(set(model.requires)) != len(model.requires):
                 raise RegistryError(f"Model {model.id} requires a shared component twice.")
+            for binding in model.engines:
+                if known_engines is not None and binding.engine not in known_engines:
+                    raise RegistryError(
+                        f"Model {model.id} binds unknown engine {binding.engine}; known: {', '.join(sorted(known_engines))}."
+                    )
             self._models[model.id] = model
         _check_install_paths(self._shared.values(), self._models.values())
         self._loras: dict[str, LoraDescriptor] = {}
@@ -98,14 +110,23 @@ class Registry:
                 raise RegistryError(f"LoRAs {first} and {lora.id} name one file: {path} (paths ignore case).")
 
     @classmethod
-    def load(cls, directory: Path | None = None, shared_directory: Path | None = None, lora_directory: Path | None = None) -> Registry:
+    def load(
+        cls,
+        directory: Path | None = None,
+        shared_directory: Path | None = None,
+        lora_directory: Path | None = None,
+        engines: Iterable[str] | None = None,
+    ) -> Registry:
         """Load descriptors from `directory`, shared components from `shared_directory` and LoRAs from `lora_directory`.
 
         Without arguments, or with the bundled `directory`, all three come from the registry bundled
-        with the application. A custom `directory` without a `shared_directory` has no shared
-        components, and without a `lora_directory` no LoRAs.
+        with the application, and every engine binding must name an engine of the bundled engine pins.
+        A custom `directory` without a `shared_directory` has no shared components, without a
+        `lora_directory` no LoRAs, and without `engines` no check of the bound engines.
         """
         bundled = directory is None or directory.resolve() == DEFAULT_DIRECTORY
+        if engines is None and bundled:
+            engines = load_engine_pins().keys()
         if shared_directory is None and bundled:
             shared_directory = DEFAULT_SHARED_DIRECTORY
         if lora_directory is None and bundled:
@@ -124,7 +145,7 @@ class Registry:
                 if lora.id != path.stem:
                     raise RegistryError(f"Invalid LoRA descriptor {path.name}: id {lora.id} differs from the file name.")
                 loras.append(lora)
-        return cls(models, shared, loras)
+        return cls(models, shared, loras, engines)
 
     def all(self) -> list[ModelDescriptor]:
         return list(self._models.values())

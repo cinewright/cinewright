@@ -1,13 +1,8 @@
-// Apps and Cast arrive with phase 2 and audio with Studio (phase 3); until then each view is an empty state.
+// Apps arrive with phase 2 and audio with Studio (phase 3); until then each view is an empty state.
 
 import { EmptyState } from '../components/Feedback';
 
 const COPY = {
-  cast: {
-    title: 'Cast',
-    display: 'Cast arrives in phase 2',
-    body: 'Cast entries keep a character consistent across jobs. Entries with real faces are Biometric and run only on hosts you approve.',
-  },
   apps: {
     title: 'Apps',
     display: 'Apps arrive in phase 2',
