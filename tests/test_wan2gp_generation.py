@@ -20,7 +20,7 @@ import pytest
 import uvicorn
 from conftest import PNG, fake_detect, mark_installed, stage
 from conftest import no_network as no_downloads
-from test_wan2gp_adapter import FakeSession, fake_wan2gp, install, provision_ffmpeg
+from test_wan2gp_adapter import MODEL_DEFS, FakeSession, fake_wan2gp, install, provision_ffmpeg
 
 from cinewright.api.schemas import ClientKind, DataClass, JobRequest, JobState
 from cinewright.app import create_app
@@ -34,6 +34,7 @@ from cinewright_worker.engines.wan2gp import Wan2GPAdapter
 from cinewright_worker.loop import WorkerLoop
 
 LTX, LTX_TYPE = "ltx-2.3-distilled-22b", "ltx2_22B_distilled"
+QWEN_EDIT, QWEN_EDIT_TYPE = "qwen-image-edit-2511", "qwen_image_edit_plus2_20B"
 TIMEOUT_S = 15
 
 
@@ -70,16 +71,25 @@ def served(home: Path) -> Iterator[Core]:
 
 
 @contextlib.contextmanager
-def wan2gp_worker(core: Core, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, quant: str) -> Iterator[list[FakeSession]]:
-    """The real worker loop with the Wan2GP adapter on a fake checkout that holds exactly LTX-2.3 in `quant`, which
-    the core's model store records as installed. Wan2GP's own default quantization is bf16 here."""
+def wan2gp_worker(
+    core: Core, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, quant: str, *, also: tuple[tuple[str, str, str], ...] = ()
+) -> Iterator[list[FakeSession]]:
+    """The real worker loop with the Wan2GP adapter on a fake checkout that holds exactly LTX-2.3 in `quant`, plus the
+    `also` installs (model id, model type, quantization), which the core's model store records as installed. Wan2GP's own
+    default quantization is bf16 here."""
     sessions = fake_wan2gp(monkeypatch)
+    if also:  # the fake session lists only these model types beside the adapter tests' own
+        listed = [*MODEL_DEFS, *({"model_type": model_type, "name": model_type, "metadata": {}} for _, model_type, _ in also)]
+        monkeypatch.setattr(FakeSession, "list_model_defs", lambda self: [dict(definition) for definition in listed])
     wgp = sys.modules["wgp"]
     wgp.transformer_quantization = wgp.server_config["transformer_quantization"] = "bf16"
     root = tmp_path / "wan2gp"
     provision_ffmpeg(root)
     install(root, LTX_TYPE, quant)
     mark_installed(core, (LTX, quant))
+    for model_id, model_type, model_quant in also:
+        install(root, model_type, model_quant)
+        mark_installed(core, (model_id, model_quant))
     adapter = Wan2GPAdapter(root=str(root), data_dir=str(tmp_path / "data"))
     loop = WorkerLoop(adapter, WorkerClient(core.config.base_url, timeout=5), core.enrollment_token, lease_wait=0.5, poll_interval=0.01)
     worker = threading.Thread(target=loop.run, daemon=True, name="worker")
@@ -175,8 +185,8 @@ def test_a_t2i_job_pinned_to_ltx_runs_in_image_mode_and_returns_a_jpeg(served, t
 
 
 def test_an_i2i_request_is_refused_before_it_reaches_wan2gp(served, tmp_path, monkeypatch):
-    # LTX-2.3 cannot edit an image (its image mode takes one only as an IC-LoRA's Control Image), and no other registry
-    # model offers i2i, so the router refuses the request while LTX-2.3 is installed and served.
+    # LTX-2.3 cannot edit an image (its image mode takes one only as an IC-LoRA's Control Image), and the edit model that
+    # offers i2i is not installed, so the router refuses the request while LTX-2.3 is installed and served.
     core = served
     with wan2gp_worker(core, tmp_path, monkeypatch, "int8") as sessions:
         image = core.add_asset(stage(core, PNG), "image/png", DataClass.PRIVATE).sha256
@@ -188,8 +198,36 @@ def test_an_i2i_request_is_refused_before_it_reaches_wan2gp(served, tmp_path, mo
         unpinned = pinned.model_copy(update={"model": None})
 
         assert core.estimate(pinned).reasons == [f"feasibility: {LTX} does not offer i2i"]
-        assert core.estimate(unpinned).reasons == ["feasibility: no registry model offers i2i"]
+        assert core.estimate(unpinned).reasons == [
+            f"feasibility: {QWEN_EDIT} bf16 is not installed on local",
+            f"feasibility: {QWEN_EDIT} int8 is not installed on local",
+        ]
         with pytest.raises(Infeasible) as refused:
             core.submit_job(pinned, ClientKind.UI, None)
         assert refused.value.reasons == [f"feasibility: {LTX} does not offer i2i"]
         assert not any(session.submitted for session in sessions)
+
+
+def test_an_i2i_request_routes_to_the_edit_model_and_sends_the_photo_as_its_reference(served, tmp_path, monkeypatch):
+    core = served
+    with wan2gp_worker(core, tmp_path, monkeypatch, "int8", also=((QWEN_EDIT, QWEN_EDIT_TYPE, "int8"),)) as sessions:
+        image = core.add_asset(stage(core, PNG), "image/png", DataClass.PRIVATE).sha256
+        request = JobRequest.model_validate(
+            {"capability": "i2i", "prompt": "The same scene, but in a black suit", "inputs": [{"sha256": image, "role": "start"}]}
+        )
+        wait_for(lambda: core.estimate(request).feasible, "the worker to register")
+        job = core.submit_job(request, ClientKind.UI, None)
+        assert (job.route.model_id, job.route.quant) == (QWEN_EDIT, "int8")  # LTX-2.3 is installed too, but edits nothing
+
+        settings = finish(sessions, tmp_path, "suit.png")
+        assert (settings["model_type"], settings["image_mode"], settings["video_prompt_type"]) == (QWEN_EDIT_TYPE, 1, "KI")
+        assert [Path(path).name for path in settings["image_refs"]] == [f"{image}.png"]
+        assert settings["image_start"] is None
+        assert (settings["resolution"], settings["num_inference_steps"]) == ("1024x1024", 30)
+        assert settings["overrides"] == "transformer_quantization='int8'"
+        wait_for(lambda: core.get_job(job.id).state == JobState.SUCCEEDED, "the job to succeed")
+
+    output = core.get_asset(core.get_job(job.id).outputs[0])
+    assert output.media_type == "image/png"
+    assert (output.provenance.model.id, output.provenance.model.quant) == (QWEN_EDIT, "int8")
+    assert image in [parent.sha256 for parent in output.provenance.parents]
