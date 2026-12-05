@@ -630,6 +630,9 @@ class EngineProvisioner:
         driver: Callable[[], str | None] | None = None,
     ) -> None:
         self.pin = pin
+        self.engine_id = ENGINE_ID
+        self.name = pin.name
+        self.notice: str | None = pin.licence.notice
         self.paths = paths
         self.uv = uv
         self.platform = platform
@@ -693,6 +696,13 @@ class EngineProvisioner:
         if record is None:
             return None
         return WorkerLaunch(python=Path(record["python"]), engine=ENGINE_ID, engine_root=Path(record["root"]))
+
+    def ffmpeg(self) -> Path | None:
+        """The pinned ffmpeg in the Wan2GP root, once the engine is ready; None otherwise."""
+        if self.status().state != "ready":
+            return None
+        path = self.layout.ffmpeg_dir / ("ffmpeg.exe" if self.layout.windows else "ffmpeg")
+        return path if path.is_file() else None
 
     def stop(self, timeout: float = STOP_TIMEOUT_S) -> None:
         """Stop a running provisioning (at shutdown) and wait for it; the next start resumes it."""

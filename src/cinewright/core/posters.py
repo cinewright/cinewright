@@ -1,4 +1,4 @@
-"""Frames of video assets, made with the engine environment's ffmpeg: poster frames (#141), one small JPEG of the first
+"""Frames of video assets, made with the core's ffmpeg (`tools.py`): poster frames (#141), one small JPEG of the first
 frame, so the Library grid shows clips without loading them; and last frames (#148), the full-size PNG a continuation of
 the clip starts from.
 

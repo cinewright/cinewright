@@ -68,14 +68,14 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import Literal, Protocol
 from urllib.parse import urlsplit
 
 import httpx
 
-from cinewright.api.schemas import LORA_DIR, LoraDescriptor, ModelDescriptor
+from cinewright.api.schemas import LoraDescriptor, ModelDescriptor
 from cinewright.core.clock import Clock, to_iso, utcnow
-from cinewright.core.provisioning import ENGINE_ID, Cancelled, Downloader, DownloadError, HashMismatch
+from cinewright.core.provisioning import Cancelled, Downloader, DownloadError, HashMismatch
 from cinewright.core.registry import Registry
 from cinewright.db.database import Database
 from cinewright.paths import DataPaths
@@ -83,8 +83,6 @@ from cinewright.paths import DataPaths
 log = logging.getLogger(__name__)
 
 STAGING_DIR = ".downloads"  # below the store; registry paths start with a letter or digit, so none collides with it
-WGP_CONFIG = "wgp_config.json"  # in <data dir>/engines/wan2gp/, where the Wan2GP adapter points Wan2GP
-FINETUNES_DIR = "finetunes"  # below the Wan2GP root
 GB = 1024**3  # sizes in GB as the UI shows them (binary units)
 TEXT_ENCODER_VARIANTS = ("bf16", "int8")
 DEFAULT_TEXT_ENCODER_VARIANT = "int8"  # Wan2GP's own default text_encoder_quantization
@@ -98,11 +96,42 @@ DOWNLOAD_HOSTS: Mapping[str, frozenset[str]] = {
     "civitai": frozenset({"civitai.com"}),
 }
 _WINDOWS_DEVICES = frozenset({"CON", "PRN", "AUX", "NUL", *(f"COM{n}" for n in range(1, 10)), *(f"LPT{n}" for n in range(1, 10))})
-_MODEL_TYPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+MODEL_TYPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _CHUNK = 1024 * 1024
 
-WgpConfigResult = Literal["updated", "unchanged", "missing"]
+# What registering the store with the engines did: `updated` (an engine reads the change at its next start), `unchanged`,
+# or `missing` (an engine has not written its own config yet; register again once it did).
+RegisterResult = Literal["updated", "unchanged", "missing"]
+WgpConfigResult = RegisterResult  # former name
 InstallKey = tuple[str, str]  # (model id, quantization id)
+
+
+class EngineStoreHook(Protocol):
+    """How the store tells one engine about itself: which engine reads the files where, and what model types need.
+
+    The store's layout is files by registry path below one root, which any engine can be pointed at; each engine that
+    needs more (a config naming the store, definitions of model types it does not know) gets a hook. Hooks run under
+    the store's lock and raise `ModelStoreError` to refuse an install.
+    """
+
+    engine: str
+
+    def register(self, store_root: Path, variant: str) -> RegisterResult:
+        """Point the engine at the store and the host's text encoder variant."""
+
+    def check(self, model: ModelDescriptor, quant: str, label: str) -> None:
+        """Refuse an install the engine could not run (before any download)."""
+
+    def installed(self, model: ModelDescriptor, quant: str) -> None:
+        """The quantization was registered: write what the engine needs to find it."""
+
+    def removed(self, model: ModelDescriptor, installed_quants: Collection[str]) -> None:
+        """Quantizations of the model were removed; `installed_quants` are those still installed."""
+
+
+def combine_results(results: Iterable[RegisterResult]) -> RegisterResult:
+    seen = set(results)
+    return "updated" if "updated" in seen else "missing" if "missing" in seen else "unchanged"
 
 
 class ModelStoreError(Exception):
@@ -343,78 +372,14 @@ def format_size(size: int) -> str:
     return f"{value:.1f} {units[0]}"
 
 
-# --------------------------------------------------------------------------- Wan2GP
+# --------------------------------------------------------------------------- helpers for engine registrations
 
 
-def merge_wgp_config(path: Path, store_root: Path, variant: str) -> WgpConfigResult:
-    """Register the store in Wan2GP's config: `checkpoints_paths` with the store first, `text_encoder_quantization`, and
-    `loras_root`, the store's `loras/` folder (#45).
-
-    Every other key keeps its value. A missing file stays missing (`missing`): Wan2GP writes its full defaults
-    only when the file does not exist and reads some of them without a fallback at import, so a file with only
-    these two keys would stop it; merge again once Wan2GP wrote it. Wan2GP reads the file once at import, so a
-    change takes effect when the worker restarts.
-    """
-    try:
-        data = path.read_bytes()
-    except FileNotFoundError:
-        return "missing"
-    try:
-        config = json.loads(data.decode("utf-8"))
-    except ValueError:  # not UTF-8 or not JSON: only `config_invalid` and `OSError` leave this function
-        config = None
-    if not isinstance(config, dict):
-        raise ModelStoreError("config_invalid", f"{path} is not a JSON object, so the model store is not registered in WanGP.")
-    store = str(store_root.resolve())
-    current = config.get("checkpoints_paths")
-    kept = (
-        [entry for entry in current if isinstance(entry, str) and entry.strip() and not _names_store(entry, store)]
-        if isinstance(current, list)
-        else []
-    )
-    paths = [store, *kept]
-    loras_root = str(store_root.resolve() / LORA_DIR)
-    if current == paths and config.get("text_encoder_quantization") == variant and config.get("loras_root") == loras_root:
-        return "unchanged"
-    config["checkpoints_paths"] = paths
-    config["text_encoder_quantization"] = variant
-    config["loras_root"] = loras_root
-    _write_json(path, config)
-    return "updated"
-
-
-def _names_store(entry: str, store: str) -> bool:
-    """Whether a `checkpoints_paths` entry is the store; a relative entry is relative to Wan2GP's root, never the store."""
-    return os.path.isabs(entry) and os.path.normcase(os.path.normpath(entry)) == os.path.normcase(os.path.normpath(store))
-
-
-def _write_json(path: Path, data: object) -> None:
+def write_json(path: Path, data: object) -> None:
+    """Write `data` as JSON through a `.part` file, so a reader never sees half a file."""
     part = path.with_name(path.name + ".part")
     part.write_bytes((json.dumps(data, indent=4) + "\n").encode("utf-8"))
     os.replace(part, path)
-
-
-def wan2gp_defines(engine_root: Path, model_type: str) -> bool:
-    """Whether the Wan2GP checkout defines `model_type` itself, in `defaults/<model_type>.json`."""
-    return _MODEL_TYPE.fullmatch(model_type) is not None and (engine_root / "defaults" / f"{model_type}.json").is_file()
-
-
-def finetune_path(engine_root: Path, model_type: str) -> Path:
-    if _MODEL_TYPE.fullmatch(model_type) is None:
-        raise ModelStoreError("unsafe_path", f"The model type {model_type!r} is no file name, so no finetune definition was written.")
-    return store_path(engine_root / FINETUNES_DIR, f"{model_type}.json")
-
-
-def write_finetune(engine_root: Path, model_type: str, *, name: str, architecture: str, files: list[str]) -> Path:
-    """Define a model type Wan2GP does not define: `<wan2gp root>/finetunes/<model_type>.json`.
-
-    `architecture` names an architecture Wan2GP supports; `files` are transformer file names, one per quantization,
-    which Wan2GP finds in its checkpoint roots. Wan2GP reads `finetunes/` only at import.
-    """
-    target = finetune_path(engine_root, model_type)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    _write_json(target, {"model": {"name": name, "architecture": architecture, "URLs": files}})
-    return target
 
 
 # --------------------------------------------------------------------------- downloads
@@ -500,12 +465,14 @@ class ModelStore:
         architectures: Mapping[str, str] | None = None,
         clock: Clock = utcnow,
         default_variant: Callable[[], str] = lambda: DEFAULT_TEXT_ENCODER_VARIANT,
+        engine_hooks: Iterable[EngineStoreHook] | None = None,
     ) -> None:
         """`quota_bytes` reads the quota (`settings.model_store_quota_gb` times `GB`), None for none. `free_bytes` measures the drive.
 
-        `transport` replaces the network (tests); `engine_root` names the provisioned Wan2GP root, None while there is
-        none. `architectures` maps a model type Wan2GP does not define to the architecture of its finetune definition;
-        the core passes none yet, as every registry type is a Wan2GP built-in.
+        `transport` replaces the network (tests). `engine_hooks` register the store with the engines that read it
+        (`EngineStoreHook`); without them the store gets the Wan2GP hook, built from `engine_root` (the provisioned
+        Wan2GP root, None while there is none) and `architectures` (a model type Wan2GP does not define -> the
+        architecture of its finetune definition; the core passes none yet, as every registry type is a Wan2GP built-in).
         `default_variant` gives the text encoder variant while the host has none stored; the core passes the variant its
         recommendation (#44) gives for the host, the default is WanGP's own (`int8`).
         One store per core start: it marks an install the previous start left `downloading` as failed, and counts the
@@ -514,13 +481,15 @@ class ModelStore:
         self.db = db
         self.registry = registry
         self.root = paths.models_dir
-        self.config_path = paths.engines_dir / ENGINE_ID / WGP_CONFIG
         self.host_id = host_id
         self._quota_bytes = quota_bytes
         self._free_bytes = free_bytes
         self._transport = transport
-        self._engine_root = engine_root
-        self._architectures = dict(architectures or {})
+        if engine_hooks is None:
+            from cinewright.core.store_engines import Wan2GPStoreHook  # imports this module
+
+            engine_hooks = [Wan2GPStoreHook(paths, engine_root, architectures)]
+        self.engine_hooks: list[EngineStoreHook] = list(engine_hooks)
         self._clock = clock
         self._default_variant = default_variant
         self._lock = threading.RLock()  # plans, registrations and removals
@@ -649,9 +618,13 @@ class ModelStore:
             (to_iso(self._clock()), model_id, quant),
         )
 
-    def register_in_wan2gp(self) -> WgpConfigResult:
-        """Merge the store and the host's text encoder variant into `wgp_config.json` (see `merge_wgp_config`)."""
-        return merge_wgp_config(self.config_path, self.root, self.text_encoder_variant())
+    def register_with_engines(self) -> RegisterResult:
+        """Register the store and the host's text encoder variant with every engine hook; `updated` if any changed,
+        else `missing` if any engine has not written its config yet, else `unchanged`."""
+        variant = self.text_encoder_variant()
+        return combine_results(hook.register(self.root, variant) for hook in self.engine_hooks)
+
+    register_in_wan2gp = register_with_engines  # former name
 
     # ------------------------------------------------------------------ install
 
@@ -697,7 +670,8 @@ class ModelStore:
             label = f"{model.name} {quant}"
             for file in files:
                 store_path(self.root, file.path)
-            self._check_engine_types(model, quant, label)
+            for hook in self.engine_hooks:
+                hook.check(model, quant, label)
             key = (model_id, quant)
             if key in self._active:
                 raise ModelStoreError("installing", f"{label} is being installed already.")
@@ -813,7 +787,7 @@ class ModelStore:
                 self._release(install.files)
                 if registered:  # in the same step, so that no switch starts before the quota step
                     self._settling.add(install.key)
-        return self.register_in_wan2gp()
+        return self.register_with_engines()
 
     def evict_for_quota(self, install: Install) -> list[Eviction]:
         """The quota step: remove what the quota needs now that `install` registered; returns what it removed, in order.
@@ -968,7 +942,8 @@ class ModelStore:
             )
         model = self.registry.get(install.model_id)
         if model is not None:
-            self._write_finetunes(model, install.quant)
+            for hook in self.engine_hooks:
+                hook.installed(model, install.quant)
 
     def _fail(self, install: Install, message: str) -> None:
         """Leave the quantization `failed` with `message`, a cancelled one too: Remove then deletes its downloads."""
@@ -1100,7 +1075,7 @@ class ModelStore:
             with self._lock:
                 self._active_loras.pop(install.lora_id, None)
                 self._release([install.file])
-        return self.register_in_wan2gp()
+        return self.register_with_engines()
 
     def _fail_lora(self, install: LoraStoreInstall, message: str) -> None:
         self.db.execute("UPDATE installed_loras SET state = 'failed', error = ? WHERE lora_id = ?", (message, install.lora_id))
@@ -1169,7 +1144,9 @@ class ModelStore:
             self._collect_garbage()
             self._discard_downloads(leftovers)
             if model is not None:
-                self._remove_finetunes(model)
+                installed = {row["quant"] for row in self.db.query("SELECT quant FROM installed_models WHERE model_id = ?", (model.id,))}
+                for hook in self.engine_hooks:
+                    hook.removed(model, installed)
             return keys
 
     def collect_garbage(self) -> bool:
@@ -1283,7 +1260,7 @@ class ModelStore:
             with self._lock:
                 self._switching = None
                 self._release(switch.files)
-        return self.register_in_wan2gp()
+        return self.register_with_engines()
 
     # ------------------------------------------------------------------ internals
 
@@ -1450,56 +1427,3 @@ class ModelStore:
             except OSError:
                 return
             directory = directory.parent
-
-    def _engine_types(self, model: ModelDescriptor, quant: str) -> list[str]:
-        """The Wan2GP model types of a quantization; none for an upscale model, which Wan2GP runs as a post-processing
-        plugin, not as a model type, so it needs neither a definition nor a finetune (#147)."""
-        if model.upscaler:
-            return []
-        return [binding.model_type for binding in model.engines if binding.engine == ENGINE_ID and binding.quant == quant]
-
-    def _check_engine_types(self, model: ModelDescriptor, quant: str, label: str) -> None:
-        """Refuse a model type the provisioned Wan2GP neither defines nor gets a finetune definition for."""
-        root = self._engine_root()
-        if root is None:
-            return
-        for model_type in self._engine_types(model, quant):
-            if wan2gp_defines(root, model_type):
-                continue
-            if model_type not in self._architectures:
-                raise ModelStoreError(
-                    "engine_type_unknown",
-                    f"WanGP does not define the model type {model_type} of {label}, and no architecture is known to define it with, "
-                    "so nothing was installed.",
-                )
-            files = [q.files for q in model.quantizations if any(b.model_type == model_type and b.quant == q.id for b in model.engines)]
-            if any(len(group) != 1 for group in files):
-                raise ModelStoreError(
-                    "engine_type_unknown",
-                    f"A finetune definition for {model_type} of {label} would need several transformer files per quantization, "
-                    "which Cinewright does not write, so nothing was installed.",
-                )
-
-    def _write_finetunes(self, model: ModelDescriptor, quant: str) -> None:
-        root = self._engine_root()
-        if root is None:
-            return
-        for model_type in self._engine_types(model, quant):
-            if wan2gp_defines(root, model_type) or model_type not in self._architectures:
-                continue
-            bound = [b.quant for b in model.engines if b.engine == ENGINE_ID and b.model_type == model_type]
-            files = [q.files[0].name for q in model.quantizations if q.id in bound]
-            write_finetune(root, model_type, name=f"{model.name} ({model_type})", architecture=self._architectures[model_type], files=files)
-
-    def _remove_finetunes(self, model: ModelDescriptor) -> None:
-        """Delete the finetune definitions of the model's types that no installed quantization uses any more."""
-        root = self._engine_root()
-        if root is None:
-            return
-        installed = {row["quant"] for row in self.db.query("SELECT quant FROM installed_models WHERE model_id = ?", (model.id,))}
-        for model_type in {b.model_type for b in model.engines if b.engine == ENGINE_ID and not model.upscaler}:
-            if model_type not in self._architectures or wan2gp_defines(root, model_type):
-                continue
-            if any(b.model_type == model_type and b.quant in installed for b in model.engines):
-                continue
-            finetune_path(root, model_type).unlink(missing_ok=True)
