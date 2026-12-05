@@ -22,6 +22,7 @@ TOOLS = [
     "estimate",
     "fetch_asset",
     "job_status",
+    "list_apps",
     "list_capabilities",
     "list_cast",
     "list_loras",
@@ -126,6 +127,8 @@ class FakeAPI:
             return httpx.Response(200, json=schemas.CastList(items=[]).model_dump(mode="json"))
         if route == ("GET", "/api/v1/loras"):
             return httpx.Response(200, json=schemas.LoraList(items=[]).model_dump(mode="json"))
+        if route == ("GET", "/api/v1/apps"):
+            return httpx.Response(200, json=schemas.AppList(items=[]).model_dump(mode="json"))
         return httpx.Response(404, json={"title": "Not found", "status": 404})
 
 
@@ -185,6 +188,7 @@ async def test_each_tool_calls_its_api_route(api):
     assert fetched["provenance"]["schema"] == "cinewright.provenance/1"
     assert await call(app, "list_cast") == {"items": []}
     assert await call(app, "list_loras") == {"items": []}
+    assert await call(app, "list_apps") == {"items": []}
     assert [(r.method, r.url.path) for r in api.requests] == [
         ("GET", "/api/v1/capabilities"),
         ("POST", "/api/v1/estimate"),
@@ -195,6 +199,7 @@ async def test_each_tool_calls_its_api_route(api):
         ("GET", f"/api/v1/assets/{SHA}/content"),
         ("GET", "/api/v1/cast"),
         ("GET", "/api/v1/loras"),
+        ("GET", "/api/v1/apps"),
     ]
     submitted = api.requests[2]
     assert submitted.headers[CLIENT_HEADER] == "mcp"

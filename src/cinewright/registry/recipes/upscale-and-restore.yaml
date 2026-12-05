@@ -1,0 +1,29 @@
+# An app (#150): an image or a clip comes back larger and cleaner. One upscale step (#147) with the factor as a typed
+# choice; the router picks an installed upscaler that offers it, and a clip keeps its frames, frame rate and sound.
+schema: cinewright.recipe/1
+id: upscale-and-restore
+version: 1
+name: Upscale and restore
+description: Sharper, cleaner and larger, for an image or a clip.
+parameters:
+  scale:
+    label: Factor
+    default: 2.0
+    choices: [2.0, 3.0, 4.0]
+    description: How many times larger the result is on each side.
+app:
+  category: utility
+  icon: maximize
+  prompt:
+    default: Upscale and restore
+  inputs:
+    - role: start
+      label: Image or clip
+      media: [image, video]
+  output:
+    description: The same image or clip, larger and cleaner
+steps:
+  - id: upscale
+    capability: upscale
+    params: {scale: "{scale}"}
+    inputs: [{input: start, role: start}]

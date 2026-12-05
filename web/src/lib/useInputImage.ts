@@ -35,8 +35,11 @@ export interface InputImageState {
   remove: () => void;
 }
 
-/** `active`: the request takes this image now, so a stricter class uploads it again. `onEdit` runs on every choice. */
-export function useInputImage(dataClass: DataClass, active: boolean, onEdit: () => void = () => undefined): InputImageState {
+/**
+ * `active`: the request takes this image now, so a stricter class uploads it again. `onEdit` runs on every choice.
+ * `clips`: a clip may be chosen too (an app input that takes clips, #150).
+ */
+export function useInputImage(dataClass: DataClass, active: boolean, onEdit: () => void = () => undefined, clips = false): InputImageState {
   const [image, setImage] = useState<InputImage | null>(null);
   const [uploading, setUploading] = useState<string | null>(null);
   const [error, setError] = useState<unknown>();
@@ -49,7 +52,7 @@ export function useInputImage(dataClass: DataClass, active: boolean, onEdit: () 
     setError(undefined);
     setUploading(file.name);
     api
-      .uploadImage(file, uploadClass)
+      .uploadImage(file, uploadClass, clips)
       .then((asset) => {
         // The answer names the stored class, which may be stricter already; the class sent is stored at least.
         if (count === uploadCount.current) setImage({ asset, file, dataClass: stricter(uploadClass, asset.data_class) });
@@ -81,7 +84,7 @@ export function useInputImage(dataClass: DataClass, active: boolean, onEdit: () 
     tooLoose,
     choose: (file: File) => {
       onEdit();
-      const problem = imageTypeProblem(file);
+      const problem = imageTypeProblem(file, clips);
       if (problem) {
         setError(new Error(problem));
         return;

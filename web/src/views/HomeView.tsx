@@ -1,13 +1,17 @@
 // Home (#145, design/concepts/content-first/Main.dc.html): a prompt with a media switch and settings chips that hands
-// over to Create, places to start from, the newest Library items, and the camera moves (presets) and the apps that phase 2 brings.
+// over to Create, places to start from, the newest Library items, the camera moves (presets) and the apps (#150), with the
+// complex ones that Studio brings.
 
 import {
   AudioLines,
   ChevronRight,
   Clapperboard,
+  Contact,
   Image as ImageIcon,
+  Maximize2,
   MessageSquare,
   Music,
+  Repeat,
   ShoppingBag,
   Sparkles,
   Users,
@@ -176,7 +180,7 @@ export function HomeView() {
           <Entry href="#/create/video?capability=i2v" icon={ImageIcon} title="Animate a photo" caption="Bring a still image to life." />
           <Entry href="#/create/image" icon={ImageIcon} title="Image from text" caption="A still image from a prompt." />
           <Entry href="#/cast" icon={Users} title="Keep a character" caption="The same face in every shot." />
-          <Entry href="#/apps" icon={ShoppingBag} title="Product shot" caption="A studio look for your product." later="Phase 2" />
+          <Entry href="#/apps" icon={ShoppingBag} title="Product shot" caption="A studio look for your product." later="Studio" />
           <Entry href="#/create/audio" icon={Music} title="Score a clip" caption="Music and sound for a video." later="Studio" />
         </div>
       </section>
@@ -231,6 +235,10 @@ export function HomeView() {
           </a>
         </div>
         <div className="entry-grid">
+          <Entry href="#/apps/photo-to-clip" icon={Clapperboard} title="Photo to clip" caption="A photo becomes a shot with camera motion." />
+          <Entry href="#/apps/loop-for-socials" icon={Repeat} title="Loop for socials" caption="A portrait photo becomes a seamless loop." />
+          <Entry href="#/apps/upscale-and-restore" icon={Maximize2} title="Upscale and restore" caption="Sharper and larger, image or clip." />
+          <Entry href="#/apps/character-sheet" icon={Contact} title="Character sheet" caption="One reference, every side." />
           <Entry href="#/apps" icon={ShoppingBag} title="Product ad" caption="A photo and one line become a 15 s ad." later="Studio" />
           <Entry href="#/apps" icon={AudioLines} title="Music video" caption="A song becomes cuts that follow the beat." later="Studio" />
           <Entry href="#/apps" icon={MessageSquare} title="Talking portrait" caption="A face that speaks your script." later="Studio" />

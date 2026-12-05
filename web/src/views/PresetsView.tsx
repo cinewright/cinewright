@@ -31,7 +31,7 @@ export function createLink(preset: PresetSummary): string {
 }
 
 /** A file's text, read with FileReader, which every browser (and the test DOM) has. */
-function readText(file: File): Promise<string> {
+export function readText(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result ?? ''));

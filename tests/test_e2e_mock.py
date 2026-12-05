@@ -53,6 +53,7 @@ TOOLS = [
     "estimate",
     "fetch_asset",
     "job_status",
+    "list_apps",
     "list_capabilities",
     "list_cast",
     "list_loras",

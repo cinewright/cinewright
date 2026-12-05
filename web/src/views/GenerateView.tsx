@@ -55,7 +55,7 @@ const ALL_CAPABILITIES = Object.keys(CAPABILITIES) as Capability[];
 const DATA_CLASS_ORDER: DataClass[] = ['public', 'private', 'biometric'];
 const ESTIMATE_DELAY_MS = 300;
 
-type EstimateState = { status: 'idle' } | { status: 'loading' } | { status: 'done'; estimate: Estimate } | { status: 'error'; error: unknown };
+export type EstimateState = { status: 'idle' } | { status: 'loading' } | { status: 'done'; estimate: Estimate } | { status: 'error'; error: unknown };
 
 /**
  * `#/create/<medium>?remix=<sha256>`, `#/create/video?animate=<sha256>` (an image) or `#/create/video?extend=<sha256>`
@@ -75,7 +75,7 @@ function parseSeed(text: string): number | null | undefined {
 }
 
 /** An infeasible problem (409) is an answer, not a failure: show it like `feasible: false`. */
-function asEstimate(error: unknown): Estimate | null {
+export function asEstimate(error: unknown): Estimate | null {
   return error instanceof ApiError && error.infeasible ? { feasible: false, reasons: error.reasons, requires_approval: false } : null;
 }
 
