@@ -313,6 +313,8 @@ export function isSha256(value: unknown): value is string {
 export const assetContentUrl = (sha256: string) => apiUrl('/api/v1/assets/{sha256}/content', { sha256 });
 /** The poster frame of a video asset (`Asset.poster`), a small JPEG. */
 export const assetPosterUrl = (sha256: string) => apiUrl('/api/v1/assets/{sha256}/poster', { sha256 });
+/** The last frame of a clip, a full-size PNG: the frame image-to-video continues it from (extend, #148). */
+export const assetLastFrameUrl = (sha256: string) => apiUrl('/api/v1/assets/{sha256}/last-frame', { sha256 });
 
 export interface LibraryFilters {
   q?: string;

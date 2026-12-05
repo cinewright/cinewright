@@ -19,6 +19,7 @@ import {
   api,
   isAbort,
   type Alternative,
+  type Asset,
   type Capability,
   type DataClass,
   type Estimate,
@@ -56,10 +57,13 @@ const ESTIMATE_DELAY_MS = 300;
 
 type EstimateState = { status: 'idle' } | { status: 'loading' } | { status: 'done'; estimate: Estimate } | { status: 'error'; error: unknown };
 
-/** `#/create/<medium>?remix=<sha256>` or `#/create/video?animate=<sha256>`: the asset the form starts from. */
-function startFrom(hash: string = window.location.hash): { remix: string | null; animate: string | null } {
+/**
+ * `#/create/<medium>?remix=<sha256>`, `#/create/video?animate=<sha256>` (an image) or `#/create/video?extend=<sha256>`
+ * (a clip, continued from its last frame, #148): the asset the form starts from.
+ */
+function startFrom(hash: string = window.location.hash): { remix: string | null; animate: string | null; extend: string | null } {
   const query = new URLSearchParams(hash.split('?')[1] ?? '');
-  return { remix: query.get('remix'), animate: query.get('animate') };
+  return { remix: query.get('remix'), animate: query.get('animate'), extend: query.get('extend') };
 }
 
 function parseSeed(text: string): number | null | undefined {
@@ -203,6 +207,17 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
   const { image, setImage, uploading, error: imageError, tooLoose: imageTooLoose, choose: chooseImage, remove: removeImage } = start;
   const endImage = endFrameOffered ? end.image : null;
 
+  // Extend (#148): a clip as the start of image-to-video, which continues it from its last frame. The prompt stays when
+  // one is written; otherwise the clip's own prompt is the starting point. An end image from before does not carry over.
+  const extendClip = (clip: Asset) => {
+    armSnap();
+    setCapability('i2v');
+    setImage({ asset: clip, file: null, dataClass: clip.data_class });
+    end.setImage(null);
+    setDataClass((current) => stricter(current, clip.data_class));
+    setPrompt((current) => (current.trim() ? current : (clip.provenance.prompt ?? '')));
+  };
+
   const request: JobRequest | null = useMemo(() => {
     // A frame count off the grid stops the estimate rather than being snapped again (no route loop).
     if (!trimmedPrompt || seed === undefined || framesBlocker) return null;
@@ -271,9 +286,18 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
     // The Presets view links here with `?preset=<id>&capability=<its capability>`.
     const preset = query.get('preset');
     if (preset) setPresetId(preset);
-    const { remix, animate } = startFrom();
-    if (!remix && !animate) return;
+    const { remix, animate, extend } = startFrom();
+    if (!remix && !animate && !extend) return;
     const controller = new AbortController();
+    if (extend) {
+      api
+        .asset(extend, controller.signal)
+        .then(extendClip)
+        .catch((error: unknown) => {
+          if (!isAbort(error)) setStartError(error);
+        });
+      return () => controller.abort();
+    }
     const useImage = (sha256: string) =>
       api.asset(sha256, controller.signal).then((asset) => {
         setImage({ asset, file: null, dataClass: asset.data_class });
@@ -750,7 +774,7 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
           <p className="sr-only" role="status">
             {tracked.job ? jobAnnouncement(tracked.job) : ''}
           </p>
-          {tracked.job ? <JobPanel job={tracked.job} onAlternative={runAlternative(lastSubmitted.current)} /> : null}
+          {tracked.job ? <JobPanel job={tracked.job} onAlternative={runAlternative(lastSubmitted.current)} onExtend={extendClip} /> : null}
           {generationId ? <GenerationStrip key={generationId} generationId={generationId} /> : null}
         </div>
       </form>
