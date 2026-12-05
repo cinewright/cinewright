@@ -49,6 +49,15 @@ function note(panel: HTMLElement): HTMLElement {
 }
 
 describe('EstimatePanel', () => {
+  it('shows a warning of the router, such as a cast entry without a description, as a banner', () => {
+    const warning = 'Mara has no description, and a reference model may lose its look without one: describe it in Cast';
+    const estimate = { ...FEASIBLE, requires_approval: false, reasons: [`feasibility: wan-2.2-vace-14b takes 1 of the cast's 1 reference images; warning: ${warning}`] };
+    render(<EstimatePanel state={{ status: 'done', estimate }} hasRequest />);
+
+    expect(within(panel()).getByText('Check the cast')).toBeTruthy();
+    expect(within(panel()).getByText(`${warning.charAt(0).toUpperCase()}${warning.slice(1)}.`)).toBeTruthy();
+  });
+
   it('announces only "can run"; cost and ETA stay out of every status element', () => {
     render(<EstimatePanel state={{ status: 'done', estimate: FEASIBLE }} hasRequest />);
 
@@ -356,6 +365,7 @@ describe('GenerateView', () => {
       aspect: '9:16',
       count: 1,
       candidates: 1,
+      cast_loras: true,
     };
     window.location.hash = `#/generate?remix=${OUTPUT_SHA}`;
     const { calls } = renderView({
@@ -402,6 +412,7 @@ describe('GenerateView', () => {
       aspect: null,
       count: 1,
       candidates: 1,
+      cast_loras: true,
     };
     window.location.hash = `#/generate?remix=${OUTPUT_SHA}`;
     const { calls } = renderView({

@@ -30,6 +30,7 @@ MVP_MODEL_IDS = {
     "relayvsr",
     "qwen-image-edit-2511",
     "flux2-klein-4b",
+    "wan-2.2-vace-14b",
 }
 FILE_HOSTS = {"huggingface.co", "civitai.com"}
 EXTENSIONS = {".safetensors": "safetensors", ".gguf": "gguf"}
@@ -100,6 +101,7 @@ FRAME_GRIDS = {  # Wan2GP frames_minimum and frames_steps at the pinned commit; 
     "ltx-2.3-distilled-22b": (17, 8),
     "wan-2.2-i2v-14b": (5, 4),
     "wan-2.2-t2v-14b": (5, 4),
+    "wan-2.2-vace-14b": (17, 4),
     "z-image-turbo": None,
 }
 
@@ -470,6 +472,7 @@ WAN2GP_SHARED_FILES = {
     "ltx2_22B_distilled_gguf_q6_k": LTX_2_3,
     "ltx2_22B_distilled_gguf_q8_0": LTX_2_3,
     "t2v_2_2": WAN_14B,
+    "vace_14B_2_2": WAN_14B,
     "i2v_2_2": WAN_14B,
     "ti2v_2_2": {"repo": "DeepBeepMeep/Wan2.1", "text_encoder": WAN_14B["text_encoder"], "files": WAN_5B_FILES},
     "longcat_video": {"repo": "DeepBeepMeep/Wan2.1", "text_encoder": WAN_14B["text_encoder"], "files": LONGCAT_FILES},
@@ -537,9 +540,20 @@ def test_quantization_urls_name_the_source_revision(path):
     model = descriptor(path)
     assert model.source.revision is not None and re.fullmatch(r"[0-9a-f]{40}", model.source.revision)
     base = f"https://huggingface.co/{model.source.repo}/resolve/{model.source.revision}/"
+    # A model built from parts of several repositories (VACE: Wan2.2 experts, Wan2.1 module) names the others at the
+    # revision another registry entry already pins for that repository.
+    pinned = {(other.source.repo, other.source.revision) for other in map(descriptor, MODEL_FILES)}
+    pinned |= {(component.source.repo, component.source.revision) for component in Registry.load().components()}
+    used_own = False
     for quant in model.quantizations:
         for file in quant.files:
-            assert file.url == base + file.path
+            if file.url == base + file.path:
+                used_own = True
+                continue
+            match = re.fullmatch(r"https://huggingface\.co/([^/]+/[^/]+)/resolve/([0-9a-f]{40})/(.+)", file.url)
+            assert match and match[3] == file.path, file.url
+            assert (match[1], match[2]) in pinned, f"{file.url}: no registry entry pins {match[1]} at {match[2]}"
+    assert used_own, "at least one file comes from source.repo"
 
 
 def test_no_resolve_main_url_in_registry():
@@ -556,6 +570,7 @@ def test_no_resolve_main_url_in_registry():
 LORA_DIRS = {
     "wan-2.2-t2v-14b": "wan",
     "wan-2.2-i2v-14b": "wan",
+    "wan-2.2-vace-14b": "wan",
     "wan-2.2-ti2v-5b": None,
     "longcat-video": "longcat",
     "ltx-2.3-distilled-22b": "ltx2",

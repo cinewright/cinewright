@@ -42,6 +42,9 @@ class EngineJob:
     capability: str = ""  # the WorkerJob's capability, e.g. "t2i" or "i2v"
     loras: tuple[tuple[str, float], ...] = ()  # (file name in the engine's LoRA folder, weight), as the core resolved them
     input_roles: tuple[str, ...] = ()  # the role of each input path ("start", "end", "reference"); "" from cores before #14
+    # A `lora_training` job (#15): {"steps", "rank", "resolution"}. Its inputs are the cast entry's reference images, the
+    # prompt is each image's caption, and the adapter's one output is the LoRA as a .safetensors file. None otherwise.
+    training: dict[str, Any] | None = None
 
 
 @dataclass

@@ -53,6 +53,7 @@ export function UpscaleAction({ asset, factors }: { asset: Asset; factors: reado
         priority: 'interactive',
         count: 1,
         candidates: 1,
+        cast_loras: true,
       })
       .then(() => setQueued({ sha256: asset.sha256, factor }))
       .catch((caught: unknown) => setError({ sha256: asset.sha256, error: caught }))
