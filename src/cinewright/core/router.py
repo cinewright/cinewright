@@ -152,6 +152,19 @@ def tier_resolution(request: JobRequest, model: ModelDescriptor) -> str | None:
     return aspect_resolution(model, base, request.aspect)
 
 
+def duration_frames(model: ModelDescriptor, duration_s: float, fps: Any) -> int | None:
+    """The frame count on the model's grid (`min_frames + n * frames_step`, up to `max_frames`) nearest `duration_s` at
+    `fps`; None when the model has no frame grid or no frame rate, so the registry default applies."""
+    limits = model.limits
+    first, step = limits.min_frames, limits.frames_step
+    if first is None or step is None or not isinstance(fps, int | float) or fps <= 0:
+        return None
+    frames = first + max(0, round((duration_s * fps - first) / step)) * step
+    if limits.max_frames is not None and frames > limits.max_frames:
+        frames = first + max(0, (limits.max_frames - first) // step) * step
+    return frames
+
+
 def effective_params(request: JobRequest, model: ModelDescriptor, seed: int | None = None) -> JobParams:
     """Request parameters with the quality tier, the aspect ratio and the model's registry defaults filled in where the
     request left them open, in that order (see the module docstring). An upscale model has no tiers: its output size
@@ -168,6 +181,8 @@ def effective_params(request: JobRequest, model: ModelDescriptor, seed: int | No
         params["resolution"] = tier_resolution(request, model) or tier_base
     if params.get("steps") is None and tier_steps is not None:
         params["steps"] = tier_steps
+    if params.get("frames") is None and params.get("duration_s") and request.capability not in IMAGE_CAPABILITIES:
+        params["frames"] = duration_frames(model, params["duration_s"], params.get("fps") or model.defaults.get("fps"))
     known = set(JobParams.model_fields) - {"extra", "seed"}
     extra: dict[str, Any] = {}
     for key, value in model.defaults.items():

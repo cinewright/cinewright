@@ -168,6 +168,17 @@ def test_video_frame_counts_off_the_grid_are_refused_with_a_reason():
     assert run_grid("t2v", 89).reasons == ["feasibility: test-video renders at most 81 frames, 89 requested"]
 
 
+def test_a_duration_becomes_the_nearest_frame_count_on_the_grid():
+    # 16 fps on 17 + 8n: 3 s = 48 frames -> 49; 1 s = 16 -> 17 (the minimum); 10 s = 160 -> 81 (max_frames)
+    for duration, frames in ((3, 49), (1, 17), (10, 81), (2.5, 41)):
+        req = request(capability="t2v", model="test-video", params={"duration_s": duration})
+        assert effective_params(req, GRID_VIDEO).frames == frames, duration
+    # Explicit frames win, and a still image takes no frames from a duration.
+    assert effective_params(request(capability="t2v", params={"duration_s": 3, "frames": 25}), GRID_VIDEO).frames == 25
+    assert effective_params(request(capability="t2i", params={"duration_s": 3}), GRID_VIDEO).frames == 41  # the default, unused
+    assert run(request(capability="t2v", model="test-video", params={"duration_s": 3}), workers=[worker()], models=[GRID_VIDEO]).feasible
+
+
 def test_still_images_are_not_checked_against_the_frame_grid():
     # Wan2GP's image mode ignores frames (it renders the shortest clip and keeps its first frame).
     for capability in ("t2i", "i2i"):
