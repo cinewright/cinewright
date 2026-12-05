@@ -6,6 +6,10 @@ seed and the requested resolution, so the same job gives the same bytes. Both mo
 `params["extra"]["mock_fail"]` names an error code (e.g. `oom`), which lets tests exercise the
 failure path end to end.
 
+A `lora_training` job (#15) stands in for a trainer: it runs `training["steps"]` steps (phase `training`) and writes a
+small safetensors file named `lora.safetensors` whose bytes depend only on the seed, the caption, the rank and the
+input files, so the same training gives the same LoRA. `MockAdapter(engine="musubi_tuner", ...)` stands in for the trainer.
+
 Like Wan2GP, it holds one model: a job for another model (or quantization) first releases the one it
 holds and "loads" its own in phase `loading_model`, which takes `load_seconds`; the job reports that
 as its `load_seconds` when it is above 0. `health()` names the model it holds.
@@ -18,6 +22,8 @@ Wan2GP with `MockAdapter(models=("z_image",), engine="wan2gp")`.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import json
 import os
 import random
 import struct
@@ -62,6 +68,23 @@ def render_png(seed: int, width: int, height: int) -> bytes:
     palette = [bytes(round(a + (b - a) * i / span) for a, b in zip(start, end, strict=True)) for i in range(span + 1)]
     rgb = b"".join(palette[x + y] for y in range(height) for x in range(width))
     return encode_png(width, height, rgb)
+
+
+def render_lora(seed: int, caption: str, rank: int, inputs: tuple[str, ...]) -> bytes:
+    """A safetensors file with one float32 tensor of `rank` values derived from the training's inputs."""
+    digest = hashlib.sha256(f"{seed}\n{caption}\n{rank}".encode())
+    for path in inputs:
+        with open(path, "rb") as stream:
+            digest.update(hashlib.sha256(stream.read()).digest())
+    rng = random.Random(digest.hexdigest())  # noqa: S311 - test pattern, not cryptography
+    data = struct.pack(f"<{rank}f", *(rng.uniform(-1, 1) for _ in range(rank)))
+    header = {
+        "__metadata__": {"trainer": "mock", "rank": str(rank)},
+        "lora_unet_mock.lora_down.weight": {"dtype": "F32", "shape": [rank], "data_offsets": [0, len(data)]},
+    }
+    encoded = json.dumps(header, separators=(",", ":")).encode()
+    encoded += b" " * (-len(encoded) % 8)
+    return struct.pack("<Q", len(encoded)) + encoded + data
 
 
 def fit_resolution(resolution: str | None, max_side: int) -> tuple[int, int]:
@@ -109,7 +132,9 @@ class MockAdapter:
 
     def submit(self, job: EngineJob) -> str:
         self.prepare(job.engine_model, job.quant)
-        steps = int(job.params.get("steps") or DEFAULT_STEPS)
+        if job.capability == "lora_training" and not job.training:
+            raise EngineError("engine_failed", "A LoRA training job came without its training settings.")
+        steps = int((job.training or {}).get("steps") or job.params.get("steps") or DEFAULT_STEPS)
         engine_job_id = f"mock-{uuid.uuid4().hex}"
         output_dir = job.output_dir or tempfile.mkdtemp(prefix="cinewright-mock-")
         record = _MockJob(job=job, total_steps=steps, output_dir=output_dir, status=EngineStatus(state="queued", total_steps=steps))
@@ -181,9 +206,20 @@ class MockAdapter:
                 message = "Simulated out-of-memory error." if fail_code == "oom" else f"Simulated failure ({fail_code})."
                 self._update(record, state="failed", phase="failed", error_code=str(fail_code), error_message=message)
                 return
-            preview = self._write_preview(record, step) if step == max(1, total // 2) else record.status.preview_path
             percent = 100.0 * step / total
+            if job.training:
+                self._update(record, state="running", phase="training", step=step, total_steps=total, percent=percent)
+                continue
+            preview = self._write_preview(record, step) if step == max(1, total // 2) else record.status.preview_path
             self._update(record, state="running", phase="inference", step=step, total_steps=total, percent=percent, preview_path=preview)
+        if job.training:
+            path = os.path.join(record.output_dir, "lora.safetensors")
+            with open(path, "wb") as out:
+                out.write(render_lora(job.seed, job.prompt, int(job.training.get("rank") or 4), job.input_paths))
+            with self._lock:
+                record.outputs = [OutputFile(path=path, media_type="application/octet-stream", name="lora.safetensors")]
+                record.status = dataclasses.replace(record.status, state="succeeded", phase="done", percent=100.0)
+            return
         width, height = fit_resolution(job.params.get("resolution"), MAX_SIDE)
         name = "video.png" if "video" in job.engine_model else "image.png"
         path = os.path.join(record.output_dir, name)

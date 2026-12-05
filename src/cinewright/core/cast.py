@@ -10,6 +10,10 @@ A job resolves the entries it names when it is queued (`snapshot`) and keeps the
 entry does not change what a queued job runs or what its outputs record. The description of each entry joins the prompt
 (`compose_prompt`); the reference images go to the engine only when the routed model takes them (`reference_images` in
 the registry), otherwise the entry is `prompt`-only and the provenance says so.
+
+LoRAs trained for an entry (#15) are rows of `cast_loras`, one per training, each for the family of the model it was
+trained on; the file lives in the model store's LoRA folder of that family. A job that names the entry applies the newest
+one of the routed model's family (`attach_loras`, at queueing), unless the request turns them off.
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ from cinewright.api.schemas import (
     CastConsentText,
     CastCreate,
     CastKind,
+    CastLora,
     CastPatch,
     CastSummary,
     DataClass,
@@ -84,6 +89,7 @@ def _summary(conn: sqlite3.Connection, row: sqlite3.Row) -> CastSummary:
         consent=_consent(consent),
         version=row["version"],
         shots=_shots(conn, row["id"]),
+        loras=loras(conn, row["id"]),
         created_at=from_iso(row["created_at"]),
         updated_at=from_iso(row["updated_at"]),
     )
@@ -280,3 +286,70 @@ def compose_prompt(prompt: str, entries: Sequence[ProvenanceCast]) -> str:
     """The prompt with one line per entry that has a description: `<name>: <description>`."""
     lines = [f"{entry.name}: {entry.description}" for entry in entries if entry.description]
     return "\n\n".join([prompt, "\n".join(lines)]) if lines else prompt
+
+
+# --------------------------------------------------------------------------- trained LoRAs (#15)
+
+
+def _lora(row: sqlite3.Row) -> CastLora:
+    return CastLora(
+        id=row["id"],
+        family=row["family"],
+        model_id=row["model_id"],
+        sha256=row["sha256"],
+        size_bytes=row["size_bytes"],
+        steps=row["steps"],
+        rank=row["rank"],
+        images=row["images"],
+        cast_version=row["cast_version"],
+        weight=row["weight"],
+        job_id=row["job_id"],
+        created_at=from_iso(row["created_at"]),
+    )
+
+
+def loras(conn: sqlite3.Connection, cast_id: str) -> list[CastLora]:
+    """The entry's trained LoRAs, newest first."""
+    rows = conn.execute("SELECT * FROM cast_loras WHERE cast_id = ? ORDER BY created_at DESC, id", (cast_id,)).fetchall()
+    return [_lora(row) for row in rows]
+
+
+def lora_families(conn: sqlite3.Connection, cast_ids: Sequence[str]) -> frozenset[str]:
+    """The families the named entries have a trained LoRA for."""
+    if not cast_ids:
+        return frozenset()
+    marks = ", ".join("?" for _ in cast_ids)
+    rows = conn.execute(f"SELECT DISTINCT family FROM cast_loras WHERE cast_id IN ({marks})", tuple(cast_ids)).fetchall()  # noqa: S608
+    return frozenset(row["family"] for row in rows)
+
+
+def lora_row(conn: sqlite3.Connection, cast_id: str, sha256: str) -> sqlite3.Row | None:
+    """The newest row of the entry with this file, if it still exists."""
+    return conn.execute(
+        "SELECT * FROM cast_loras WHERE cast_id = ? AND sha256 = ? ORDER BY created_at DESC LIMIT 1", (cast_id, sha256)
+    ).fetchone()
+
+
+def attach_loras(conn: sqlite3.Connection, entries: Sequence[ProvenanceCast], family: str) -> list[ProvenanceCast]:
+    """The entries with the newest trained LoRA of `family` each has, as the job applies them."""
+    attached = []
+    for entry in entries:
+        row = conn.execute(
+            "SELECT sha256 FROM cast_loras WHERE cast_id = ? AND family = ? ORDER BY created_at DESC, id LIMIT 1", (entry.id, family)
+        ).fetchone()
+        attached.append(entry.model_copy(update={"lora": row["sha256"] if row is not None else None}))
+    return attached
+
+
+def lora_paths(conn: sqlite3.Connection, cast_id: str) -> list[str]:
+    return [row["path"] for row in conn.execute("SELECT path FROM cast_loras WHERE cast_id = ?", (cast_id,))]
+
+
+def delete_lora(conn: sqlite3.Connection, cast_id: str, lora_id: str) -> str:
+    """Delete one trained LoRA's row; returns its store path, whose file the caller removes after the commit."""
+    _row(conn, cast_id)
+    row = conn.execute("SELECT path FROM cast_loras WHERE id = ? AND cast_id = ?", (lora_id, cast_id)).fetchone()
+    if row is None:
+        raise NotFound(f"Cast entry {cast_id} has no trained LoRA {lora_id}.")
+    conn.execute("DELETE FROM cast_loras WHERE id = ?", (lora_id,))
+    return row["path"]

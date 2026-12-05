@@ -43,6 +43,7 @@ from cinewright import __version__
 from cinewright.api.schemas import (
     API_PREFIX,
     MAX_CANDIDATES,
+    MAX_CAST_REFERENCES,
     MAX_VARIATIONS,
     Agent,
     AgentCreate,
@@ -145,7 +146,7 @@ from cinewright.api.schemas import (
     WorkerRegistration,
 )
 from cinewright.config import Config
-from cinewright.core import agents, calibration, dialect, hardware, posters, recommendation, router
+from cinewright.core import agents, calibration, dialect, hardware, posters, recommendation, router, training
 from cinewright.core import cast as casting
 from cinewright.core.assets import (
     BlobStore,
@@ -177,6 +178,7 @@ from cinewright.core.modelstore import (
     VariantSwitch,
     disk_free,
     plan_files,
+    store_path,
 )
 from cinewright.core.provisioning import EngineProvisioner, ProvisioningStatus
 from cinewright.core.recipes import MAX_STEPS, Recipe, RecipeError, Recipes, RecipeStep
@@ -1082,11 +1084,15 @@ class Core:
             loras.append(lora)
         return loras
 
-    def _job_loras(self, request: JobRequest) -> list[tuple[LoraDescriptor, WorkerLora]]:
-        """Each LoRA a job applies with its file and effective weight (the request's, else the LoRA's default).
+    def _job_loras(
+        self, conn: sqlite3.Connection, request: JobRequest, entries: Sequence[ProvenanceCast] = ()
+    ) -> list[tuple[ProvenanceLora, WorkerLora]]:
+        """Each LoRA a job applies with its file and effective weight (the request's, else the LoRA's default): the
+        request's registry LoRAs, then the trained LoRA of each cast entry the job's snapshot names (#15).
 
         The one place the lease (`WorkerJob.loras`) and provenance (`loras`) take them from. A LoRA a later release removed
-        from the registry is left out with a warning: no file of it can be resolved any more.
+        from the registry, or a trained LoRA deleted since the job was queued, is left out with a warning: no file of it can
+        be resolved any more.
         """
         resolved = []
         for ref in request.loras:
@@ -1096,7 +1102,22 @@ class Core:
                 continue
             file = lora.files[0]
             weight = ref.weight if ref.weight is not None else lora.default_weight
-            resolved.append((lora, WorkerLora(name=file.name, sha256=file.sha256, weight=weight)))
+            resolved.append(
+                (
+                    ProvenanceLora(name=lora.name, sha256=file.sha256, weight=weight),
+                    WorkerLora(name=file.name, sha256=file.sha256, weight=weight),
+                )
+            )
+        for entry in entries:
+            if entry.lora is None:
+                continue
+            row = casting.lora_row(conn, entry.id, entry.lora)
+            if row is None:
+                log.warning("The trained LoRA of cast entry %s was deleted, so the job runs without it.", entry.name)
+                continue
+            name = row["path"].rsplit("/", 1)[-1]
+            provenance = ProvenanceLora(name=f"{entry.name} (trained)", sha256=entry.lora, weight=row["weight"], cast_id=entry.id)
+            resolved.append((provenance, WorkerLora(name=name, sha256=entry.lora, weight=row["weight"])))
         return resolved
 
     def recommendations(self) -> RecommendationList:
@@ -1560,6 +1581,9 @@ class Core:
     def _plan(self, request: JobRequest, prefer_held: bool = True, step: bool = False) -> tuple[router.Plan, DataClass]:
         """Route one request; a request that runs a recipe goes through `_recipe_steps` first. A recipe `step` may lack
         its start input while planned: an earlier step makes it."""
+        training.check_request(request)
+        if request.capability == Capability.LORA_TRAINING:
+            return self._plan_training(request)
         if any(item.role == InputRole.REFERENCE for item in request.inputs):
             raise Invalid("Reference images come from cast entries: name the entries in cast instead of sending reference inputs.")
         if sum(item.role == InputRole.START for item in request.inputs) > 1:
@@ -1582,6 +1606,7 @@ class Core:
         data_class = self._data_class(request)
         with self.db.transaction() as conn:
             references = len(casting.reference_hashes(casting.resolve(conn, request.cast)))
+            families = casting.lora_families(conn, request.cast) if request.cast_loras else frozenset()
         plan = router.plan(
             request,
             data_class,
@@ -1595,6 +1620,24 @@ class Core:
             installed_loras={LOCAL_HOST_ID: self.models.installed_loras()},
             load_times=self._load_times(),
             prefer_held=prefer_held,
+            references=references,
+            cast_lora_families=families,
+        )
+        return plan, data_class
+
+    def _plan_training(self, request: JobRequest) -> tuple[router.Plan, DataClass]:
+        """Route a `lora_training` request (#15); `training.check_request` checked its shape."""
+        data_class = self._data_class(request)
+        with self.db.transaction() as conn:
+            references = len(casting.reference_hashes(casting.resolve(conn, request.cast)))
+        plan = router.plan_training(
+            request,
+            data_class,
+            self.registry.all(),
+            self._hosts(),
+            self._online_workers(),
+            self.get_settings(),
+            installed={LOCAL_HOST_ID: self.models.installed()},
             references=references,
         )
         return plan, data_class
@@ -1795,7 +1838,8 @@ class Core:
             return estimate.model_copy(update={"tiers": per_tier})
         plan, _ = self._plan(request)
         per_tier = []
-        if tiers:
+        trains = request.capability == Capability.LORA_TRAINING
+        if tiers and not trains:
             for tier in QualityTier:
                 tier_plan = plan if tier == request.quality else self._plan(request.model_copy(update={"quality": tier}))[0]
                 per_tier.append(
@@ -1819,7 +1863,7 @@ class Core:
             status=plan.status,
             params=plan.params,
             tiers=per_tier,
-            alternatives=[] if plan.feasible else self._alternatives(request),
+            alternatives=[] if plan.feasible or trains else self._alternatives(request),
             cost_eur=plan.cost_eur,
             requires_approval=plan.requires_approval,
             reasons=plan.reasons,
@@ -1961,6 +2005,8 @@ class Core:
         plan, data_class = self._plan(request)
         if plan.route is None:
             raise Infeasible("No model and host can run this request; the reasons list each candidate.", plan.reasons)
+        if request.capability == Capability.LORA_TRAINING:  # a training makes way for interactive jobs (#15)
+            request = request.model_copy(update={"priority": Priority.BATCH})
         model = self._require_model(plan.route.model_id)
         room = MAX_VARIATIONS * MAX_CANDIDATES
         base_seed = request.params.seed if request.params.seed is not None else secrets.randbelow(2**31 - room)
@@ -1996,8 +2042,12 @@ class Core:
         if agent_id is not None:  # the token's quota and budget; refused before anything is stored
             agents.check_limits(tx.conn, agent_id, plan.cost_eur, tx.now)
         # The cast as it is now, in the transaction that stores the job: later changes of an entry leave the job alone (#14).
-        reference_images = self._require_model(plan.route.model_id).reference_images
+        model = self._require_model(plan.route.model_id)
+        trains = request.capability == Capability.LORA_TRAINING
+        reference_images = MAX_CAST_REFERENCES if trains else model.reference_images  # a training takes every image (#15)
         cast_snapshot = casting.snapshot(casting.resolve(tx.conn, request.cast), reference_images)
+        if not trains and request.cast_loras and model.lora_dir is not None and plan.route.host_id == LOCAL_HOST_ID:
+            cast_snapshot = casting.attach_loras(tx.conn, cast_snapshot, model.family)
         tx.conn.execute(
             "INSERT INTO jobs (id, state, priority, capability, data_class, request, route, seed, client, agent_id, eta_seconds, "
             "cost_eur, created_at, generation_id, variation, cast_snapshot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -2524,11 +2574,11 @@ class Core:
 
     def list_cast(self) -> CastList:
         with self.db.transaction() as conn:
-            return CastList(items=casting.list_entries(conn))
+            return CastList(items=[self._with_lora_models(entry) for entry in casting.list_entries(conn)])
 
     def get_cast(self, cast_id: str) -> CastSummary:
         with self.db.transaction() as conn:
-            return casting.get(conn, cast_id)
+            return self._with_lora_models(casting.get(conn, cast_id))
 
     def cast_consent_text(self) -> CastConsentText:
         return casting.consent_text()
@@ -2541,9 +2591,34 @@ class Core:
         with self.db.transaction() as conn:
             return casting.update(conn, cast_id, patch, self.clock())
 
+    def _with_lora_models(self, summary: CastSummary) -> CastSummary:
+        loras = [
+            lora.model_copy(update={"models": [m.id for m in self.registry.all() if m.family == lora.family and m.lora_dir is not None]})
+            for lora in summary.loras
+        ]
+        return summary.model_copy(update={"loras": loras})
+
     def delete_cast(self, cast_id: str) -> None:
+        """Delete the entry; its trained LoRAs go with it, files included (#15)."""
         with self.db.transaction() as conn:
+            paths = casting.lora_paths(conn, cast_id)
             casting.delete(conn, cast_id, self.clock())
+        self._remove_store_files(paths)
+
+    def delete_cast_lora(self, cast_id: str, lora_id: str) -> None:
+        """Delete one trained LoRA of an entry with its file (#15); a queued job that applies it runs without it."""
+        with self.db.transaction() as conn:
+            path = casting.delete_lora(conn, cast_id, lora_id)
+            still_named = conn.execute("SELECT 1 FROM cast_loras WHERE path = ?", (path,)).fetchone() is not None
+        if not still_named:
+            self._remove_store_files([path])
+
+    def _remove_store_files(self, paths: Iterable[str]) -> None:
+        for path in paths:
+            try:
+                store_path(self.models.root, path).unlink(missing_ok=True)
+            except (OSError, ModelStoreError) as exc:
+                log.warning("Could not delete the trained LoRA %s (%s).", path, getattr(exc, "message", exc))
 
     def list_presets(self) -> PresetList:
         """The newest version of each recipe marked as a preset (#13), with the models it runs with and whether it runs here."""
@@ -2856,7 +2931,9 @@ class Core:
         # Start, then end, then the cast's reference images: adapters of earlier workers read no roles and take the
         # frames in this order.
         ordered = sorted(request.inputs, key=lambda item: _INPUT_ORDER[item.role])
-        ordered += [JobInput(sha256=sha256, role=InputRole.REFERENCE) for sha256 in self._job_references(entries, model)]
+        ordered += [
+            JobInput(sha256=sha256, role=InputRole.REFERENCE) for sha256 in self._job_references(entries, model, request.capability)
+        ]
         for item in ordered:
             sha256 = item.sha256
             asset = conn.execute("SELECT media_type, last_frame_sha256 FROM assets WHERE sha256 = ?", (sha256,)).fetchone()
@@ -2880,20 +2957,24 @@ class Core:
             negative_prompt=request.negative_prompt,
             inputs=inputs,
             params=router.effective_params(request, model, row["seed"]),
-            loras=[worker_lora for _, worker_lora in self._job_loras(request)],
+            loras=[worker_lora for _, worker_lora in self._job_loras(conn, request, entries)],
             seed=row["seed"],
             kind=JobKind(row["kind"]),
+            training=training.resolve(request, model) if request.capability == Capability.LORA_TRAINING else None,
             time_limit_s=calibration.BENCHMARK_TIME_LIMIT_S if row["kind"] == JobKind.BENCHMARK.value else None,
             candidate_seeds=candidate_seeds(row["seed"], request.candidates),
         )
 
     @staticmethod
-    def _job_references(entries: Sequence[ProvenanceCast], model: ModelDescriptor | None) -> list[str]:
+    def _job_references(
+        entries: Sequence[ProvenanceCast], model: ModelDescriptor | None, capability: Capability | None = None
+    ) -> list[str]:
         """The cast's reference images a job on `model` sends to the engine: none unless its entries were snapshot with
-        `reference_images` conditioning, at most the model's `reference_images`."""
+        `reference_images` conditioning, at most the model's `reference_images`; a training takes every one (#15)."""
         if model is None or not any(entry.conditioning == "reference_images" for entry in entries):
             return []
-        return casting.reference_hashes(entries, model.reference_images)
+        limit = MAX_CAST_REFERENCES if capability == Capability.LORA_TRAINING else model.reference_images
+        return casting.reference_hashes(entries, limit)
 
     def worker_input_path(self, worker_id: str, sha256: str) -> Path:
         rows = self.db.query(
@@ -2908,7 +2989,8 @@ class Core:
 
         def referenced(row: sqlite3.Row) -> bool:
             model = self.registry.get(Route.model_validate_json(row["route"]).model_id)
-            return sha256 in self._job_references(casting.load(row["cast_snapshot"]), model)
+            capability = JobRequest.model_validate_json(row["request"]).capability
+            return sha256 in self._job_references(casting.load(row["cast_snapshot"]), model, capability)
 
         if (sha256 in hashes or any(referenced(row) for row in rows)) and self.blobs.exists(sha256):
             return self.blobs.path(sha256)
@@ -3003,6 +3085,9 @@ class Core:
             return
         if not completion.outputs:
             raise Invalid("A generation job completes with at least one output and no measurements.")
+        if self._job_capability(job_id) == Capability.LORA_TRAINING:
+            self._complete_training(worker_id, job_id, completion)
+            return
         variant = self.models.worker_variant()  # before the transaction: store calls never run inside it
         with self._tx() as tx:
             row = self._active_job(tx.conn, worker_id, job_id, completion.lease_id)
@@ -3011,8 +3096,8 @@ class Core:
             seed = kept_seed(row["seed"], request.candidates, completion.candidate)
             model = self.registry.get(route.model_id)
             files = self._model_files(model, route, variant)
-            loras = [ProvenanceLora(name=lora.name, sha256=item.sha256, weight=item.weight) for lora, item in self._job_loras(request)]
             entries = casting.load(row["cast_snapshot"])
+            loras = [provenance for provenance, _ in self._job_loras(tx.conn, request, entries)]
             references = self._job_references(entries, model)
             params = None
             if model is not None:
@@ -3079,6 +3164,88 @@ class Core:
         self._restart_if_pending()
         if videos:
             self._posters_soon()
+
+    def _job_capability(self, job_id: str) -> Capability | None:
+        row = self.db.query_one("SELECT capability FROM jobs WHERE id = ?", (job_id,))
+        return Capability(row["capability"]) if row is not None else None
+
+    def _complete_training(self, worker_id: str, job_id: str, completion: JobCompletion) -> None:
+        """Keep the LoRA a `lora_training` job uploaded as its one output (#15): check that it is a safetensors file, place
+        it in the model store's LoRA folder of the model's family and record it for the job's cast entry. The upload
+        leaves the asset store again: a trained LoRA is no Library asset."""
+        if len(completion.outputs) != 1:
+            raise Invalid("A LoRA training completes with exactly one output: the trained LoRA.")
+        output = completion.outputs[0]
+        with self._tx() as tx:
+            row = self._active_job(tx.conn, worker_id, job_id, completion.lease_id)
+            record = self._uploaded_outputs(tx.conn, job_id).get(output.name)
+            if record is None or record.sha256 != output.sha256 or not self.blobs.exists(output.sha256):
+                raise Conflict(f"Output {output.name} with this hash was not uploaded for job {job_id}.")
+            request = JobRequest.model_validate_json(row["request"])
+            route = Route.model_validate_json(row["route"])
+            model = self.registry.get(route.model_id)
+            entries = casting.load(row["cast_snapshot"])
+            finished = {"finished_at": to_iso(tx.now), "lease_id": None, "lease_expires_at": None}
+            problem = None
+            try:
+                training.check_safetensors(self.blobs.path(output.sha256))
+            except training.TrainedFileError as exc:
+                problem = JobError(code="engine_failed", message=f"The trainer's output is no LoRA: {exc}, so nothing was kept.")
+            entry = entries[0] if entries else None
+            if problem is None and (model is None or model.training is None or entry is None):
+                problem = JobError(
+                    code="engine_failed", message="The trained model is no longer in the registry, so the LoRA was not kept."
+                )
+            if problem is None and tx.conn.execute("SELECT 1 FROM cast_entries WHERE id = ?", (entry.id,)).fetchone() is None:
+                problem = JobError(
+                    code="cast_deleted", message=f"Cast entry {entry.name} was deleted while it trained, so the LoRA was not kept."
+                )
+            if problem is not None:
+                transition(tx, job_id, JobState.FAILED, {"error": problem.model_dump()}, error=problem.model_dump_json(), **finished)
+            else:
+                assert model is not None and entry is not None
+                relative = training.store_relative_path(model, entry.id, output.sha256)
+                target = store_path(self.models.root, relative)
+                training.place(self.blobs.path(output.sha256), target)
+                resolved = training.resolve(request, model)
+                tx.conn.execute(
+                    "INSERT INTO cast_loras (id, cast_id, family, model_id, path, sha256, size_bytes, steps, rank, images, cast_version, "
+                    "weight, job_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT (path) DO UPDATE SET job_id = excluded.job_id, created_at = excluded.created_at",
+                    (
+                        uuid4().hex,
+                        entry.id,
+                        model.family,
+                        model.id,
+                        relative,
+                        output.sha256,
+                        record.size_bytes,
+                        resolved.steps,
+                        resolved.rank,
+                        len(entry.references),
+                        entry.version,
+                        model.training.weight,
+                        job_id,
+                        to_iso(tx.now),
+                    ),
+                )
+                tx.emit(job_id, EventKind.LOG, {"message": f"Kept the trained LoRA for {entry.name} ({model.family})."})
+                transition(tx, job_id, JobState.SUCCEEDED, {"outputs": []}, **finished)
+            self._drop_training_upload(tx.conn, job_id)
+        self._restart_if_pending()
+
+    def _drop_training_upload(self, conn: sqlite3.Connection, job_id: str) -> None:
+        """Remove a training job's uploads from the asset store, unless an asset or another job names the same bytes."""
+        rows = conn.execute("SELECT sha256 FROM job_outputs WHERE job_id = ?", (job_id,)).fetchall()
+        conn.execute("DELETE FROM job_outputs WHERE job_id = ?", (job_id,))
+        for row in rows:
+            sha256 = row["sha256"]
+            if _blob_named(conn, sha256) or conn.execute("SELECT 1 FROM job_outputs WHERE sha256 = ?", (sha256,)).fetchone():
+                continue
+            try:
+                self.blobs.remove(sha256)
+            except OSError as exc:
+                log.warning("Could not delete the uploaded LoRA %s from the asset store (%s).", sha256, exc)
 
     def fail_job(self, worker_id: str, job_id: str, failure: JobFailure) -> None:
         if self._job_kind(job_id) == JobKind.BENCHMARK:
