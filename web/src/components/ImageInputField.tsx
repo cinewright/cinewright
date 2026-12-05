@@ -1,10 +1,11 @@
 // An input image of a job (start frame or image to edit): choose, upload, preview, replace, remove.
-// The file goes to POST /assets as soon as it is chosen, so the estimate can check it.
+// The file goes to POST /assets as soon as it is chosen, so the estimate can check it. A clip from the Library (extend,
+// #148) shows its last frame, which the new clip continues from.
 
 import { ImagePlus } from 'lucide-react';
 import { useEffect, useId, useRef } from 'react';
 
-import { UPLOAD_IMAGE_TYPES, assetContentUrl, errorMessage, type Asset } from '../api/client';
+import { UPLOAD_IMAGE_TYPES, assetContentUrl, assetLastFrameUrl, errorMessage, type Asset } from '../api/client';
 import { formatBytes } from '../lib/format';
 
 interface Props {
@@ -25,6 +26,7 @@ export function ImageInputField({ label, image, uploading, error, onChoose, onRe
   const labelId = useId();
   const busy = uploading !== null;
   const choose = () => input.current?.click();
+  const clip = image?.media_type.startsWith('video/') ?? false;
 
   // Adding or removing the image replaces the focused button; keep keyboard focus in the field, unless the user has
   // already moved it elsewhere. A disabled button takes no focus, so this waits until the upload has ended.
@@ -45,10 +47,13 @@ export function ImageInputField({ label, image, uploading, error, onChoose, onRe
       {image ? (
         <div className="image-input">
           <span className="image-input__thumb">
-            <img src={assetContentUrl(image.sha256)} alt={`${label} preview`} />
+            <img
+              src={clip ? assetLastFrameUrl(image.sha256) : assetContentUrl(image.sha256)}
+              alt={clip ? `${label}: last frame of the clip` : `${label} preview`}
+            />
           </span>
           <span className="image-input__meta text-value">
-            {image.media_type} · {formatBytes(image.size_bytes)}
+            {clip ? 'Continues the clip from its last frame' : `${image.media_type} · ${formatBytes(image.size_bytes)}`}
           </span>
           <span className="image-input__actions">
             <button ref={replaceButton} type="button" className="cw-btn cw-btn--secondary cw-btn--sm" onClick={choose} disabled={busy}>
