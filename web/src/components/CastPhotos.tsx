@@ -7,7 +7,8 @@ import { Columns2, ImagePlus, Star, Trash2, UserCheck } from 'lucide-react';
 import { useRef, useState } from 'react';
 
 import { api, assetContentUrl, type CastSummary } from '../api/client';
-import { MAX_REFERENCES, asCover, isReference, photoCount, references, withoutReference, withReference } from '../lib/castPhotos';
+import { MAX_REFERENCES, asCover, isReference, movedReference, photoCount, references, withoutReference, withReference } from '../lib/castPhotos';
+import { startAssetDrag, useDropTarget } from '../lib/dragAsset';
 import { useApi } from '../lib/useApi';
 import { CastCompare, GridSizeControl, useGridSize, type PhotoState } from './CastCompare';
 import { ErrorBanner, RetryButton } from './Feedback';
@@ -63,6 +64,31 @@ export function CastPhotos({ entry, onChanged, onClose }: { entry: CastSummary; 
       .finally(() => setBusy(false));
   };
 
+  // Drag and drop: files or a shot onto the references add them, a reference onto another moves it there (onto the
+  // cover: it becomes the cover), and a reference onto "Made with" removes it.
+  const intoReferences = useDropTarget(({ asset, files }) => {
+    if (files.length > 0) addFiles(files);
+    else if (asset && !isReference(entry, asset.sha256)) save(withReference(entry, asset.sha256));
+  });
+  const outOfReferences = useDropTarget(({ asset, files }) => {
+    if (files.length > 0) addFiles(files);
+    else if (asset && isReference(entry, asset.sha256)) save(withoutReference(entry, asset.sha256));
+  });
+  const dropOn = (index: number) => (event: React.DragEvent) => {
+    const raw = event.dataTransfer.getData('application/x-cinewright-asset');
+    if (!raw) return;
+    try {
+      const { sha256 } = JSON.parse(raw) as { sha256: string };
+      if (isReference(entry, sha256)) {
+        event.preventDefault();
+        event.stopPropagation();
+        save(movedReference(entry, sha256, index));
+      }
+    } catch {
+      // not a cast photo: the list's own target takes it
+    }
+  };
+
   return (
     <section className="panel stack" aria-label={`Photos of ${entry.name}`}>
       <div className="form-row">
@@ -82,16 +108,28 @@ export function CastPhotos({ entry, onChanged, onClose }: { entry: CastSummary; 
         </button>
       </div>
 
-      <div className="stack stack--tight">
+      <div
+        className={`stack stack--tight drop-target${intoReferences.active ? ' drop-target--active' : ''}`}
+        aria-label="Reference photos drop area"
+        {...intoReferences.props}
+      >
         <h3 className="text-label">Reference photos · {photos.length} of up to {MAX_REFERENCES}</h3>
         <p className="text-caption cw-muted">
           These count: models that keep a look from photos use them, and a LoRA trains on them. Keep only photos where the subject looks the
-          way it should, from different angles. The first is the cover.
+          way it should, from different angles. The first is the cover. Drag photos from the desktop or shots from below here; drag one
+          onto the cover to make it the cover, or down to remove it.
         </p>
         <ul className={`asset-grid asset-grid--${size}`} aria-label="Reference photos">
           {photos.map((sha256, index) => (
-            <li key={sha256} className="asset">
-              <button type="button" className="asset__frame" aria-label={`Compare reference photo ${index + 1}`} onClick={() => compare(sha256)}>
+            <li key={sha256} className="asset" onDrop={dropOn(index)}>
+              <button
+                type="button"
+                className="asset__frame"
+                draggable
+                aria-label={`Compare reference photo ${index + 1}`}
+                onDragStart={(event) => startAssetDrag(event, sha256, 'reference')}
+                onClick={() => compare(sha256)}
+              >
                 <img src={assetContentUrl(sha256)} alt={`Reference photo ${index + 1}`} />
               </button>
               <span className="form-row">
@@ -140,7 +178,11 @@ export function CastPhotos({ entry, onChanged, onClose }: { entry: CastSummary; 
         />
       </div>
 
-      <div className="stack stack--tight">
+      <div
+        className={`stack stack--tight drop-target${outOfReferences.active ? ' drop-target--active' : ''}`}
+        aria-label="Made with drop area"
+        {...outOfReferences.props}
+      >
         <h3 className="text-label">Made with {entry.name}</h3>
         <p className="text-caption cw-muted">
           Images made with this entry. They do not count until you use one as a reference: pick the ones that look most like {entry.name}.
@@ -152,7 +194,14 @@ export function CastPhotos({ entry, onChanged, onClose }: { entry: CastSummary; 
         <ul className={`asset-grid asset-grid--${size}`} aria-label={`Made with ${entry.name}`}>
           {made.map((asset) => (
             <li key={asset.sha256} className={`asset${dropped.has(asset.sha256) ? ' asset--dropped' : ''}`}>
-              <button type="button" className="asset__frame" aria-label={`Compare shot ${asset.sha256.slice(0, 8)}`} onClick={() => compare(asset.sha256)}>
+              <button
+                type="button"
+                className="asset__frame"
+                draggable
+                aria-label={`Compare shot ${asset.sha256.slice(0, 8)}`}
+                onDragStart={(event) => startAssetDrag(event, asset.sha256, 'shot')}
+                onClick={() => compare(asset.sha256)}
+              >
                 <img src={assetContentUrl(asset.sha256)} alt={`Shot ${asset.sha256.slice(0, 8)}`} />
               </button>
               <button

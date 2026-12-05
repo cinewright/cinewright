@@ -530,4 +530,42 @@ describe('CastView', () => {
     expect(window.localStorage.getItem('cinewright.castGridSize')).toBe('large');
     window.localStorage.clear();
   });
+
+  it('takes photos by drag and drop: files and shots in, a reference onto the cover or out', async () => {
+    const SECOND = '1'.repeat(64);
+    const SHOT = '2'.repeat(64);
+    const patches: unknown[] = [];
+    let references = [PHOTO, SECOND];
+    renderView({
+      'GET /api/v1/cast': () => ({ items: [member({ references })] }),
+      'GET /api/v1/assets': () => ({ items: [libraryItem({ sha256: SHOT })], next_cursor: null }),
+      'POST /api/v1/assets': () => ({ sha256: FRAME, media_type: 'image/png', size_bytes: 4, data_class: 'private', created_at: CREATED, provenance: {} }),
+      [`PATCH /api/v1/cast/${'a'.repeat(32)}`]: (body) => {
+        patches.push(body);
+        references = (body as { references: string[] }).references;
+        return member({ references, version: patches.length + 1 });
+      },
+    });
+    const carrying = (sha256: string, from: string) => ({
+      dataTransfer: {
+        types: ['application/x-cinewright-asset'],
+        files: [],
+        getData: (type: string) => (type === 'application/x-cinewright-asset' ? JSON.stringify({ sha256, from }) : ''),
+      },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Photos · 2' }));
+    const into = await screen.findByLabelText('Reference photos drop area');
+    fireEvent.drop(into, { dataTransfer: { types: ['Files'], files: [photo('new.png')], getData: () => '' } });
+    await waitFor(() => expect(patches[0]).toEqual({ references: [PHOTO, SECOND, FRAME] }));
+    await screen.findByRole('button', { name: 'Photos · 3' });
+    fireEvent.drop(into, carrying(SHOT, 'shot'));
+    await waitFor(() => expect(patches[1]).toEqual({ references: [PHOTO, SECOND, FRAME, SHOT] }));
+    await screen.findByRole('button', { name: 'Photos · 4' });
+    const cover = screen.getByRole('button', { name: 'Compare reference photo 1' }).closest('li') as HTMLElement;
+    fireEvent.drop(cover, carrying(FRAME, 'reference'));
+    await waitFor(() => expect(patches[2]).toEqual({ references: [FRAME, PHOTO, SECOND, SHOT] }));
+    await waitFor(() => expect(screen.getByRole('img', { name: 'Reference photo 1' }).getAttribute('src')).toContain(FRAME));
+    fireEvent.drop(screen.getByLabelText('Made with drop area'), carrying(SECOND, 'reference'));
+    await waitFor(() => expect(patches[3]).toEqual({ references: [FRAME, PHOTO, SHOT] }));
+  });
 });

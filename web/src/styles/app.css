@@ -1578,3 +1578,15 @@ button.asset__frame > .cast-pick {
   outline: 2px solid var(--ink-strong);
   outline-offset: 2px;
 }
+
+/* A place a photo can be dropped (#14, #15): outlined while a photo hovers over it. */
+.drop-target {
+  border-radius: var(--radius-sm);
+  outline: 2px dashed transparent;
+  outline-offset: 4px;
+  transition: outline-color 120ms;
+}
+
+.drop-target--active {
+  outline-color: var(--accent-mark);
+}

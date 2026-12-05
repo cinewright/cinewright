@@ -31,6 +31,16 @@ export function asCover(entry: Pick<CastSummary, 'references'>, sha256: string):
   return [sha256, ...list.filter((item) => item !== sha256)];
 }
 
+/** The list with `sha256` moved to `index` (0 makes it the cover), or null when it is not in it or stays where it is. */
+export function movedReference(entry: Pick<CastSummary, 'references'>, sha256: string, index: number): string[] | null {
+  const list = references(entry);
+  const from = list.indexOf(sha256);
+  if (from < 0 || from === index) return null;
+  const rest = list.filter((item) => item !== sha256);
+  rest.splice(Math.max(0, Math.min(index, rest.length)), 0, sha256);
+  return rest;
+}
+
 /** "1 reference photo" / "6 reference photos" */
 export const photoCount = (count: number) => (count === 1 ? '1 reference photo' : `${count} reference photos`);
 

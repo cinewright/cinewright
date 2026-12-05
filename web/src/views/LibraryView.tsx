@@ -14,6 +14,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, isSha256, type Asset, type LibraryFilters, type Schemas } from '../api/client';
 import { useJobEvents } from '../api/events';
 import { AssetMedia } from '../components/AssetMedia';
+import { startAssetDrag } from '../lib/dragAsset';
 import { CastReferenceActions, castBadge } from '../components/CastReferenceActions';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { DataClassTag } from '../components/DataClassTag';
@@ -371,6 +372,8 @@ export function LibraryView() {
                   type="button"
                   className="asset"
                   aria-pressed={item.sha256 === selected}
+                  draggable={item.media_type.startsWith('image/')}
+                  onDragStart={(event) => startAssetDrag(event, item.sha256, 'library')}
                   onClick={() => select(item.sha256 === selected ? null : item.sha256)}
                 >
                   <span className="asset__frame">

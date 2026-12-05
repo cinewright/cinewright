@@ -8,6 +8,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, assetContentUrl, isAbort, type CastSummary, type Estimate, type Job } from '../api/client';
 import { photoCount, references, trainingRequest } from '../lib/castPhotos';
 import { ANGLES, FRESH, MIN_TRAINING_PHOTOS, STEPS, loadWizard, saveWizard, testRequest, variantRequest, type WizardState } from '../lib/castWizard';
+import { useDropTarget } from '../lib/dragAsset';
 import { formatDuration } from '../lib/format';
 import { CastCompare, GridSizeControl, useGridSize, type PhotoState } from './CastCompare';
 import { ErrorBanner } from './Feedback';
@@ -143,7 +144,8 @@ function Choose({
   const { jobs } = useJobs(state.variants);
   const photos = references(entry);
   const outputs = state.variants.flatMap((id) => (jobs[id]?.state === 'succeeded' ? (jobs[id]?.outputs ?? []) : []));
-  const candidates = [...new Set([...photos, ...outputs])];
+  const [uploaded, setUploaded] = useState<string[]>([]);
+  const candidates = [...new Set([...photos, ...outputs, ...uploaded])];
   const [chosen, setChosen] = useState<Set<string>>(() => new Set(photos));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
@@ -152,6 +154,22 @@ function Choose({
   const [comparing, setComparing] = useState<{ items: string[]; start: string } | null>(null);
   const count = chosen.size;
   const enough = count >= MIN_TRAINING_PHOTOS;
+  // Photos dragged in from the desktop (or a Library item from another window) join the choice, chosen.
+  const drop = useDropTarget(({ asset, files }) => {
+    const add = (hashes: string[]) => {
+      setUploaded((current) => [...current, ...hashes]);
+      setChosen((current) => new Set([...current, ...hashes]));
+    };
+    if (asset) add([asset.sha256]);
+    else if (files.length > 0) {
+      setBusy(true);
+      setError(undefined);
+      Promise.all(files.map((file) => api.uploadImage(file, entry.data_class)))
+        .then((assets) => add(assets.map((item) => item.sha256)))
+        .catch((failure: unknown) => setError(failure))
+        .finally(() => setBusy(false));
+    }
+  });
   const photoState = (sha256: string): PhotoState => (chosen.has(sha256) ? 'chosen' : dropped.has(sha256) ? 'dropped' : 'open');
   const decide = (sha256: string, keep: boolean) => {
     setChosen((current) => {
@@ -207,9 +225,13 @@ function Choose({
           <Columns2 strokeWidth={1.5} aria-hidden="true" />
           Compare side by side
         </button>
-        <span className="text-caption cw-muted">Double-click a photo to compare it large with the cover.</span>
+        <span className="text-caption cw-muted">Double-click a photo to compare it large with the cover. Drag in photos of your own.</span>
       </div>
-      <ul className={`asset-grid asset-grid--${size}`} aria-label="Photos to choose from">
+      <ul
+        className={`asset-grid asset-grid--${size} drop-target${drop.active ? ' drop-target--active' : ''}`}
+        aria-label="Photos to choose from"
+        {...drop.props}
+      >
         {candidates.map((sha256) => {
           const original = photos.includes(sha256);
           const label = original ? `Photo ${sha256.slice(0, 8)}` : `Variant ${sha256.slice(0, 8)}`;
