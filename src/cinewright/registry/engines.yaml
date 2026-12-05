@@ -89,3 +89,32 @@ wan2gp:
       Cinewright uses WanGP (Wan2GP) by deepbeepmeep as its first generation engine.
       WanGP is source-available under the WanGP Community License 2.0 and is downloaded from its official
       repository during setup; it is not part of Cinewright.
+llamacpp:
+  # llama.cpp runs the vision-language models of the quality loop (#16), and later the photo check of cast entries (#14),
+  # as GGUF files with their vision projector (mmproj). It ships as prebuilt binaries, so this is a release pin
+  # (`kind: release`): no source archive and no Python environment.
+  kind: release
+  name: llama.cpp
+  repo: https://github.com/ggml-org/llama.cpp
+  # Quarantine as for WanGP: a release published at least 7 days before the pin was set (2026-12-05).
+  release: b12780
+  published_at: "2026-11-26T17:36:39Z"
+  commit: 09c1410642fa0395ca234571980093bc5c7f2ef5
+  # Windows x64 with CUDA 13.5 (Blackwell needs CUDA 12.8 or newer): the binaries, then the CUDA runtime DLLs they load,
+  # both unpacked into one folder. Re-read: `digest` and `size` of each asset from
+  # https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/<release>.
+  archives:
+    - url: https://github.com/ggml-org/llama.cpp/releases/download/b12780/llama-b12780-bin-win-cuda-13.5-x64.zip
+      sha256: f5bc07864b61e067cf64fe35ba583ffaf3e05d64673caec5d3e2637680ae530c
+      size: 227724717
+    - url: https://github.com/ggml-org/llama.cpp/releases/download/b12780/cudart-llama-bin-win-cuda-13.5-x64.zip
+      sha256: c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba
+      size: 426314199
+  # The multimodal command line tool: one prompt with images in, text out.
+  entry: llama-mtmd-cli.exe
+  # CUDA 13 needs the R580 driver branch, as WanGP's torch build does.
+  min_driver: "580"
+  licence:
+    name: MIT
+    url: https://github.com/ggml-org/llama.cpp/blob/09c1410642fa0395ca234571980093bc5c7f2ef5/LICENSE
+    notice: "llama.cpp, Copyright (c) 2023-2026 The ggml authors, MIT License."
