@@ -10,7 +10,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from cinewright.core.engines import DEFAULT_PATH, REGISTRY_DIR, EnginePin, EnginePinError, load_engine_pins
+from cinewright.core.engines import DEFAULT_PATH, REGISTRY_DIR, EnginePin, EnginePinError, ReleasePin, load_engine_pins
 
 RAW = yaml.safe_load(DEFAULT_PATH.read_text(encoding="utf-8"))
 COMMIT = RAW["wan2gp"]["commit"]
@@ -21,7 +21,7 @@ DELETE = object()
 
 def write_copy(directory: Path, data) -> Path:
     """Write `data` as engines.yaml into `directory`, next to a copy of every lock the bundled pins name."""
-    for pin in RAW.values():
+    for pin in (pin for pin in RAW.values() if "lock" in pin):  # release pins have no environment
         lock = directory / pin["lock"]
         lock.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REGISTRY_DIR / pin["lock"], lock)
@@ -232,3 +232,41 @@ def test_unreadable_file_is_an_error(tmp_path, content):
 def test_missing_file_is_an_error(tmp_path):
     with pytest.raises(EnginePinError, match="engines.yaml"):
         load_engine_pins(tmp_path / "engines.yaml")
+
+
+# ---------------------------------------------------------------------- release pins (#16)
+
+
+def release_copy(**changes):
+    data = copy.deepcopy(RAW)
+    data["llamacpp"].update(changes)
+    return data
+
+
+def test_the_bundled_llama_cpp_pin_is_a_release_pin(tmp_path):
+    pin = load_engine_pins(write_copy(tmp_path, copy.deepcopy(RAW)))["llamacpp"]
+    assert isinstance(pin, ReleasePin)
+    assert pin.release == "b12780" and pin.entry == "llama-server.exe" and pin.licence.name == "MIT"
+    assert [archive.url.rsplit("/", 1)[1] for archive in pin.archives] == [
+        "llama-b12780-bin-win-cuda-13.5-x64.zip",
+        "cudart-llama-bin-win-cuda-13.5-x64.zip",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"archives": [{"url": "https://example.org/llama.zip", "sha256": "0" * 64, "size": 1}]}, "is not a zip asset of release"),
+        (
+            {"archives": [{"url": "https://github.com/ggml-org/llama.cpp/releases/download/b1/llama.zip", "sha256": "0" * 64, "size": 1}]},
+            "is not a zip asset of release b12780",
+        ),
+        ({"archives": []}, "at least 1 item"),
+        ({"repo": "https://gitlab.com/ggml-org/llama.cpp"}, "is not a GitHub repository"),
+        ({"entry": "../llama.exe"}, "String should match pattern"),
+    ],
+)
+def test_a_release_pin_takes_only_zip_assets_of_its_own_release(tmp_path, changes, message):
+    with pytest.raises(EnginePinError, match="llamacpp") as excinfo:
+        load_engine_pins(write_copy(tmp_path, release_copy(**changes)))
+    assert message in str(excinfo.value)

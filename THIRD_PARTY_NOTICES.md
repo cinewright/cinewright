@@ -10,6 +10,14 @@ Licence: <https://github.com/deepbeepmeep/Wan2GP/blob/main/LICENSE.txt>
 
 Neither this repository nor the Windows installer contains WanGP.
 
+## llama.cpp
+
+Cinewright uses llama.cpp by the ggml authors to run vision-language models locally (quality loop, #16). llama.cpp is licensed under the MIT License; setup downloads the pinned prebuilt release (Windows x64, CUDA) from its official repository. It is not part of Cinewright.
+
+Licence: <https://github.com/ggml-org/llama.cpp/blob/master/LICENSE>
+
+Neither this repository nor the Windows installer contains llama.cpp.
+
 ## Bundled in the web UI
 
 `npm run build` bundles these packages into `src/cinewright/web_dist/`, which ships in the wheel and in the installer. Their licence texts follow at the end of this file.

@@ -16,9 +16,10 @@ from pathlib import Path
 from typing import Protocol
 
 from cinewright.core.clock import Clock
-from cinewright.core.engines import EnginePin
+from cinewright.core.engines import AnyEnginePin, EnginePin, ReleasePin
 from cinewright.core.provisioning import ENGINE_ID as WAN2GP
 from cinewright.core.provisioning import EngineProvisioner, ProvisioningStatus, bundled_uv
+from cinewright.core.release_engines import ReleaseProvisioner
 from cinewright.core.supervisor import WorkerLaunch, WorkerSupervisor
 from cinewright.paths import DataPaths
 
@@ -69,17 +70,20 @@ class LocalEngine:
 
 
 def default_provisioners(
-    paths: DataPaths, pins: Mapping[str, EnginePin], *, clock: Clock, given: Provisioner | None = None
+    paths: DataPaths, pins: Mapping[str, AnyEnginePin], *, clock: Clock, given: Provisioner | None = None
 ) -> list[Provisioner]:
     """One provisioner per engine pin whose kind the core can provision, in the pins' order.
 
-    Today that is Wan2GP's kind (a GitHub source archive with a hash-locked Python environment, `EngineProvisioner`);
-    `given` replaces it (tests). A pin of another kind needs its provisioner here first, and is skipped with a warning.
+    Wan2GP's kind (a GitHub source archive with a hash-locked Python environment) gets `EngineProvisioner`, which
+    `given` replaces (tests); a release pin (prebuilt binaries, llama.cpp) gets `ReleaseProvisioner`. A pin of another
+    kind needs its provisioner here first, and is skipped with a warning.
     """
     provisioners: list[Provisioner] = []
     for engine_id, pin in pins.items():
-        if engine_id == WAN2GP:
+        if engine_id == WAN2GP and isinstance(pin, EnginePin):
             provisioners.append(given if given is not None else EngineProvisioner(paths, pin, uv=bundled_uv(), clock=clock))
+        elif isinstance(pin, ReleasePin):
+            provisioners.append(ReleaseProvisioner(paths, engine_id, pin))
         else:
             log.warning("Engine %s has a pin but no provisioner the core knows, so it is not set up.", engine_id)
     return provisioners

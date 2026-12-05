@@ -10,7 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 from pathlib import Path, PurePosixPath
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import unquote, urlsplit
 
 import yaml
@@ -61,6 +61,13 @@ def _relative_path(value: str) -> str:
 
 def _url_path_segments(url: str) -> list[str]:
     return [unquote(segment) for segment in urlsplit(url).path.split("/") if segment]
+
+
+def _github_repository(value: str) -> str:
+    parts = urlsplit(value)
+    if parts.netloc != _GITHUB or len(_url_path_segments(value)) != 2 or parts.query or parts.fragment:
+        raise ValueError(f"repo {value!r} is not a GitHub repository (https://{_GITHUB}/<owner>/<name>)")
+    return value
 
 
 HttpsUrl = Annotated[str, AfterValidator(_https_url)]
@@ -174,10 +181,7 @@ class EnginePin(_Pin):
     @field_validator("repo")
     @classmethod
     def _github_repository(cls, value: str) -> str:
-        parts = urlsplit(value)
-        if parts.netloc != _GITHUB or len(_url_path_segments(value)) != 2 or parts.query or parts.fragment:
-            raise ValueError(f"repo {value!r} is not a GitHub repository (https://{_GITHUB}/<owner>/<name>)")
-        return value
+        return _github_repository(value)
 
     @field_validator("torch")
     @classmethod
@@ -224,8 +228,68 @@ class EnginePin(_Pin):
         return dict(item.split("==", 1) for item in self.torch.split())
 
 
-def load_engine_pins(path: Path | None = None) -> dict[str, EnginePin]:
-    """Load and validate the engine pins, keyed by engine id. Raises `EnginePinError` on any problem."""
+class ReleaseArchive(_Pin):
+    """One asset of a GitHub release, pinned by the digest GitHub reports for it."""
+
+    url: HttpsUrl
+    sha256: Sha256
+    size: PositiveInt
+
+
+class ReleasePin(_Pin):
+    """An engine that ships as prebuilt binaries in a GitHub release (`kind: release`), e.g. llama.cpp (#16).
+
+    Provisioning downloads every archive, checks it against its digest and size, and unpacks all of them into one folder,
+    which must then hold `entry`. No Python environment: the engine's worker runs on the core's own interpreter.
+    """
+
+    kind: Literal["release"]
+    name: str = Field(min_length=1)
+    repo: HttpsUrl = Field(description="Upstream GitHub repository, https://github.com/<owner>/<name>")
+    release: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$", description="Release tag")
+    published_at: AwareDatetime
+    commit: str = Field(pattern=r"^[0-9a-f]{40}$", description="The commit the release was built from")
+    archives: list[ReleaseArchive] = Field(min_length=1, description="Windows x64 assets, unpacked into one folder in this order")
+    entry: FileName = Field(description="The program the worker runs, at the top of the unpacked folder")
+    min_driver: str = Field(pattern=r"^\d+(\.\d+)*$", description="Minimum NVIDIA driver branch")
+    licence: Licence
+
+    @field_validator("repo")
+    @classmethod
+    def _github_repository(cls, value: str) -> str:
+        return _github_repository(value)
+
+    @model_validator(mode="after")
+    def _assets_of_release(self) -> ReleasePin:
+        owner, name = _url_path_segments(self.repo)
+        prefix = f"https://{_GITHUB}/{owner}/{name}/releases/download/{self.release}/"
+        for archive in self.archives:
+            rest = archive.url.removeprefix(prefix)
+            if rest == archive.url or "/" in rest or not rest.endswith(".zip"):
+                raise ValueError(f"archive {archive.url!r} is not a zip asset of release {self.release} in {self.repo}")
+        names = [file_name_of(archive.url) for archive in self.archives]
+        if len(set(names)) != len(names):
+            raise ValueError("each archive is listed once")
+        return self
+
+    @property
+    def version(self) -> str:
+        return self.release
+
+
+def file_name_of(url: str) -> str:
+    """The last path segment of a URL."""
+    return _url_path_segments(url)[-1]
+
+
+AnyEnginePin = EnginePin | ReleasePin
+
+
+def load_engine_pins(path: Path | None = None) -> dict[str, AnyEnginePin]:
+    """Load and validate the engine pins, keyed by engine id. Raises `EnginePinError` on any problem.
+
+    An entry with `kind: release` is a `ReleasePin`; any other is Wan2GP's kind, `EnginePin`.
+    """
     path = DEFAULT_PATH if path is None else path
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -233,12 +297,13 @@ def load_engine_pins(path: Path | None = None) -> dict[str, EnginePin]:
         raise EnginePinError(f"Cannot read engine pins {path.name}: {exc}") from exc
     if not isinstance(data, dict) or not data:
         raise EnginePinError(f"{path.name} must map engine ids to engine pins")
-    pins: dict[str, EnginePin] = {}
+    pins: dict[str, AnyEnginePin] = {}
     for engine_id, entry in data.items():
         if not isinstance(engine_id, str) or not _ENGINE_ID.match(engine_id):
             raise EnginePinError(f"{path.name}: {engine_id!r} is not an engine id")
+        kind: type[EnginePin] | type[ReleasePin] = ReleasePin if isinstance(entry, dict) and entry.get("kind") == "release" else EnginePin
         try:
-            pins[engine_id] = EnginePin.model_validate(entry, context={"registry_dir": path.parent})
+            pins[engine_id] = kind.model_validate(entry, context={"registry_dir": path.parent})
         except ValidationError as exc:
             raise EnginePinError(f"Invalid engine pin {engine_id!r} in {path.name}: {exc}") from exc
     return pins

@@ -9,7 +9,7 @@ import re
 from importlib import metadata
 
 from cinewright.api.schemas import LicenseNotice, LicenseNotices
-from cinewright.core.engines import EnginePin, load_engine_pins
+from cinewright.core.engines import AnyEnginePin, load_engine_pins
 
 CINEWRIGHT_LICENSE_URL = "https://github.com/cinewright/cinewright/blob/main/LICENSE"
 
@@ -48,12 +48,12 @@ def dependency_notices() -> list[LicenseNotice]:
     return sorted(notices, key=lambda n: n.component.lower())
 
 
-def engine_notice(pin: EnginePin) -> LicenseNotice:
+def engine_notice(pin: AnyEnginePin) -> LicenseNotice:
     """The engine's licence and the disclosure its licence requires, verbatim from its pin."""
     return LicenseNotice(component=pin.name, license=pin.licence.name, url=pin.licence.url, notice=pin.licence.notice)
 
 
-def license_notices(pins: dict[str, EnginePin] | None = None) -> LicenseNotices:
+def license_notices(pins: dict[str, AnyEnginePin] | None = None) -> LicenseNotices:
     pins = load_engine_pins() if pins is None else pins
     return LicenseNotices(
         items=[
