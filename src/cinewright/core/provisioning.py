@@ -1,4 +1,7 @@
-"""Engine provisioning: install the pinned Wan2GP engine into its own environment on first start.
+"""Engine provisioning: install a pinned engine of the source-archive kind (`EnginePin`: Wan2GP, musubi-tuner) into its
+own environment on first start. The steps below name Wan2GP; another engine of the kind lies in
+`<data dir>/engines/<engine id>/`, its root holds the pin's `entry`, and it skips ffmpeg and the attention wheels
+when its pin lists none.
 
 Every download comes from `EnginePin` (`registry/engines.yaml`) and is checked before use:
 
@@ -63,6 +66,7 @@ log = logging.getLogger(__name__)
 
 ENGINE_ID = "wan2gp"
 ROOT_MARKER = "wgp.py"  # lies directly in the Wan2GP root
+LABEL = "WanGP"  # how messages name Wan2GP
 LOG_NAME = "provisioning.log"  # in <data dir>/logs: the output of uv and of the probe
 CHUNK = 1024 * 1024
 DOWNLOAD_TIMEOUT_S = 60.0
@@ -80,7 +84,7 @@ OPTIONAL_ATTEMPTS = 3  # downloads of an optional wheel per run: a network blip 
 OPTIONAL_RETRY_DELAY_S = 5.0
 OPTIONAL_WHEEL_MAX_BYTES = 1 << 30  # their pins carry no size; this bounds what a replaced asset can write before the hash check
 UV_MISSING = (
-    "No uv.exe lies in Cinewright's installation folder, so WanGP cannot be set up here (only the installed app brings it); "
+    "No uv.exe lies in Cinewright's installation folder, so {engine} cannot be set up here (only the installed app brings it); "
     "reinstall Cinewright if this is the installed app."
 )
 # Build backend of the lock's sdist-only entries, installed from the lock before them.
@@ -115,9 +119,9 @@ class Step:
     weight: float  # share of the whole run in the overall percentage
 
 
-STEPS = (
-    Step("Downloading WanGP", 10),
-    Step("Unpacking WanGP", 3),
+STEPS = (  # `{engine}` is the engine's label
+    Step("Downloading {engine}", 10),
+    Step("Unpacking {engine}", 3),
     Step("Downloading ffmpeg", 12),
     Step("Setting up Python", 5),
     Step("Installing packages", 65),
@@ -182,14 +186,15 @@ class EngineLayout:
     engines_dir: Path
     commit: str
     windows: bool = True
+    engine_id: str = ENGINE_ID
 
     @property
     def engine_dir(self) -> Path:
-        return self.engines_dir / ENGINE_ID
+        return self.engines_dir / self.engine_id
 
     @property
     def root(self) -> Path:
-        """The Wan2GP root, holding `wgp.py`."""
+        """The engine root, holding the pin's `entry` (Wan2GP: `wgp.py`)."""
         return self.engine_dir / self.commit
 
     @property
@@ -399,17 +404,20 @@ def _range_start(response: httpx.Response) -> int | None:
 # --------------------------------------------------------------------------- archives
 
 
-def _safe_parts(name: str) -> tuple[str, ...]:
+def _safe_parts(name: str, label: str = LABEL) -> tuple[str, ...]:
     parts = PurePosixPath(name).parts
     if not parts or "\\" in name or ":" in name or name.startswith("/") or any(part in ("", ".", "..") for part in parts):
         raise ProvisioningError(
-            "archive_invalid", f"The WanGP source archive contains the unsafe path {name!r}, so it was not unpacked.", retry=False
+            "archive_invalid", f"The {label} source archive contains the unsafe path {name!r}, so it was not unpacked.", retry=False
         )
     return parts
 
 
-def unpack_source(archive: Path, target: Path, cancelled: Callable[[], bool] = lambda: False) -> None:
-    """Unpack a GitHub source archive into `target` without its top folder; `wgp.py` must then lie in `target`.
+def unpack_source(
+    archive: Path, target: Path, cancelled: Callable[[], bool] = lambda: False, *, marker: str = ROOT_MARKER, label: str = LABEL
+) -> None:
+    """Unpack a GitHub source archive into `target` without its top folder; `marker` (Wan2GP: `wgp.py`, a relative path)
+    must then lie in `target`.
 
     The archive has passed its pin, so a failure here repeats on every retry and offers none.
     """
@@ -422,7 +430,7 @@ def unpack_source(archive: Path, target: Path, cancelled: Callable[[], bool] = l
             tops = {member.filename.split("/", 1)[0] for member in members}
             if len(tops) != 1:
                 raise ProvisioningError(
-                    "archive_invalid", "The WanGP source archive does not have one top folder, so it was not unpacked.", retry=False
+                    "archive_invalid", f"The {label} source archive does not have one top folder, so it was not unpacked.", retry=False
                 )
             prefix = tops.pop() + "/"
             for member in members:
@@ -430,12 +438,12 @@ def unpack_source(archive: Path, target: Path, cancelled: Callable[[], bool] = l
                     raise Cancelled
                 if not member.filename.startswith(prefix):
                     raise ProvisioningError(
-                        "archive_invalid", "The WanGP source archive does not have one top folder, so it was not unpacked.", retry=False
+                        "archive_invalid", f"The {label} source archive does not have one top folder, so it was not unpacked.", retry=False
                     )
                 relative = member.filename[len(prefix) :].rstrip("/")
                 if not relative:
                     continue
-                destination = target.joinpath(*_safe_parts(relative))
+                destination = target.joinpath(*_safe_parts(relative, label))
                 if member.is_dir():
                     destination.mkdir(parents=True, exist_ok=True)
                     continue
@@ -444,12 +452,12 @@ def unpack_source(archive: Path, target: Path, cancelled: Callable[[], bool] = l
                     shutil.copyfileobj(source, out, CHUNK)
     except zipfile.BadZipFile as exc:
         raise ProvisioningError(
-            "archive_invalid", f"The WanGP source archive is not a valid zip file ({exc}), so it was not unpacked.", retry=False
+            "archive_invalid", f"The {label} source archive is not a valid zip file ({exc}), so it was not unpacked.", retry=False
         ) from exc
-    if not (target / ROOT_MARKER).is_file():
+    if not target.joinpath(*PurePosixPath(marker).parts).is_file():
         raise ProvisioningError(
             "archive_invalid",
-            f"The WanGP source archive has no {ROOT_MARKER} in its top folder, so the engine is not installed.",
+            f"The {label} source archive has no {marker} in its top folder, so the engine is not installed.",
             retry=False,
         )
 
@@ -610,7 +618,8 @@ def _pump(stream: IO[bytes], log_file: IO[str], tail: deque[str]) -> None:
 
 
 class EngineProvisioner:
-    """The state machine `not_installed` -> `provisioning` -> `ready` / `failed` of one engine (Wan2GP).
+    """The state machine `not_installed` -> `provisioning` -> `ready` / `failed` of one engine of the source-archive kind
+    (Wan2GP by default; `engine_id` and `label` name another, such as musubi-tuner).
 
     `start()` runs provisioning in a background thread; `on_change` receives every new state and progress step.
     """
@@ -628,16 +637,25 @@ class EngineProvisioner:
         environ: Mapping[str, str] | None = None,
         clock: Clock = utcnow,
         driver: Callable[[], str | None] | None = None,
+        engine_id: str = ENGINE_ID,
+        label: str = LABEL,
     ) -> None:
         self.pin = pin
-        self.engine_id = ENGINE_ID
+        self.engine_id = engine_id
+        self.label = label
         self.name = pin.name
         self.notice: str | None = pin.licence.notice
         self.paths = paths
         self.uv = uv
         self.platform = platform
         # Absolute paths: the record hands them to the worker, which compares them with its own.
-        self.layout = EngineLayout(paths.engines_dir.resolve(), pin.commit, windows=platform == "win32")
+        self.layout = EngineLayout(paths.engines_dir.resolve(), pin.commit, windows=platform == "win32", engine_id=engine_id)
+        # The steps this pin needs: no ffmpeg step without an ffmpeg pin, no attention step without optional wheels.
+        self._steps = tuple(
+            step
+            for step in range(len(STEPS))
+            if not (step == FFMPEG and pin.ffmpeg is None) and not (step == ATTENTION and not pin.optional_wheels)
+        )
         self.lock = lock if lock is not None else REGISTRY_DIR / pin.lock
         self.on_change: Callable[[ProvisioningStatus], None] | None = None
         # The local NVIDIA driver version when the engine can run on it, else None (the core sets it): the probe's
@@ -695,11 +713,11 @@ class EngineProvisioner:
         record = self._read_record() if self.status().state == "ready" and self.installed() else None
         if record is None:
             return None
-        return WorkerLaunch(python=Path(record["python"]), engine=ENGINE_ID, engine_root=Path(record["root"]))
+        return WorkerLaunch(python=Path(record["python"]), engine=self.engine_id, engine_root=Path(record["root"]))
 
     def ffmpeg(self) -> Path | None:
-        """The pinned ffmpeg in the Wan2GP root, once the engine is ready; None otherwise."""
-        if self.status().state != "ready":
+        """The pinned ffmpeg in the engine root, once the engine is ready and if its pin has one; None otherwise."""
+        if self.status().state != "ready" or self.pin.ffmpeg is None:
             return None
         path = self.layout.ffmpeg_dir / ("ffmpeg.exe" if self.layout.windows else "ffmpeg")
         return path if path.is_file() else None
@@ -716,10 +734,10 @@ class EngineProvisioner:
         if self.platform != "win32":
             return SetupError(
                 code="unsupported_platform",
-                message="WanGP setup supports only Windows so far (its pins cover win_amd64), so the engine is not installed here.",
+                message=f"{self.label} setup supports only Windows so far (its pins cover win_amd64), so the engine is not installed here.",
             )
         if self.uv is None or not self.uv.is_file():
-            return SetupError(code="uv_missing", message=UV_MISSING)
+            return SetupError(code="uv_missing", message=UV_MISSING.format(engine=self.label))
         return None
 
     def fingerprint(self) -> str:
@@ -733,7 +751,7 @@ class EngineProvisioner:
                 "torch": pin.torch,
                 "torch_index": pin.torch_index,
                 "lock_sha256": _file_sha256(self.lock).hexdigest(),
-                "ffmpeg": pin.ffmpeg.model_dump(mode="json"),
+                "ffmpeg": pin.ffmpeg.model_dump(mode="json") if pin.ffmpeg is not None else None,
                 "optional_wheels": {name: wheel.model_dump(mode="json") for name, wheel in pin.optional_wheels.items()},
             }
             self._fingerprint = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
@@ -746,7 +764,7 @@ class EngineProvisioner:
         if record is None:
             return False
         expected = {
-            "engine": ENGINE_ID,
+            "engine": self.engine_id,
             "commit": self.pin.commit,
             "pin": self.fingerprint(),
             "root": str(layout.root),
@@ -754,9 +772,10 @@ class EngineProvisioner:
         }
         if any(record.get(key) != value for key, value in expected.items()):
             return False
-        if not (layout.root / ROOT_MARKER).is_file() or not layout.python.is_file():
+        if not layout.root.joinpath(*PurePosixPath(self.pin.entry).parts).is_file() or not layout.python.is_file():
             return False
-        for name, pinned in self.pin.ffmpeg.win_amd64.files.items():
+        ffmpeg = self.pin.ffmpeg.win_amd64.files if self.pin.ffmpeg is not None else {}
+        for name, pinned in ffmpeg.items():
             path = layout.ffmpeg_dir / name
             if not path.is_file() or path.stat().st_size != pinned.size:
                 return False
@@ -824,9 +843,17 @@ class EngineProvisioner:
         return self._cancel.is_set()
 
     def _progress(self, step: int, fraction: float) -> Progress:
-        total = sum(s.weight for s in STEPS)
-        done = sum(s.weight for s in STEPS[:step]) + STEPS[step].weight * min(max(fraction, 0.0), 1.0)
-        return Progress(phase=STEPS[step].phase, step=step + 1, total_steps=len(STEPS), percent=round(100 * done / total, 1))
+        """Progress at `step` (an index of `STEPS`), counted over the steps this pin needs."""
+        steps = self._steps
+        position = steps.index(step)
+        total = sum(STEPS[s].weight for s in steps)
+        done = sum(STEPS[s].weight for s in steps[:position]) + STEPS[step].weight * min(max(fraction, 0.0), 1.0)
+        return Progress(
+            phase=STEPS[step].phase.format(engine=self.label),
+            step=position + 1,
+            total_steps=len(steps),
+            percent=round(100 * done / total, 1),
+        )
 
     def _report(self, step: int, fraction: float = 0.0) -> None:
         if self._cancel.is_set():
@@ -857,10 +884,12 @@ class EngineProvisioner:
             self._finish(ProvisioningStatus("failed", error=SetupError(code="io_error", message=message, action="retry")))
         except Exception:  # noqa: BLE001 - any failure is reported in the Setup view
             log.exception("Engine provisioning failed")
-            message = "WanGP setup stopped with an unexpected error (details in logs/cinewright.log), so the engine is not installed."
+            message = (
+                f"{self.label} setup stopped with an unexpected error (details in logs/cinewright.log), so the engine is not installed."
+            )
             self._finish(ProvisioningStatus("failed", error=SetupError(code="provisioning_failed", message=message, action="retry")))
         else:
-            log.info("WanGP %s is provisioned in %s.", self.pin.commit, self.layout.root)
+            log.info("%s %s is provisioned in %s.", self.label, self.pin.commit, self.layout.root)
             self._finish(ProvisioningStatus("ready", version=self.pin.commit))
 
     def _run_optional(self) -> None:
@@ -871,7 +900,7 @@ class EngineProvisioner:
         except Cancelled:
             log.info("Trying the optional attention wheels again stopped; the next start tries again.")
         except Exception:  # noqa: BLE001 - the engine stays ready with the attention mode it has
-            log.exception("Trying the optional attention wheels again failed; WanGP keeps its attention mode")
+            log.exception("Trying the optional attention wheels again failed; %s keeps its attention mode", self.label)
         self._finish(ProvisioningStatus("ready", version=self.pin.commit))
 
     # ------------------------------------------------------------------ steps
@@ -884,29 +913,36 @@ class EngineProvisioner:
 
         self._report(ARCHIVE)
         archive = self._download(
-            ARCHIVE, pin.archive_url, layout.downloads / f"{ENGINE_ID}-{pin.commit}.zip", pin.archive_sha256, pin.archive_size, "WanGP"
+            ARCHIVE,
+            pin.archive_url,
+            layout.downloads / f"{self.engine_id}-{pin.commit}.zip",
+            pin.archive_sha256,
+            pin.archive_size,
+            self.label,
         )
 
         self._report(UNPACK)
-        unpack_source(archive, layout.staging, self._cancelled)
+        unpack_source(archive, layout.staging, self._cancelled, marker=pin.entry, label=self.label)
         if layout.root.exists():
             shutil.rmtree(layout.root)
         os.replace(layout.staging, layout.root)
 
-        self._report(FFMPEG)
-        build = pin.ffmpeg.win_amd64
-        ffmpeg = self._download(FFMPEG, build.url, layout.downloads / file_name(build.url), build.sha256, build.size, "ffmpeg")
-        place_ffmpeg(ffmpeg, build, layout.ffmpeg_dir)
+        if pin.ffmpeg is not None:
+            self._report(FFMPEG)
+            build = pin.ffmpeg.win_amd64
+            ffmpeg = self._download(FFMPEG, build.url, layout.downloads / file_name(build.url), build.sha256, build.size, "ffmpeg")
+            place_ffmpeg(ffmpeg, build, layout.ffmpeg_dir)
 
         self._report(PYTHON)
         self._uv(
             ["venv", "--clear", "--managed-python", "--python", pin.python, str(layout.env)],
             "python_failed",
-            f"uv could not set up Python {pin.python} for WanGP",
+            f"uv could not set up Python {pin.python} for {self.label}",
         )
         if not layout.python.is_file():
             raise ProvisioningError(
-                "python_failed", f"uv did not create the Python {pin.python} environment of WanGP, so the engine is not installed."
+                "python_failed",
+                f"uv did not create the Python {pin.python} environment of {self.label}, so the engine is not installed.",
             )
 
         self._report(PACKAGES)
@@ -918,7 +954,7 @@ class EngineProvisioner:
             self._uv(
                 ["pip", "install", "--python", python, "--require-hashes", "--no-deps", "--no-index", "-r", str(requirements)],
                 "install_failed",
-                "Installing the build tools of WanGP's packages failed",
+                f"Installing the build tools of {self.label}'s packages failed",
             )
             isolation = ["--no-build-isolation"]
         self._uv(
@@ -936,10 +972,11 @@ class EngineProvisioner:
                 str(self.lock),
             ],
             "install_failed",
-            "Installing WanGP's Python packages failed",
+            f"Installing {self.label}'s Python packages failed",
         )
 
-        self._report(ATTENTION)
+        if ATTENTION in self._steps:
+            self._report(ATTENTION)
         attention, wheels = self._attention(python)
         self._write_record(attention, wheels)
 
@@ -961,7 +998,7 @@ class EngineProvisioner:
 
     def _uv(self, args: list[str], code: str, what: str) -> None:
         if self.uv is None:
-            raise ProvisioningError("uv_missing", UV_MISSING, retry=False)
+            raise ProvisioningError("uv_missing", UV_MISSING.format(engine=self.label), retry=False)
         try:
             result = self._runner([str(self.uv), *args], uv_environment(self._environ, self.layout), self._cancelled)
         except StartFailed as exc:
@@ -974,7 +1011,7 @@ class EngineProvisioner:
         if "hash mismatch" in result.output.lower():
             raise ProvisioningError(
                 "hash_mismatch",
-                "A downloaded package of WanGP's environment did not match its pinned SHA-256, so it was refused and the engine "
+                f"A downloaded package of {self.label}'s environment did not match its pinned SHA-256, so it was refused and the engine "
                 "is not installed.",
             )
         raise ProvisioningError(
@@ -1014,7 +1051,7 @@ class EngineProvisioner:
             log.warning("The attention probe did not start: %s.", exc)
             probe = RunResult(-1, "")
         mode = parse_probe(probe.output) if probe.returncode == 0 else DEFAULT_ATTENTION
-        log.info("Attention probe: %s.", mode if mode != DEFAULT_ATTENTION else "SageAttention does not work here, WanGP uses sdpa")
+        log.info("Attention probe: %s.", mode if mode != DEFAULT_ATTENTION else f"SageAttention does not work here, {self.label} uses sdpa")
         return mode, results
 
     def _fetch_optional(self, name: str, url: str, sha256: str, attempts: int) -> Path:
@@ -1040,7 +1077,7 @@ class EngineProvisioner:
     def _write_record(self, attention: str, wheels: dict[str, str]) -> None:
         layout = self.layout
         record = {
-            "engine": ENGINE_ID,
+            "engine": self.engine_id,
             "commit": self.pin.commit,
             "pin": self.fingerprint(),
             "root": str(layout.root),

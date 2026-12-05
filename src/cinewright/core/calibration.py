@@ -143,10 +143,13 @@ def plan_benchmarks(registry: Registry, installed: set[tuple[str, str]], served:
                 continue
             label = f"{model.name} {quant.id}"
             capability = next((c for c in BENCHMARK_CAPABILITIES if c in model.capabilities), None)
-            bindings = [b for b in model.engines if b.quant == quant.id]
+            # Only bindings that serve the benchmarked capability: a training-only quantization (#15) is not benchmarked.
+            bindings = [b for b in model.engines if b.quant == quant.id and (capability is None or b.serves(capability))]
             binding = next((b for b in bindings if (b.engine, b.model_type) in served), None)
             if capability is None:
                 skipped.append(f"{label} offers no capability a benchmark measures ({', '.join(BENCHMARK_CAPABILITIES)}).")
+            elif not bindings:
+                skipped.append(f"{label} is only for LoRA training, so it was not benchmarked.")
             elif binding is None:
                 skipped.append(f"No worker on this computer serves {label} yet, so it was not benchmarked.")
             else:

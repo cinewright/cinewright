@@ -96,6 +96,13 @@ def _build_wan2gp(root: str | None, data_dir: str) -> EngineAdapter:
     return Wan2GPAdapter(root=root, data_dir=data_dir)
 
 
+def _build_musubi(root: str | None, data_dir: str) -> EngineAdapter:
+    from cinewright_worker.engines.musubi import MusubiAdapter
+
+    assert root is not None  # needs_root
+    return MusubiAdapter(root=root, data_dir=data_dir)
+
+
 def _build_mock(_root: str | None, _data_dir: str) -> EngineAdapter:
     from cinewright_worker.engines.mock import MockAdapter
 
@@ -105,5 +112,6 @@ def _build_mock(_root: str | None, _data_dir: str) -> EngineAdapter:
 
 ADAPTERS: dict[str, AdapterSpec] = {
     "wan2gp": AdapterSpec(_build_wan2gp, needs_root=True, description="WanGP (Wan2GP), from the folder of its checkout"),
+    "musubi_tuner": AdapterSpec(_build_musubi, needs_root=True, description="musubi-tuner (LoRA training), from its checkout"),
     "mock": AdapterSpec(_build_mock, description="no GPU; stands in for wan2gp in tests and development"),
 }

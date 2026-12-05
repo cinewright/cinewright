@@ -158,7 +158,8 @@ def _normalise(name: str) -> str:
 
 
 class EnginePin(_Pin):
-    """One engine: source archive, Python environment (with its lock), ffmpeg, optional wheels, driver and licence."""
+    """One engine from a GitHub source archive: the archive, its Python environment (with its lock), optionally ffmpeg and
+    attention wheels, driver and licence. Wan2GP and musubi-tuner (#15) are of this kind."""
 
     name: str = Field(min_length=1)
     repo: HttpsUrl = Field(description="Upstream GitHub repository, https://github.com/<owner>/<name>")
@@ -171,8 +172,9 @@ class EnginePin(_Pin):
     torch: str = Field(description="`torch==X torchvision==Y torchaudio==Z`, installed from `torch_index`")
     torch_index: HttpsUrl
     requirements: RelativePath = Field(description="Path inside the engine checkout")
+    entry: RelativePath = Field(description="File that must lie at this path in the unpacked checkout, e.g. `wgp.py`")
     lock: RelativePath = Field(description="Hash-locked environment (PEP 751), relative to the directory of engines.yaml")
-    ffmpeg: FfmpegPins
+    ffmpeg: FfmpegPins | None = Field(default=None, description="ffmpeg the engine needs in its checkout; null when it needs none")
     optional_wheels: dict[str, PinnedWheel] = Field(default_factory=dict)
     min_driver: str = Field(pattern=r"^\d+(\.\d+)*$", description="Minimum NVIDIA driver branch")
     verified: Verification
@@ -288,7 +290,7 @@ AnyEnginePin = EnginePin | ReleasePin
 def load_engine_pins(path: Path | None = None) -> dict[str, AnyEnginePin]:
     """Load and validate the engine pins, keyed by engine id. Raises `EnginePinError` on any problem.
 
-    An entry with `kind: release` is a `ReleasePin`; any other is Wan2GP's kind, `EnginePin`.
+    An entry with `kind: release` is a `ReleasePin`; any other is a source archive with a Python environment, `EnginePin`.
     """
     path = DEFAULT_PATH if path is None else path
     try:

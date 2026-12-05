@@ -12,7 +12,10 @@ family: FLUX.2 Klein 4B
 # text_to_image, and editing: the Wan2GP adapter passes the i2i input image as the first reference image
 # (`image_refs`, mode "KI": the main subject or scene, which the edit keeps) and the prompt as the instruction.
 # Inpainting, several reference images and control images are not mapped.
-capabilities: [t2i, i2i]
+#
+# lora_training (#15): musubi-tuner trains a cast entry's LoRA on the undistilled base model (quantization `base`, bound to
+# musubi-tuner only), and WanGP applies it to the distilled model at generation (checked on the reference PC, 2026-12-05).
+capabilities: [t2i, i2i, lora_training]
 limits:
   # Wan2GP resolution choices for a 1920x1088 pixel budget, VAE block size 16, 4K presets off (as for Z-Image).
   resolutions: [
@@ -50,6 +53,23 @@ quantizations:
         url: https://huggingface.co/DeepBeepMeep/Flux2/resolve/05915f948591ad870175c95958de0b411ad5aacc/flux-2-klein-4b_quanto_bf16_int8.safetensors
         sha256: 3c4090e193ffafc6db33ebb1b37a06cde0e7d65ef92236518b09f8d4c611b060
         size_bytes: 4072546826
+  # For LoRA training only (#15): the undistilled FLUX.2 Klein base 4B (black-forest-labs/FLUX.2-klein-base-4B,
+  # apache-2.0, not gated; hash and size from its LFS pointer at the revision in the URL, read on 2026-12-05 and equal
+  # to the download on the reference PC), plus the unquantized Qwen3 text encoder at the path of the shared component's
+  # bf16 variant: musubi-tuner refuses quanto int8 weights, so training needs it whatever the host's text encoder
+  # variant is (one file in the store either way).
+  - id: base
+    format: safetensors
+    files:
+      - name: flux-2-klein-base-4b.safetensors
+        url: https://huggingface.co/black-forest-labs/FLUX.2-klein-base-4B/resolve/a3b4f4849157f664bdbc776fd7453c2783562f4d/flux-2-klein-base-4b.safetensors
+        sha256: 9c5fed22b76baea749d88fc2abe3ad53245e7b21a0d353a762665eea00043b92
+        size_bytes: 7751105712
+      - name: qwen3_bf16.safetensors
+        subfolder: Qwen3/
+        url: https://huggingface.co/DeepBeepMeep/Z-Image/resolve/86cb9e4af782847d992630c1f3a1e786a76df4fd/Qwen3/qwen3_bf16.safetensors
+        sha256: d8d374a286525c8afc1854bdd80f45c6820720179b439c603f0b382ae85cc759
+        size_bytes: 8044986509
 requires: [flux2-klein-qwen3, flux2-vae]
 prompt_dialect:
   style: natural
@@ -73,5 +93,16 @@ source:
 engines:
   - {engine: wan2gp, model_type: flux2_klein_4b, quant: bf16}
   - {engine: wan2gp, model_type: flux2_klein_4b, quant: int8}
+  # musubi-tuner's trainer of the base model (cinewright_worker.engines.musubi.TRAINERS).
+  - {engine: musubi_tuner, model_type: flux2_klein_base_4b, quant: base, capabilities: [lora_training]}
 # Wan2GP LoRA folder of these model types: the Flux family handler's get_lora_dir at the pinned commit.
 lora_dir: flux2_klein_4b
+# LoRA training (#15), with musubi-tuner's FLUX.2 settings as checked on the reference PC: 300 steps at 1024x1024 and rank
+# 16 took about 13 minutes on an RTX 5080 (9.9 GB peak VRAM).
+training:
+  resolution: 1024x1024
+  steps: 300
+  max_steps: 2000
+  rank: 16
+  min_images: 4
+  weight: 1.0
