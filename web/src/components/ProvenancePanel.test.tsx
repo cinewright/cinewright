@@ -82,7 +82,7 @@ describe('ProvenancePanel', () => {
     const parents = cell('Made from');
     expect(within(parents).getByTitle(`sha256:${PARENT_1}`).textContent).toBe('sha256:44444444…4444dddd');
     // Each parent links into the Library and names its role; a parent of an earlier release has no role.
-    expect(within(parents).getByRole('link', { name: 'Start image' }).getAttribute('href')).toBe(`#/library/${PARENT_1}`);
+    expect(within(parents).getByRole('link', { name: 'Start frame' }).getAttribute('href')).toBe(`#/library/${PARENT_1}`);
     expect(within(parents).getByRole('link', { name: 'Input' }).getAttribute('href')).toBe(`#/library/${PARENT_2}`);
     await click(within(parents).getByRole('button', { name: 'Copy parent hash 2 of 2' }));
     await click(within(parents).getByRole('button', { name: 'Copy parent hash 1 of 2' }));

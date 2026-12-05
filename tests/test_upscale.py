@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import httpx
 import pytest
-from conftest import API, PNG, TEST_INSTALLED, TEST_MODELS, assert_problem, fake_detect, mark_installed
+from conftest import API, PNG, TEST_INSTALLED, TEST_MODELS, assert_problem, fake_detect, mark_installed, stage
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from test_core_router import request, run, worker
@@ -14,6 +14,7 @@ from test_recipe_runs import complete, lease
 from cinewright.api.schemas import (
     Capability,
     ClientKind,
+    DataClass,
     EngineBinding,
     JobRequest,
     Limits,
@@ -129,6 +130,8 @@ def test_an_upscaler_offers_nothing_else():
     assert plan.reasons == ["feasibility: test-upscaler does not offer t2i"]
 
 
+MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 32
+
 # ---------------------------------------------------------------------- jobs
 
 
@@ -171,6 +174,20 @@ def test_an_upscale_job_sends_its_input_and_scale_and_records_them(upscale_core,
     provenance = upscale_core.get_asset(made).provenance
     assert [(parent.sha256, parent.role) for parent in provenance.parents] == [(source, "start")]
     assert (provenance.params.scale, provenance.params.resolution, provenance.params.quality) == (4.0, None, None)
+
+
+def test_an_upscale_of_a_clip_sends_the_clip_itself_not_its_last_frame(upscale_core):
+    def no_frames(*_args, **_kwargs):
+        raise AssertionError("an upscale makes no last frame")
+
+    upscale_core._frame_maker = no_frames
+    registration = WorkerRegistration(host_id="local", engine="wan2gp", models=["test_up"], health={"state": "ready"})
+    worker_id = upscale_core.register_worker(registration, upscale_core.enrollment_token).worker_id
+    source = upscale_core.add_asset(stage(upscale_core, MP4), "video/mp4", DataClass.PRIVATE).sha256
+    body = {"capability": "upscale", "prompt": "upscale", "inputs": [{"sha256": source, "role": "start"}]}
+    upscale_core.submit_job(JobRequest.model_validate(body), ClientKind.UI, None)
+    leased = lease(upscale_core, worker_id)
+    assert [(item.sha256, item.media_type) for item in leased.inputs] == [(source, "video/mp4")]
 
 
 @pytest.mark.parametrize(

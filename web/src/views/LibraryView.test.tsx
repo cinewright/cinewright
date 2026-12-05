@@ -169,6 +169,14 @@ describe('LibraryView', () => {
     expect(await screen.findByRole('button', { name: 'Favourite', pressed: true })).toBeTruthy();
   });
 
+  it('offers Extend for a clip, which opens Create with the clip as the start', async () => {
+    renderAt(`#/library/${LINKED_SHA}`);
+    const detail = await screen.findByRole('complementary', { name: 'Selected asset' });
+    const extend = await within(detail).findByRole('link', { name: 'Extend' });
+    expect(extend.getAttribute('href')).toBe(`#/create/video?extend=${LINKED_SHA}`);
+    expect(within(detail).queryByRole('link', { name: 'Animate' })).toBeNull();
+  });
+
   it("copies the selected asset's full hash with the icon beside it", async () => {
     const writes = stubClipboard();
     renderAt(`#/library/${LINKED_SHA}`);

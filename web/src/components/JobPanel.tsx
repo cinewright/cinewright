@@ -2,6 +2,7 @@
 // place of the last preview, and a link that opens each output in the Library (#/library/<sha256>) once the job
 // succeeded.
 
+import { FastForward } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
@@ -284,7 +285,16 @@ function useResult(sha256: string | null) {
   return { result, settle };
 }
 
-export function JobPanel({ job, onAlternative }: { job: TrackedJob; onAlternative?: (alternative: Alternative) => void }) {
+/** `onExtend`: continue a finished clip from its last frame (#148); offered for a video result. */
+export function JobPanel({
+  job,
+  onAlternative,
+  onExtend,
+}: {
+  job: TrackedJob;
+  onAlternative?: (alternative: Alternative) => void;
+  onExtend?: (clip: Asset) => void;
+}) {
   const terminal = TERMINAL.has(job.state);
   const value = job.state === 'succeeded' ? 100 : Math.round(job.progress?.percent ?? 0);
   const label = stateLabel(job);
@@ -360,6 +370,14 @@ export function JobPanel({ job, onAlternative }: { job: TrackedJob; onAlternativ
         ))}
         <a href="#/queue">Open queue</a>
       </p>
+      {onExtend && asset?.media_type.startsWith('video/') ? (
+        <div>
+          <button type="button" className="cw-btn cw-btn--secondary cw-btn--sm" onClick={() => onExtend(asset)}>
+            <FastForward strokeWidth={1.5} aria-hidden="true" />
+            Extend
+          </button>
+        </div>
+      ) : null}
     </section>
   );
 }
