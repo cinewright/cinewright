@@ -280,7 +280,9 @@ def _input_settings(job: EngineJob) -> dict[str, Any]:
             raise EngineError("unsupported_input", "An i2i job takes no cast reference images, only the image to edit.")
         if len(images) != 1:
             raise EngineError("unsupported_input", "An i2i job takes exactly one image, the one to edit.")
-        return {"image_refs": images, "video_prompt_type": EDIT_REFERENCE_MODE}
+        # No background removal of the image to edit: Wan2GP would load rembg's u2net model for it, which Cinewright
+        # does not install (Qwen Image Edit's definition, unlike FLUX.2 Klein's, leaves removal on at the pin).
+        return {"image_refs": images, "video_prompt_type": EDIT_REFERENCE_MODE, "remove_background_images_ref": 0}
     if _image_job(job):
         if images:
             raise EngineError("unsupported_input", "A t2i job takes no input image.")
