@@ -20,8 +20,8 @@ from test_e2e_mock import JOB_TIMEOUT_S, LiveCore, agent_token, mcp_http
 from test_e2e_mock import live_core as live_core  # noqa: PLC0414 - the fixture, used by name
 
 from cinewright.api.schemas import Job, JobState, Provenance
-from cinewright_worker.__main__ import MOCK_STAND_IN_MODELS
 from cinewright_worker.client import WorkerClient
+from cinewright_worker.engines import MOCK_STAND_IN_MODELS
 from cinewright_worker.engines.mock import MockAdapter
 from cinewright_worker.loop import WorkerLoop
 

@@ -38,8 +38,8 @@ from cinewright.app import create_app
 from cinewright.config import Config
 from cinewright.core.modelstore import plan_files
 from cinewright.core.registry import Registry
-from cinewright_worker.__main__ import MOCK_STAND_IN_MODELS
 from cinewright_worker.client import WorkerClient
+from cinewright_worker.engines import MOCK_STAND_IN_MODELS
 from cinewright_worker.engines.mock import MockAdapter, render_png
 from cinewright_worker.loop import WorkerLoop
 

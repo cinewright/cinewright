@@ -1243,7 +1243,9 @@
         "additionalProperties": false,
         "properties": {
           "engine": {
-            "const": "wan2gp",
+            "description": "Engine id, a key of the engine pins (e.g. `wan2gp`); a model may name several engines, one binding each",
+            "maxLength": 64,
+            "pattern": "^[a-z][a-z0-9_]*$",
             "title": "Engine",
             "type": "string"
           },
