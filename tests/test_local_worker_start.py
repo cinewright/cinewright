@@ -161,7 +161,7 @@ def provision(setup: Setup) -> dict:
 
 
 def record_launch(record: dict) -> WorkerLaunch:
-    return WorkerLaunch(python=Path(record["python"]), engine="wan2gp", wan2gp_root=Path(record["root"]))
+    return WorkerLaunch(python=Path(record["python"]), engine="wan2gp", engine_root=Path(record["root"]))
 
 
 @pytest.fixture
@@ -193,12 +193,12 @@ def test_the_launch_comes_from_the_record_and_the_worker_finds_its_attention_mod
     record = read_provisioning_record(str(setup.paths.root))
     launch = provisioner.worker_launch()
     assert launch == record_launch(record)
-    assert launch.worker_args() == ["--engine", "wan2gp", "--wan2gp-root", record["root"], "--stop-on-stdin-eof"]
+    assert launch.worker_args() == ["--engine", "wan2gp", "--engine-root", record["root"], "--stop-on-stdin-eof"]
 
     # The worker the launch starts reads the attention mode from the same record, as its root matches.
     record_path = setup.engine_dir / "provisioning.json"
     record_path.write_text(record_path.read_text(encoding="utf-8").replace('"attention": "sdpa"', '"attention": "sage2"'), "utf-8")
-    adapter = Wan2GPAdapter(root=str(launch.wan2gp_root), data_dir=str(setup.paths.root))
+    adapter = Wan2GPAdapter(root=str(launch.engine_root), data_dir=str(setup.paths.root))
     assert adapter._cli_args == ("--attention", "sage2", "--offline", "--vram-allocator", "default")
 
     (setup.root / "wgp.py").unlink()  # the installation is gone: no launch
@@ -217,7 +217,7 @@ def test_a_start_with_a_ready_record_starts_the_worker_and_shutdown_stops_it(set
         assert installed.workers.states == ["ready"]
         assert installed.core.supervisor is installed.workers.supervisors[0]
         tree = installed.workers.trees()
-        assert any(record["root"] in process.cmdline() for process in tree)  # --wan2gp-root of the record
+        assert any(record["root"] in process.cmdline() for process in tree)  # --engine-root of the record
         assert (len(setup.server.requests), len(setup.runner.calls)) == (requests, runs)  # nothing downloaded or installed
 
         shutdown()
