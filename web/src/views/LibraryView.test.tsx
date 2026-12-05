@@ -98,6 +98,8 @@ function derived(parents: string[]): Asset {
   return { ...base, ...image, provenance: { ...base.provenance, asset: image, parents: parents.map((sha256) => ({ sha256, role: 'start' as const })) } };
 }
 
+/** The paths of the asset requests, without the capabilities the Upscale action reads. */
+const assetPaths = (calls: ApiCall[]) => calls.map((call) => call.path).filter((path) => path.startsWith('/api/v1/assets'));
 const deletes = (calls: ApiCall[]) => calls.filter((call) => call.method === 'DELETE').map(callSummary);
 
 let load: MockInstance<() => void>;
@@ -195,7 +197,7 @@ describe('LibraryView', () => {
     expect(within(screen.getByRole('button', { pressed: true })).getByText('2026-11-24T12:00:00Z')).toBeTruthy();
     // Earlier records have no parameters.
     expect(provenance('Parameters')).toBe('–');
-    expect(calls.map((call) => call.path)).toStrictEqual(['/api/v1/assets']);
+    expect(assetPaths(calls)).toStrictEqual(['/api/v1/assets']);
   });
 
   it('builds no request from a link that is not an asset id', async () => {
@@ -203,7 +205,7 @@ describe('LibraryView', () => {
 
     expect((await screen.findByRole('alert')).textContent).toContain('The link names no asset; an asset id is 64 lowercase hex characters.');
     await screen.findByText('Select an asset to see its provenance.');
-    expect(calls.map((call) => call.path)).toStrictEqual(['/api/v1/assets']);
+    expect(assetPaths(calls)).toStrictEqual(['/api/v1/assets']);
   });
 
   it('says so when the linked asset does not exist', async () => {
@@ -510,7 +512,8 @@ describe('LibraryView', () => {
 
     // The parent the core no longer has (404) is marked; the one in the list is not looked up.
     await waitFor(() => expect(provenance('Made from')).toBe(`${shortHash(GONE_SHA)} (deleted) · ${shortHash(OLD_SHA)}`));
-    expect(calls.filter((call) => call.method === 'GET').map((call) => call.path)).toStrictEqual(['/api/v1/assets', `/api/v1/assets/${GONE_SHA}`]);
+    const assetReads = calls.filter((call) => call.method === 'GET' && call.path.startsWith('/api/v1/assets'));
+    expect(assetReads.map((call) => call.path)).toStrictEqual(['/api/v1/assets', `/api/v1/assets/${GONE_SHA}`]);
 
     // A parent deleted here is marked without asking the core.
     fireEvent.click(card('2026-11-24T12:00:00Z'));
@@ -535,5 +538,60 @@ describe('LibraryView', () => {
     await new Promise((resolve) => window.setTimeout(resolve, 0)); // the failed lookup has been handled
     expect(provenance('Made from')).toBe(shortHash(GONE_SHA));
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  describe('Upscale (#147)', () => {
+    const upscaler = (modelId: string, scales: number[]) => ({
+      capability: 'upscale',
+      model_id: modelId,
+      model_name: modelId,
+      quant: 'bf16',
+      limits: { max_frames: 1, min_fps: 1, max_fps: 1, max_resolution: '7680x4320', resolutions: [], scales },
+      status: null,
+      hosts: ['local'],
+      sound: false,
+      end_frame: false,
+    });
+
+    it('offers no Upscale action without an upscaler in the registry', async () => {
+      renderAt(`#/library/${NEW_SHA}`, { 'GET /api/v1/capabilities': () => ({ items: [] }) });
+      await screen.findByRole('button', { name: 'Delete' });
+      expect(screen.queryByRole('button', { name: 'Upscale' })).toBeNull();
+    });
+
+    it('queues an upscale job with the factor chosen from what the upscalers offer', async () => {
+      const calls = renderAt(`#/library/${NEW_SHA}`, {
+        'GET /api/v1/capabilities': () => ({ items: [upscaler('seedvr2-3b', [1, 2, 3]), upscaler('relayvsr', [2, 4])] }),
+        'POST /api/v1/jobs': () => ({ id: 'job-up' }),
+      });
+
+      const select = await screen.findByRole('combobox', { name: 'Upscale factor' });
+      expect([...select.querySelectorAll('option')].map((option) => option.textContent)).toStrictEqual(['x2', 'x3', 'x4']);
+      expect((select as HTMLSelectElement).value).toBe('2');
+      fireEvent.change(select, { target: { value: '4' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Upscale' }));
+
+      await screen.findByText(/Upscale x4 queued/);
+      expect(calls.filter((call) => call.method === 'POST').map((call) => call.body)).toStrictEqual([
+        { capability: 'upscale', prompt: 'Upscale x4', inputs: [{ sha256: NEW_SHA, role: 'start' }], params: { scale: 4 },
+          data_class: 'private',
+          quality: 'balanced',
+          priority: 'interactive',
+          count: 1,
+          candidates: 1,
+        },
+      ]);
+    });
+
+    it('shows why the core refused the upscale', async () => {
+      renderAt(`#/library/${NEW_SHA}`, {
+        'GET /api/v1/capabilities': () => ({ items: [upscaler('seedvr2-3b', [1, 2])] }),
+        'POST /api/v1/jobs': () => new ProblemAnswer(422, 'No model can run this job', 'seedvr2-3b is not installed'),
+      });
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Upscale' }));
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toContain('Could not upscale');
+    });
   });
 });

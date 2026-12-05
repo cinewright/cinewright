@@ -68,6 +68,9 @@ _STATUS_RANK = {CalibrationStatus.RUNS: 0, CalibrationStatus.SLOW: 1, None: 2}
 # Jobs that return one still image. Wan2GP's image mode renders the model's shortest clip and keeps its first frame, so
 # frames, fps and duration do not apply: neither the limit checks nor provenance (`core/assets.py`) use them.
 IMAGE_CAPABILITIES = frozenset({Capability.T2I, Capability.I2I})
+# Jobs that enlarge their one input, an image or a clip (#147): the output keeps the input's frames, fps and sound, so
+# only `params.scale` applies, checked against the model's `limits.scales`.
+INPUT_SIZED_CAPABILITIES = frozenset({Capability.UPSCALE})
 
 
 @dataclass(frozen=True)
@@ -151,7 +154,11 @@ def tier_resolution(request: JobRequest, model: ModelDescriptor) -> str | None:
 
 def effective_params(request: JobRequest, model: ModelDescriptor, seed: int | None = None) -> JobParams:
     """Request parameters with the quality tier, the aspect ratio and the model's registry defaults filled in where the
-    request left them open, in that order (see the module docstring)."""
+    request left them open, in that order (see the module docstring). An upscale model has no tiers: its output size
+    follows the input, so of the parameters only the scale (and seed) apply, the model's default filling an open scale."""
+    if model.upscaler:
+        scale = request.params.scale if request.params.scale is not None else model.defaults.get("scale")
+        return JobParams(scale=scale, seed=seed if seed is not None else request.params.seed, extra=dict(request.params.extra))
     params = request.params.model_dump(exclude={"extra"})
     tier_base, tier_steps = model.tier_params(request.quality)
     if params.get("resolution") is None:
@@ -178,6 +185,8 @@ def _sound_problem(request: JobRequest, model: ModelDescriptor) -> str | None:
     wanted = request.params.audio
     if wanted is None:
         return None
+    if request.capability in INPUT_SIZED_CAPABILITIES:
+        return f"{request.capability} keeps the sound of its input, so it cannot run with audio set"
     if request.capability in IMAGE_CAPABILITIES:
         return f"an image has no sound, so {request.capability} cannot run with audio" if wanted else None
     if wanted and not model.sound:
@@ -189,6 +198,11 @@ def _sound_problem(request: JobRequest, model: ModelDescriptor) -> str | None:
 
 def _limit_problem(params: JobParams, model: ModelDescriptor, capability: Capability) -> str | None:
     limits = model.limits
+    if capability in INPUT_SIZED_CAPABILITIES:
+        if params.scale not in limits.scales:
+            offered = ", ".join(f"x{scale:g}" for scale in limits.scales)
+            return f"{model.id} does not upscale by x{params.scale:g} (offered: {offered})"
+        return None
     if params.resolution and limits.resolutions and params.resolution not in limits.resolutions:
         return f"{model.id} does not support {params.resolution} (supported: {', '.join(limits.resolutions)})"
     if capability in IMAGE_CAPABILITIES:  # the engine ignores frames, fps and duration for a still image
@@ -253,7 +267,9 @@ class Measured:
 def frame_scale(params: JobParams, model: ModelDescriptor, capability: Capability) -> float:
     """Runtime factor of a clip's frame count against the benchmark's, the registry default (1 for a still image)."""
     benchmarked = model.defaults.get("frames")
-    if capability in IMAGE_CAPABILITIES or not params.frames or not isinstance(benchmarked, int) or benchmarked <= 0:
+    if capability in IMAGE_CAPABILITIES | INPUT_SIZED_CAPABILITIES or not params.frames:
+        return 1.0
+    if not isinstance(benchmarked, int) or benchmarked <= 0:
         return 1.0
     return params.frames / benchmarked
 
@@ -381,7 +397,7 @@ def plan(
         if not quants:
             reasons.append(f"feasibility: {model.id} has no quantization {request.quant}")
             continue
-        if request.params.resolution is None and tier_resolution(request, model) is None:
+        if not model.upscaler and request.params.resolution is None and tier_resolution(request, model) is None:
             base, _ = model.tier_params(request.quality)
             reasons.append(f"feasibility: {model.id} lists no {request.aspect} resolution near its {request.quality} tier's {base}")
             continue

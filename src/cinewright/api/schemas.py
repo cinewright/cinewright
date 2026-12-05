@@ -48,6 +48,7 @@ class Capability(StrEnum):
     V2V = "v2v"
     AUDIO = "audio"
     TTS = "tts"
+    UPSCALE = "upscale"
     LORA_TRAINING = "lora_training"
 
 
@@ -322,6 +323,9 @@ class Limits(Contract):
     )
     fps: list[int] = Field(default_factory=list)
     max_duration_s: float | None = None
+    scales: list[float] = Field(
+        default_factory=list, description="Factors an upscale model enlarges by (`params.scale`); empty for other models"
+    )
 
     @model_validator(mode="after")
     def _frame_grid(self) -> Self:
@@ -366,14 +370,24 @@ def _check_download_url(url: str, provider: str) -> None:
 
 class ModelFile(Contract):
     name: str = Field(pattern=rf"^{_PATH_PART}$", description="File name, as the engine looks it up")
+    subfolder: str = Field(
+        default="",
+        pattern=rf"^(?:{_PATH_PART}/)*$",
+        description="Folder below the checkpoint root the engine expects, with trailing `/`; empty for the root",
+    )
     url: str
     sha256: Sha256
     size_bytes: int | None = None
 
-    @field_validator("name")
+    @property
+    def path(self) -> str:
+        """Path relative to the checkpoint root."""
+        return self.subfolder + self.name
+
+    @field_validator("name", "subfolder")
     @classmethod
-    def _no_device_name(cls, name: str) -> str:
-        return _check_path_parts(name)
+    def _no_device_name(cls, path: str) -> str:
+        return _check_path_parts(path)
 
 
 class Quantization(Contract):
@@ -451,8 +465,10 @@ class ModelDescriptor(Contract):
         "benchmark runs that many steps",
     )
     quality_tiers: dict[QualityTier, TierParams] = Field(
+        default_factory=dict,
         description="Resolution and steps of each quality tier at the model's own aspect ratio; `balanced` equals the registry "
-        "defaults, so a request that names no tier runs as before. Calibration measures each tier's resolution."
+        "defaults, so a request that names no tier runs as before. Calibration measures each tier's resolution. Empty for an "
+        "upscale model, whose output size follows its input and `params.scale`",
     )
     source: ModelSource
     engines: list[EngineBinding] = Field(min_length=1)
@@ -481,8 +497,28 @@ class ModelDescriptor(Contract):
         description="Wan2GP's LoRA folder of the model's types (its family handler's `get_lora_dir`); null when it takes no LoRAs",
     )
 
+    @property
+    def upscaler(self) -> bool:
+        """An upscale model: it enlarges an input image or clip and offers nothing else (#147)."""
+        return self.capabilities == [Capability.UPSCALE]
+
+    @model_validator(mode="after")
+    def _upscale_alone(self) -> Self:
+        if Capability.UPSCALE in self.capabilities and not self.upscaler:
+            raise ValueError("an upscale model offers upscale only")
+        if self.upscaler:
+            if self.quality_tiers:
+                raise ValueError("an upscale model has no quality_tiers: its output size follows the input and params.scale")
+            if not self.limits.scales or self.defaults.get("scale") not in self.limits.scales:
+                raise ValueError("an upscale model lists limits.scales and a defaults.scale among them")
+        elif self.limits.scales:
+            raise ValueError("limits.scales is for upscale models only")
+        return self
+
     @model_validator(mode="after")
     def _tiers(self) -> Self:
+        if self.upscaler:
+            return self
         missing = [tier.value for tier in QualityTier if tier not in self.quality_tiers]
         if missing:
             raise ValueError(f"quality_tiers lacks {', '.join(missing)}")
@@ -508,14 +544,14 @@ class ModelDescriptor(Contract):
         return self
 
     def tier_params(self, tier: QualityTier) -> tuple[str, int | None]:
-        """Resolution and steps of a tier; steps fall back to the registry default."""
+        """Resolution and steps of a tier; steps fall back to the registry default. Not for an upscale model (no tiers)."""
         params = self.quality_tiers[tier]
         default = self.defaults.get("steps")
         return params.resolution, params.steps if params.steps is not None else (default if isinstance(default, int) else None)
 
     def tiers_at(self, resolution: str) -> list[QualityTier]:
         """The tiers whose resolution is `resolution`, in tier order."""
-        return [tier for tier in QualityTier if self.quality_tiers[tier].resolution == resolution]
+        return [tier for tier in QualityTier if tier in self.quality_tiers and self.quality_tiers[tier].resolution == resolution]
 
     @model_validator(mode="after")
     def _safe_downloads(self) -> Self:
@@ -822,6 +858,13 @@ class JobParams(Contract):
     steps: int | None = Field(default=None, ge=1, le=200)
     seed: int | None = Field(default=None, ge=0, description="null = random, resolved by the core and recorded")
     guidance: float | None = Field(default=None, ge=0)
+    scale: float | None = Field(
+        default=None,
+        ge=1,
+        le=8,
+        description="Factor an upscale job enlarges its input by (#147), one of the model's `limits.scales`; null takes the "
+        "model's default. Only for upscale",
+    )
     audio: bool | None = Field(
         default=None,
         description="Sound with the clip (#149): true runs t2v or i2v on a model whose clips carry a soundtrack (LTX-2), false "
@@ -1177,6 +1220,7 @@ class ProvenanceParams(Contract):
     frames: int | None = Field(default=None, description="null for images")
     fps: int | None = Field(default=None, description="null for images")
     guidance: float | None = None
+    scale: float | None = Field(default=None, description="The factor of an upscale job (#147); null for other jobs")
     audio: bool | None = Field(
         default=None, description="The clip carries a soundtrack (#149); null for images and in records of earlier releases"
     )

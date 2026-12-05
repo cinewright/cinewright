@@ -46,12 +46,12 @@ def _check_install_paths(components: Iterable[SharedComponent], models: Iterable
     """Refuse two different files at one path below the checkpoint root.
 
     The model store (#3) installs every shared file at `<subfolder><name>` below one checkpoint
-    root. This check assumes #3 installs every quantization file at `<name>` there too; #3 must
+    root. This check assumes #3 installs every quantization file at `<subfolder><name>` there too; #3 must
     confirm that layout. On Windows that root ignores case, so paths are compared case-folded.
     The same path with the same SHA-256 is one file and stays allowed.
     """
     entries = [(f"shared component {c.id}", f.path, f.sha256) for c in components for f in c.files]
-    entries += [(f"model {m.id}", f.name, f.sha256) for m in models for q in m.quantizations for f in q.files]
+    entries += [(f"model {m.id}", f.path, f.sha256) for m in models for q in m.quantizations for f in q.files]
     for owner, path, _ in entries:
         if path.casefold().startswith(f"{LORA_DIR}/"):
             raise RegistryError(f"{owner} names {path}, inside the model store's LoRA folder {LORA_DIR}/.")

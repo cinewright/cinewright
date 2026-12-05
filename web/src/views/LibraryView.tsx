@@ -15,6 +15,7 @@ import { DataClassTag } from '../components/DataClassTag';
 import { EmptyState, ErrorBanner, RetryButton } from '../components/Feedback';
 import { Hash } from '../components/Hash';
 import { ProvenancePanel } from '../components/ProvenancePanel';
+import { UpscaleAction, upscaleFactors } from '../components/UpscaleAction';
 import { formatBytes, formatTimestamp, shortHash } from '../lib/format';
 import { hashQuery, replaceHash, useHashSegments } from '../lib/route';
 import { useApi } from '../lib/useApi';
@@ -113,6 +114,9 @@ export function LibraryView() {
     [filterKey],
   );
   const totals = list.data?.totals;
+  // The upscalers' factors (#147): the Upscale action shows for images and clips once the registry offers one.
+  const capabilities = useApi((signal) => api.capabilities(signal));
+  const factors = useMemo(() => upscaleFactors(capabilities.data?.items ?? []), [capabilities.data]);
 
   const toggleFavourite = (item: Asset) => {
     api
@@ -389,6 +393,9 @@ export function LibraryView() {
                     {deleting === null ? 'Delete' : deleting === asset.sha256 ? 'Deleting' : 'Another deletion running'}
                   </button>
                 </div>
+                {factors.length > 0 && (asset.media_type.startsWith('image/') || asset.media_type.startsWith('video/')) ? (
+                  <UpscaleAction asset={asset} factors={factors} />
+                ) : null}
                 <ProvenancePanel provenance={asset.provenance} deletedParents={deletedParents}>
                   <div className="prov__asset">
                     <Hash value={asset.sha256} label="Copy asset hash" />

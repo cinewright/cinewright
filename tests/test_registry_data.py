@@ -25,6 +25,7 @@ MVP_MODEL_IDS = {
     "wan-2.2-t2v-14b",
     "wan-2.2-ti2v-5b",
     "longcat-video",
+    "seedvr2-3b",
     "qwen-image-edit-2511",
     "flux2-klein-4b",
 }
@@ -403,6 +404,13 @@ LONGCAT_FILES = {
     ("DeepBeepMeep/Wan2.1", "umt5-xxl/tokenizer_config.json"),
     ("DeepBeepMeep/Wan2.1", "Wan2.1_VAE_bf16.safetensors"),
 }
+# SeedVR2 (an upscaler plugin, postprocessing/seedvr2/wgp_bridge.py, no text encoder): the VAE and the positive embedding
+# beside the transformer, in SeedVR2/.
+SEEDVR2 = {
+    "repo": "DeepBeepMeep/MiniMax-H3",
+    "text_encoder": None,
+    "files": ["SeedVR2/SeedVR2_VAE_bf16.safetensors", "SeedVR2/SeedVR2_pos_emb_bf16.safetensors"],
+}
 # Qwen Image Edit Plus (2511): the Qwen2.5-VL text encoder with its tokenizer and processor files (qwen_handler), the
 # default VAE and its config (vae_variants.query_vae_files). query_vae_files also lists the 2x upscaling VAE, which the
 # Wan2GP adapter leaves out (UNUSED_ENGINE_FILES).
@@ -463,6 +471,7 @@ WAN2GP_SHARED_FILES = {
     "i2v_2_2": WAN_14B,
     "ti2v_2_2": {"repo": "DeepBeepMeep/Wan2.1", "text_encoder": WAN_14B["text_encoder"], "files": WAN_5B_FILES},
     "longcat_video": {"repo": "DeepBeepMeep/Wan2.1", "text_encoder": WAN_14B["text_encoder"], "files": LONGCAT_FILES},
+    "seedvr2": SEEDVR2,
     "qwen_image_edit_plus2_20B": QWEN_EDIT,
     "flux2_klein_4b": FLUX2_KLEIN_4B,
 }
@@ -473,6 +482,8 @@ SHARED_EXTENSIONS = {".safetensors", ".gguf", ".json", ".txt", ".model", ".jinja
 def expected_shared_files(model_type: str, variant: str) -> set[tuple[str, str]]:
     family = WAN2GP_SHARED_FILES[model_type]
     files = {item if isinstance(item, tuple) else (family["repo"], item) for item in family["files"]}
+    if family["text_encoder"] is None:
+        return files
     return {(family["repo"], family["text_encoder"][variant]), *files}
 
 
@@ -524,7 +535,7 @@ def test_quantization_urls_name_the_source_revision(path):
     base = f"https://huggingface.co/{model.source.repo}/resolve/{model.source.revision}/"
     for quant in model.quantizations:
         for file in quant.files:
-            assert file.url == base + file.name
+            assert file.url == base + file.path
 
 
 def test_no_resolve_main_url_in_registry():
@@ -545,6 +556,7 @@ LORA_DIRS = {
     "longcat-video": "longcat",
     "ltx-2.3-distilled-22b": "ltx2",
     "z-image-turbo": "z_image",
+    "seedvr2-3b": None,  # an upscaler takes no LoRAs
     "qwen-image-edit-2511": "qwen",
     "flux2-klein-4b": "flux2_klein_4b",
 }

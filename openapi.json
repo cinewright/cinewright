@@ -675,6 +675,7 @@
           "v2v",
           "audio",
           "tts",
+          "upscale",
           "lora_training"
         ],
         "title": "Capability",
@@ -2538,6 +2539,20 @@
             ],
             "title": "Resolution"
           },
+          "scale": {
+            "anyOf": [
+              {
+                "maximum": 8.0,
+                "minimum": 1.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Factor an upscale job enlarges its input by (#147), one of the model's `limits.scales`; null takes the model's default. Only for upscale",
+            "title": "Scale"
+          },
           "seed": {
             "anyOf": [
               {
@@ -2995,6 +3010,14 @@
               "type": "string"
             },
             "title": "Resolutions",
+            "type": "array"
+          },
+          "scales": {
+            "description": "Factors an upscale model enlarges by (`params.scale`); empty for other models",
+            "items": {
+              "type": "number"
+            },
+            "title": "Scales",
             "type": "array"
           }
         },
@@ -4451,6 +4474,18 @@
               }
             ],
             "title": "Resolution"
+          },
+          "scale": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The factor of an upscale job (#147); null for other jobs",
+            "title": "Scale"
           },
           "steps": {
             "anyOf": [

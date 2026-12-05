@@ -309,7 +309,7 @@ def plan_files(registry: Registry, model_id: str, quant: str, variant: str) -> l
         planned.setdefault(path.casefold(), PlannedFile(path, url, sha256, size, provider, shared))
 
     for file in quantization.files:
-        add(file.name, file.url, file.sha256, file.size_bytes, model.source.provider, False)
+        add(file.path, file.url, file.sha256, file.size_bytes, model.source.provider, False)
     for component in registry.requirements(model_id):
         for shared_file in component.files_for(variant):
             add(shared_file.path, shared_file.url, shared_file.sha256, shared_file.size_bytes, component.source.provider, True)
@@ -1452,6 +1452,10 @@ class ModelStore:
             directory = directory.parent
 
     def _engine_types(self, model: ModelDescriptor, quant: str) -> list[str]:
+        """The Wan2GP model types of a quantization; none for an upscale model, which Wan2GP runs as a post-processing
+        plugin, not as a model type, so it needs neither a definition nor a finetune (#147)."""
+        if model.upscaler:
+            return []
         return [binding.model_type for binding in model.engines if binding.engine == ENGINE_ID and binding.quant == quant]
 
     def _check_engine_types(self, model: ModelDescriptor, quant: str, label: str) -> None:
@@ -1493,7 +1497,7 @@ class ModelStore:
         if root is None:
             return
         installed = {row["quant"] for row in self.db.query("SELECT quant FROM installed_models WHERE model_id = ?", (model.id,))}
-        for model_type in {b.model_type for b in model.engines if b.engine == ENGINE_ID}:
+        for model_type in {b.model_type for b in model.engines if b.engine == ENGINE_ID and not model.upscaler}:
             if model_type not in self._architectures or wan2gp_defines(root, model_type):
                 continue
             if any(b.model_type == model_type and b.quant in installed for b in model.engines):

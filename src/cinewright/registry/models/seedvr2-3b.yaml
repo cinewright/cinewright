@@ -1,0 +1,53 @@
+# SeedVR2 3B, a one-step diffusion upscaler for images and clips (#147). Source of truth: Wan2GP
+# postprocessing/seedvr2/wgp_bridge.py at the pinned commit (38758d3c73366422efcf609abb63cab8385f3552). Wan2GP runs it as a
+# post-processing plugin, not as a model type: the binding's model_type is the plugin's method key (`seedvr2`), which the
+# Wan2GP adapter passes as `spatial_upsampling` of a media post-processing task.
+# Hashes and sizes: Hugging Face API (LFS oid = sha256) for DeepBeepMeep/MiniMax-H3 at the revision below, read on
+# 2026-12-05 (then on the main branch).
+id: seedvr2-3b
+name: SeedVR2 3B
+vendor: ByteDance-Seed
+family: SeedVR2
+# Upscales an image or a clip (the plugin's media: video, image). A clip keeps its frames, fps and sound.
+capabilities: [upscale]
+limits:
+  resolutions: []
+  max_frames: null
+  min_frames: null
+  frames_step: null
+  fps: []
+  max_duration_s: null
+  # The plugin's UPSAMPLING_RATIOS.
+  scales: [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0]
+license:
+  # LICENSE of ByteDance-Seed/SeedVR2-3B: Apache-2.0.
+  name: Apache-2.0
+  url: https://www.apache.org/licenses/LICENSE-2.0
+  commercial_use: true
+  geo_exclusions: []
+quantizations:
+  # The plugin loads the bf16 transformer (TRANSFORMER_FILENAMES["3b"]).
+  - id: bf16
+    format: safetensors
+    files:
+      - name: SeedVR2_3B_bf16.safetensors
+        subfolder: SeedVR2/
+        url: https://huggingface.co/DeepBeepMeep/MiniMax-H3/resolve/723c8f701466a72d676b76bc4215b6c2b5ba01e5/SeedVR2/SeedVR2_3B_bf16.safetensors
+        sha256: c7ae0f6d68b2fa4642d0936db1a005276a6d3752afb7e59b7eebf2a945d168f6
+        size_bytes: 6783019536
+requires: [seedvr2-shared]
+prompt_dialect:
+  style: natural
+  notes: Upscaling takes no prompt; the job's prompt is recorded only.
+defaults:
+  # The plugin's default_spatial_upsampling (seedvr2*2).
+  scale: 2.0
+# Preferred among upscalers of equal cost: Wan2GP's default SeedVR2 model, which its authors found better on AI-generated
+# video. It offers only upscale, so no other capability is affected.
+preference: 1
+source:
+  provider: huggingface
+  repo: DeepBeepMeep/MiniMax-H3
+  revision: 723c8f701466a72d676b76bc4215b6c2b5ba01e5
+engines:
+  - {engine: wan2gp, model_type: seedvr2, quant: bf16}

@@ -1508,6 +1508,11 @@ class Core:
                 raise Invalid("A job takes at most one end input; name one asset with the role end.")
             if not step and not any(item.role == InputRole.START for item in request.inputs):
                 raise Invalid("An end frame needs a start image: the clip runs from the start image to the end frame.")
+        if request.capability in router.INPUT_SIZED_CAPABILITIES:
+            if not step and not any(item.role == InputRole.START for item in request.inputs):
+                raise Invalid(f"An {request.capability} job needs the image or clip to enlarge, as one input with the role start.")
+            if request.loras:
+                raise Invalid(f"An {request.capability} job takes no LoRAs.")
         self._check_clip_inputs(request)
         loras = self._request_loras(request)
         data_class = self._data_class(request)
@@ -1532,15 +1537,17 @@ class Core:
 
     def _check_clip_inputs(self, request: JobRequest) -> None:
         """A clip (video asset) is an input only as the start of image-to-video, which continues it from its last frame
-        (#148, extend). An input that does not exist is left to `_data_class`, which names it."""
+        (#148, extend), or as the start of a job that works on the input itself (upscale, #147). An input that does not exist
+        is left to `_data_class`, which names it."""
         for item in request.inputs:
             row = self.db.query_one("SELECT media_type FROM assets WHERE sha256 = ?", (item.sha256,))
             if row is None or not row["media_type"].startswith("video/"):
                 continue
-            if request.capability != Capability.I2V or item.role != InputRole.START:
+            takes_clip = request.capability == Capability.I2V or request.capability in router.INPUT_SIZED_CAPABILITIES
+            if not takes_clip or item.role != InputRole.START:
                 raise Invalid(
                     f"Asset {item.sha256} is a clip; a clip is an input only as the start of image-to-video, which continues it "
-                    "from its last frame. Name an image here."
+                    "from its last frame, or of an upscale. Name an image here."
                 )
 
     def _recipe_steps(self, request: JobRequest) -> tuple[Recipe, list[tuple[RecipeStep, JobRequest]], DataClass]:
@@ -1762,7 +1769,8 @@ class Core:
         model_id = failed.model_id if failed is not None else request.model
         candidates: list[tuple[str, dict[str, Any]]] = []
         tiers = list(QualityTier)
-        if request.params.resolution is None:  # an explicit resolution wins over the tier, so a lower tier changes nothing
+        # An explicit resolution wins over the tier, so a lower tier changes nothing; an upscale job has no tiers.
+        if request.params.resolution is None and request.capability not in router.INPUT_SIZED_CAPABILITIES:
             for tier in reversed(tiers[: tiers.index(request.quality)]):
                 candidates.append((f"Retry as {tier.value.capitalize()}", {"quality": tier.value}))
         shorter = self._shorter_frames(request, model_id)
@@ -1837,6 +1845,8 @@ class Core:
             return
         if request.recipe is None:
             self._check_clip_inputs(request)
+            if request.capability in router.INPUT_SIZED_CAPABILITIES:
+                return  # an upscale works on the clip itself, not on its last frame
         for sha256 in clips:
             self.last_frame(sha256)
 
@@ -2789,7 +2799,8 @@ class Core:
             sha256 = item.sha256
             asset = conn.execute("SELECT media_type, last_frame_sha256 FROM assets WHERE sha256 = ?", (sha256,)).fetchone()
             media_type = asset["media_type"]
-            if media_type.startswith("video/") and asset["last_frame_sha256"] is not None:
+            continues = request.capability == Capability.I2V  # an upscale (#147) takes the clip itself
+            if continues and media_type.startswith("video/") and asset["last_frame_sha256"] is not None:
                 sha256, media_type = asset["last_frame_sha256"], "image/png"  # a clip continues from its last frame (#148)
             # Path only: the worker resolves it against its own core URL, which may name the loopback
             # address differently (localhost vs 127.0.0.1) than the core's configuration.

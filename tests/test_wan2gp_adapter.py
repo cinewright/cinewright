@@ -1713,3 +1713,116 @@ def test_a_t2i_job_on_flux2_klein_runs_in_image_mode_without_reference_images(tm
     settings = build_settings(defaults_of("flux2_klein_4b"), make_job(tmp_path, "flux2_klein_4b", capability="t2i", steps=4))
     assert (settings["image_mode"], settings["num_inference_steps"], settings["video_prompt_type"]) == (1, 4, "")
     assert "image_refs" not in settings
+
+
+# ---------------------------------------------------------------------- upscale (#147)
+
+# The parts of postprocessing/spatial_upsamplers.py the adapter uses, with SeedVR2's and RelayVSR's plugin definitions
+# and download entries at the pinned commit (RelayVSR picks its x2 files up to x2 and its x4 files above).
+SEEDVR2_FILES = ["SeedVR2_3B_bf16.safetensors", "SeedVR2_VAE_bf16.safetensors", "SeedVR2_pos_emb_bf16.safetensors"]
+RATIOS = (1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0)
+
+
+class FakeUpsamplerApi:
+    def query_upsampler_defs(self, upsampler_type=None, enabled_only=False):
+        assert upsampler_type == "postprocessing"
+        return [
+            {"name": "RelayVSR", "media": ("video", "image"), "methods": [("RelayVSR", "relayvsr")]},
+            {"name": "SeedVR2", "media": ("video", "image"), "methods": [("SeedVR2 3B", "seedvr2"), ("SeedVR2 7B", "seedvr2_7b")]},
+        ]
+
+    def method_multipliers(self, method):
+        return RATIOS
+
+    def format_multiplier_value(self, method, scale):
+        return f"{method}*{int(scale) if float(scale).is_integer() else f'{scale:g}'}"
+
+    def download_defs_for_value(self, value):
+        method, scale = value.split("*")
+        if method == "relayvsr":
+            prefix = "RelayVSR_X2" if float(scale) <= 2 else "RelayVSR"
+            files = [f"{prefix}_keyframes_int8_convrot.safetensors", f"{prefix}_decoder_bf16.safetensors"]
+            return [{"repoId": "DeepBeepMeep/Wan2.1", "sourceFolderList": ["RelayVSR"], "fileList": [files]}]
+        transformer = "SeedVR2_7B_int8_convrot.safetensors" if method == "seedvr2_7b" else SEEDVR2_FILES[0]
+        return [{"repoId": "DeepBeepMeep/MiniMax-H3", "sourceFolderList": ["SeedVR2"], "fileList": [[transformer, *SEEDVR2_FILES[1:]]]}]
+
+
+class FakeLocator:
+    """files_locator.locate_file: the path below the checkpoint roots `ckpts` and `.`, relative to the working directory."""
+
+    def locate_file(self, file_name, create_path_if_none=False, error_if_none=True, extra_paths=None):
+        for root in ("ckpts", "."):
+            path = os.path.join(root, file_name)
+            if os.path.isfile(path):
+                return path
+        return None
+
+
+def upscaler_checkout(tmp_path: Path, monkeypatch, *names: str) -> Wan2GPAdapter:
+    """An adapter on a checkout with the upsampler plugins and exactly these files below `ckpts`."""
+    wgp = sys.modules["wgp"]
+    monkeypatch.setattr(wgp, "upsampler_api", FakeUpsamplerApi(), raising=False)
+    monkeypatch.setattr(wgp, "fl", FakeLocator(), raising=False)
+    adapter = checkout(tmp_path)
+    for name in names:
+        path = tmp_path / "wan2gp" / "ckpts" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"")
+    return adapter
+
+
+def seedvr2_3b() -> tuple[str, ...]:
+    return tuple(f"SeedVR2/{name}" for name in SEEDVR2_FILES)
+
+
+def test_the_upscaler_plugins_are_listed_beside_the_model_types(fake_api, tmp_path, monkeypatch):
+    relay_x2 = ("RelayVSR/RelayVSR_X2_keyframes_int8_convrot.safetensors", "RelayVSR/RelayVSR_X2_decoder_bf16.safetensors")
+    adapter = upscaler_checkout(tmp_path, monkeypatch, *seedvr2_3b(), *relay_x2)
+    models = {model.engine_model: model for model in adapter.capabilities()}
+    assert (models["seedvr2"].name, models["seedvr2"].available, models["seedvr2"].outputs) == ("SeedVR2 3B", True, ("video", "image"))
+    assert models["seedvr2_7b"].available is False  # its own transformer is missing
+    assert models["relayvsr"].available is False  # the x4 files for scales above 2 are missing
+
+
+def test_an_upscale_job_runs_as_wan2gps_media_post_processing(fake_api, tmp_path, monkeypatch):
+    adapter = upscaler_checkout(tmp_path, monkeypatch, *seedvr2_3b())
+    calls = []
+
+    def submit_media_postprocessing(self, media_source, **kwargs):
+        calls.append((media_source, kwargs))
+        return FakeJob()
+
+    monkeypatch.setattr(FakeSession, "submit_media_postprocessing", submit_media_postprocessing, raising=False)
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"mp4")
+    job = make_job(tmp_path / "job", "seedvr2", (str(clip),), capability="upscale", scale=2.5, extra={"num_inference_steps": 9})
+
+    engine_job_id = adapter.submit(job)
+
+    assert calls == [(str(clip), {"spatial_upsampling": "seedvr2*2.5", "seed": 1234})]
+    assert fake_api[0].submitted == []  # no generation task
+    assert adapter.status(engine_job_id).accepted_extra == ()
+
+
+@pytest.mark.parametrize(
+    ("inputs", "params", "code"),
+    [((), {"scale": 2}, "unsupported_input"), (("a.wav",), {"scale": 2}, "unsupported_input"), (("a.png",), {}, "invalid_request")],
+)
+def test_an_upscale_job_needs_one_image_or_clip_and_a_scale(fake_api, tmp_path, monkeypatch, inputs, params, code):
+    adapter = upscaler_checkout(tmp_path, monkeypatch, *seedvr2_3b())
+    job = make_job(tmp_path / "job", "seedvr2", tuple(str(tmp_path / name) for name in inputs), capability="upscale", **params)
+    with pytest.raises(EngineError) as raised:
+        adapter.submit(job)
+    assert raised.value.code == code
+
+
+def test_an_upscale_with_missing_files_is_refused_before_wan2gp_would_download_them(fake_api, tmp_path, monkeypatch):
+    adapter = upscaler_checkout(tmp_path, monkeypatch, *seedvr2_3b()[1:])
+    image = tmp_path / "a.png"
+    image.write_bytes(render_png(1, 4, 4))
+    with pytest.raises(EngineError) as raised:
+        adapter.submit(make_job(tmp_path / "job", "seedvr2", (str(image),), capability="upscale", scale=2))
+    assert raised.value.code == "model_unavailable" and "seedvr2" in raised.value.message
+    with pytest.raises(EngineError) as unknown:
+        adapter.submit(make_job(tmp_path / "job", "flashvsr_x", (str(image),), capability="upscale", scale=2))
+    assert unknown.value.code == "model_unavailable"
