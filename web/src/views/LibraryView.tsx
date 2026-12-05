@@ -4,7 +4,7 @@
 // Delete asks first, as the design requires for deletions; a deleted asset leaves the list and the selection, and keyboard
 // focus moves to the card next to it.
 
-import { Play, RefreshCw, Star, Trash2 } from 'lucide-react';
+import { FastForward, Play, RefreshCw, Star, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { api, ApiError, isSha256, type Asset, type LibraryFilters, type Schemas } from '../api/client';
@@ -374,6 +374,12 @@ export function LibraryView() {
                     <a className="cw-btn cw-btn--secondary cw-btn--sm" href={`#/create/video?animate=${asset.sha256}`}>
                       <Play strokeWidth={1.5} aria-hidden="true" />
                       Animate
+                    </a>
+                  ) : null}
+                  {asset.media_type.startsWith('video/') ? (
+                    <a className="cw-btn cw-btn--secondary cw-btn--sm" href={`#/create/video?extend=${asset.sha256}`}>
+                      <FastForward strokeWidth={1.5} aria-hidden="true" />
+                      Extend
                     </a>
                   ) : null}
                   <button
