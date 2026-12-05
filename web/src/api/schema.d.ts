@@ -376,7 +376,8 @@ export interface paths {
         /**
          * Delete Cast
          * @description Delete an entry. Its consent record stays, marked revoked, as earlier outputs' provenance names it; its reference
-         *     images stay in the Library. Jobs queued before still run with it.
+         *     images stay in the Library. Its trained LoRAs are deleted with their files (#15). Jobs queued before still run with
+         *     it, without its LoRAs.
          */
         delete: operations["deleteCast"];
         options?: never;
@@ -386,6 +387,26 @@ export interface paths {
          * @description Change an entry's name, description, reference images or data class; jobs queued before keep the entry as it was.
          */
         patch: operations["updateCast"];
+        trace?: never;
+    };
+    "/api/v1/cast/{cast_id}/loras/{lora_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Cast Lora
+         * @description Delete one trained LoRA of an entry with its file (#15); a queued job that applies it runs without it.
+         */
+        delete: operations["deleteCastLora"];
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/engines/{engine_id}/provision": {
@@ -1517,6 +1538,62 @@ export interface components {
             items: components["schemas"]["CastSummary"][];
         };
         /**
+         * CastLora
+         * @description A LoRA trained for a cast entry (#15) on this computer, for the models of one family.
+         */
+        CastLora: {
+            /**
+             * Cast Version
+             * @description The entry's version it was trained on; a later change of the images does not retrain it
+             */
+            cast_version: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Family
+             * @description The `family` of the registry models it fits; a job with the entry applies it on those
+             */
+            family: string;
+            /** Id */
+            id: string;
+            /**
+             * Images
+             * @description Reference images it was trained on
+             */
+            images: number;
+            /** Job Id */
+            job_id: string;
+            /**
+             * Model Id
+             * @description The registry model it was trained on
+             */
+            model_id: string;
+            /**
+             * Models
+             * @description The registry models of its family
+             */
+            models?: string[];
+            /** Rank */
+            rank: number;
+            /**
+             * Sha256
+             * @description Lowercase hex SHA-256
+             */
+            sha256: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Steps */
+            steps: number;
+            /**
+             * Weight
+             * @description Weight a generation applies it at
+             */
+            weight: number;
+        };
+        /**
          * CastPatch
          * @description Changes to a cast entry; each change counts its `version` up. The kind and the consent stay as created.
          */
@@ -1554,6 +1631,11 @@ export interface components {
              */
             id: string;
             kind: components["schemas"]["CastKind"];
+            /**
+             * Loras
+             * @description LoRAs trained for the entry (#15), newest first; a job applies the newest of the routed family
+             */
+            loras?: components["schemas"]["CastLora"][];
             /** Name */
             name: string;
             /**
@@ -1600,6 +1682,11 @@ export interface components {
         DataClass: "public" | "private" | "biometric";
         /** EngineBinding */
         EngineBinding: {
+            /**
+             * Capabilities
+             * @description The capabilities of the model this binding serves; empty: every capability of the model except `lora_training`, which a binding serves only when it names it (a trainer is another engine than the one that generates, #15)
+             */
+            capabilities?: components["schemas"]["Capability"][];
             /**
              * Engine
              * @description Engine id, a key of the engine pins (e.g. `wan2gp`); a model may name several engines, one binding each
@@ -2182,9 +2269,15 @@ export interface components {
             capability: components["schemas"]["Capability"];
             /**
              * Cast
-             * @description Cast entries in the job (#14), each once: their descriptions join the prompt, their reference images go to a model that takes them (`reference_images`), the strictest of their data classes applies (a real person is `biometric`, so the job stays local), and the outputs' provenance names them. With a recipe, every step takes them
+             * @description Cast entries in the job (#14), each once: their descriptions join the prompt, their reference images go to a model that takes them (`reference_images`), the strictest of their data classes applies (a real person is `biometric`, so the job stays local), and the outputs' provenance names them. With a recipe, every step takes them. A `lora_training` job names exactly one entry: the one it trains a LoRA for (#15)
              */
             cast?: string[];
+            /**
+             * Cast Loras
+             * @description Apply the trained LoRA of each cast entry (#15) when the routed model is of its family; a model with one ranks before one without. false runs the cast without them
+             * @default true
+             */
+            cast_loras: boolean;
             /**
              * Count
              * @description Variations: one job each under a shared `generation_id`, with consecutive seeds from the resolved seed
@@ -2226,6 +2319,8 @@ export interface components {
             quant?: string | null;
             /** @description Run a recipe (`GET /recipes`, #12): one job per step under one generation, a step waiting for the steps whose outputs it uses. `capability` is the recipe's and the request sends the inputs the recipe lists and no LoRAs; step i runs with seed + i. A model pin, its quantization and `params` other than `seed` apply to the output step where it sets none (#13); `count` above 1 only for a recipe of one step (a preset). `POST /jobs` returns the job of the recipe's output step, or the first variation's */
             recipe?: components["schemas"]["RecipeRef"] | null;
+            /** @description Only for `lora_training` (#15): steps and rank; null takes the model's registry defaults. The job trains on every reference image of its one cast entry, with `prompt` as each image's caption, runs at batch priority on the local host, and its result is the entry's LoRA for the model's family (`CastSummary.loras`), not a Library asset */
+            training?: components["schemas"]["TrainingParams"] | null;
         };
         /**
          * JobState
@@ -2804,6 +2899,11 @@ export interface components {
              */
             id: string;
             kind: components["schemas"]["CastKind"];
+            /**
+             * Lora
+             * @description The entry's trained LoRA (#15) the job applied (also in the output's `loras`); null when none
+             */
+            lora?: string | null;
             /** Name */
             name: string;
             /**
@@ -2835,6 +2935,11 @@ export interface components {
         };
         /** ProvenanceLora */
         ProvenanceLora: {
+            /**
+             * Cast Id
+             * @description The cast entry whose trained LoRA this is (#15); null for a registry LoRA
+             */
+            cast_id?: string | null;
             /** Name */
             name: string;
             /** Sha256 */
@@ -3290,6 +3395,19 @@ export interface components {
             steps?: number | null;
         };
         /**
+         * TrainingParams
+         * @description What a `lora_training` job (#15) trains; a field left null takes the model's registry `training` default.
+         */
+        TrainingParams: {
+            /** Rank */
+            rank?: number | null;
+            /**
+             * Steps
+             * @description Training steps, at most the model's `max_steps`
+             */
+            steps?: number | null;
+        };
+        /**
          * UpdateCheckResult
          * @description Result of the last check for a newer stable release (#9).
          * @enum {string}
@@ -3489,6 +3607,8 @@ export interface components {
              * @description Benchmarks only: the worker stops the job this many seconds after it started it and fails it with code `time_limit`
              */
             time_limit_s?: number | null;
+            /** @description `lora_training` only (#15): what to train. The inputs are the cast entry's reference images (role `reference`), `prompt` is each image's caption, and the job uploads one output: the LoRA as a safetensors file */
+            training?: components["schemas"]["WorkerTraining"] | null;
         };
         /**
          * WorkerLora
@@ -3542,6 +3662,21 @@ export interface components {
              * @description The scorer the worker rates candidates with (#16), e.g. its vision-language model; null when it scores none
              */
             scorer?: string | null;
+        };
+        /**
+         * WorkerTraining
+         * @description The resolved training of a `lora_training` job (#15).
+         */
+        WorkerTraining: {
+            /**
+             * Rank
+             * @description LoRA rank (network dimension)
+             */
+            rank: number;
+            /** Resolution */
+            resolution: string;
+            /** Steps */
+            steps: number;
         };
     };
     responses: never;
@@ -4776,6 +4911,57 @@ export interface operations {
             };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": unknown;
+                };
+            };
+        };
+    };
+    deleteCastLora: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cast_id: string;
+                lora_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

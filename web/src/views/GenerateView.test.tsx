@@ -356,6 +356,7 @@ describe('GenerateView', () => {
       aspect: '9:16',
       count: 1,
       candidates: 1,
+      cast_loras: true,
     };
     window.location.hash = `#/generate?remix=${OUTPUT_SHA}`;
     const { calls } = renderView({
@@ -402,6 +403,7 @@ describe('GenerateView', () => {
       aspect: null,
       count: 1,
       candidates: 1,
+      cast_loras: true,
     };
     window.location.hash = `#/generate?remix=${OUTPUT_SHA}`;
     const { calls } = renderView({
