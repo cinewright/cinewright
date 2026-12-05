@@ -843,6 +843,16 @@ def test_settings_mapping(tmp_path):
     assert settings["output_filename"] == "" and "unknown_key" not in settings and "_api" not in settings
 
 
+def test_every_line_of_the_prompt_belongs_to_one_generation(tmp_path):
+    # A cast entry adds "<name>: <description>" after an empty line (#14); Wan2GP's default "PG" would make that a
+    # second generation request and refuse the task.
+    job = dataclasses.replace(make_job(tmp_path), prompt="Mara walks in the rain\n\nMara: short red hair")
+    settings = build_settings({**DEFAULTS, "model_type": "t2v_2_2", "multi_prompts_gen_type": "PG"}, job)
+    assert (settings["prompt"], settings["multi_prompts_gen_type"]) == ("Mara walks in the rain\n\nMara: short red hair", "FG")
+    extra = make_job(tmp_path, extra={"multi_prompts_gen_type": "G"})
+    assert build_settings({**DEFAULTS, "model_type": "t2v_2_2"}, extra)["multi_prompts_gen_type"] == "FG"
+
+
 def test_a_casts_reference_images_become_image_refs(tmp_path):
     # Wan2GP's API infers the reference mode (`video_prompt_type` "I") from `image_refs` (shared/api.py at the pin, #14).
     start, first, second = (str(tmp_path / name) for name in ("start.png", "a.png", "b.png"))

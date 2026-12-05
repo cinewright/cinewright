@@ -30,12 +30,11 @@ from cinewright.core.modelstore import (
     ModelStoreError,
     check_file_type,
     format_size,
-    merge_wgp_config,
     plan_files,
     store_path,
-    wan2gp_defines,
 )
 from cinewright.core.registry import Registry
+from cinewright.core.store_engines import merge_wgp_config, wan2gp_defines
 from cinewright.db.database import Database, bundled_migrations
 from cinewright.paths import DataPaths
 
@@ -207,11 +206,11 @@ class Env:
         return job_id
 
     def write_config(self, config: dict[str, Any]) -> None:
-        self.store.config_path.parent.mkdir(parents=True, exist_ok=True)
-        self.store.config_path.write_bytes(json.dumps(config, indent=4).encode())
+        self.store.engine_hooks[0].config_path.parent.mkdir(parents=True, exist_ok=True)
+        self.store.engine_hooks[0].config_path.write_bytes(json.dumps(config, indent=4).encode())
 
     def config(self) -> dict[str, Any]:
-        return json.loads(self.store.config_path.read_text(encoding="utf-8"))
+        return json.loads(self.store.engine_hooks[0].config_path.read_text(encoding="utf-8"))
 
 
 @pytest.fixture
@@ -901,7 +900,7 @@ def test_a_switch_waits_for_the_quota_step_also_when_the_config_merge_fails(env,
     def unwritable(path: object, data: object) -> None:
         raise PermissionError(13, "Access is denied")
 
-    monkeypatch.setattr("cinewright.core.modelstore._write_json", unwritable)
+    monkeypatch.setattr("cinewright.core.store_engines.write_json", unwritable)
     with pytest.raises(PermissionError):
         env.store.run_install(install)  # registered: only the merge failed
     with pytest.raises(ModelStoreError) as failure:
@@ -1181,7 +1180,7 @@ def test_merging_wgp_config_keeps_every_other_key(tmp_path):
 def test_an_install_reports_whether_wan2gp_sees_the_store(env):
     # Without a wgp_config.json Wan2GP has not started yet: the install stands, the merge waits for Wan2GP's file.
     assert env.store.run_install(env.store.prepare_install("z-image-turbo", "int8")) == "missing"
-    assert not env.store.config_path.exists()
+    assert not env.store.engine_hooks[0].config_path.exists()
     env.write_config({"attention_mode": "sdpa", "checkpoints_paths": ["ckpts", "."]})
     assert env.store.register_in_wan2gp() == "updated"
     assert env.store.run_install(env.store.prepare_install("z-image-turbo", "int8")) == "unchanged"  # complete: nothing to download
@@ -1257,3 +1256,63 @@ def test_a_finetune_definition_is_written_for_a_model_type_wan2gp_does_not_defin
     with pytest.raises(ModelStoreError) as failure:
         env.new_store(architectures={"t2v_2_2": "t2v_2_2"}).install("wan-2.2-t2v-14b", "int8")
     assert failure.value.code == "engine_type_unknown"
+
+
+# ---------------------------------------------------------------------- engine hooks
+
+
+class RecordingHook:
+    """A second engine's store hook: records what the store tells it."""
+
+    engine = "other_engine"
+
+    def __init__(self, result: str = "unchanged") -> None:
+        self.result = result
+        self.calls: list[tuple] = []
+
+    def register(self, store_root: Path, variant: str) -> str:
+        self.calls.append(("register", store_root, variant))
+        return self.result
+
+    def check(self, model, quant, label) -> None:
+        self.calls.append(("check", model.id, quant))
+
+    def installed(self, model, quant) -> None:
+        self.calls.append(("installed", model.id, quant))
+
+    def removed(self, model, installed_quants) -> None:
+        self.calls.append(("removed", model.id, set(installed_quants)))
+
+
+def test_every_engine_hook_hears_about_installs_removals_and_registration(env):
+    from cinewright.core.store_engines import Wan2GPStoreHook
+
+    other = RecordingHook(result="updated")
+    store = env.new_store(engine_hooks=[Wan2GPStoreHook(env.paths, lambda: env.engine_root), other])
+    env.write_config({"checkpoints_paths": ["ckpts"]})
+
+    assert store.run_install(store.prepare_install("z-image-turbo", "int8")) == "updated"  # the other engine's change counts
+    assert ("check", "z-image-turbo", "int8") in other.calls
+    assert ("installed", "z-image-turbo", "int8") in other.calls
+    assert ("register", env.root, "int8") in other.calls
+    assert env.config()["checkpoints_paths"][0] == str(env.root.resolve())  # Wan2GP's hook ran as well
+
+    store.remove("z-image-turbo", "int8")
+    assert other.calls[-1] == ("removed", "z-image-turbo", set())
+
+
+def test_a_store_without_engine_hooks_installs_and_registers_nothing(env):
+    store = env.new_store(engine_hooks=[])
+    assert store.run_install(store.prepare_install("z-image-turbo", "int8")) == "unchanged"
+    assert env.placed() == Z_IMAGE_INT8_FILES
+    assert not (env.paths.engines_dir / "wan2gp" / "wgp_config.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("results", "combined"),
+    [((), "unchanged"), (("unchanged", "missing"), "missing"), (("missing", "updated", "unchanged"), "updated")],
+)
+def test_registration_results_combine_with_updated_first(results, combined):
+    from cinewright.core.modelstore import combine_results
+
+    assert combine_results(results) == combined

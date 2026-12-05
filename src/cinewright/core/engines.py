@@ -29,6 +29,7 @@ from pydantic import (
 
 REGISTRY_DIR = Path(__file__).resolve().parent.parent / "registry"
 DEFAULT_PATH = REGISTRY_DIR / "engines.yaml"
+TOOLS_PATH = REGISTRY_DIR / "tools.yaml"
 
 TORCH_PACKAGES = ("torch", "torchvision", "torchaudio")
 # Files provisioning extracts from the Windows ffmpeg archive into `<wan2gp root>/ffmpeg_bins`, plus any DLLs.
@@ -241,3 +242,18 @@ def load_engine_pins(path: Path | None = None) -> dict[str, EnginePin]:
         except ValidationError as exc:
             raise EnginePinError(f"Invalid engine pin {engine_id!r} in {path.name}: {exc}") from exc
     return pins
+
+
+class ToolPins(_Pin):
+    """Tools the core uses itself, independent of any engine (`registry/tools.yaml`, `cinewright.core.tools`)."""
+
+    ffmpeg: FfmpegPins
+
+
+def load_tool_pins(path: Path | None = None) -> ToolPins:
+    """Load and validate the core's tool pins. Raises `EnginePinError` on any problem."""
+    path = TOOLS_PATH if path is None else path
+    try:
+        return ToolPins.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, ValidationError) as exc:
+        raise EnginePinError(f"Invalid tool pins {path.name}: {exc}") from exc

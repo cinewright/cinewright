@@ -25,7 +25,7 @@ FRAME = PNG + b"last-frame"
 
 
 class FrameMaker:
-    """Stands in for the engine's ffmpeg: counts its calls; None while 'the engine is not ready'."""
+    """Stands in for the core's ffmpeg: counts its calls; None while 'the engine is not ready'."""
 
     def __init__(self) -> None:
         self.calls: list[Path] = []
