@@ -216,7 +216,10 @@ function NewEntry({ onCreated, onCancel }: { onCreated: () => void; onCancel: ()
           placeholder="What stays the same: face, hair, clothes, colours"
           onChange={(event) => update('description', event.target.value)}
         />
-        <span className="cw-field__hint">Added to the prompt of every job with this cast member.</span>
+        <span className="cw-field__hint">
+          Added to the prompt of every job with this cast member. Recommended: models that use the photos keep the look reliably only
+          when the description names it.
+        </span>
       </label>
       {!person ? (
         <div className="cw-field">
@@ -364,7 +367,11 @@ export function CastView() {
               <DataClassTag value={entry.data_class} />
             </div>
             <p className="text-caption cw-muted">{castMeta(entry)}</p>
-            {entry.description ? <p>{entry.description}</p> : null}
+            {entry.description ? (
+              <p>{entry.description}</p>
+            ) : (
+              <p className="text-caption cw-muted">No description: models that use the photos may not keep the look.</p>
+            )}
             {entry.consent ? <p className="text-caption cw-muted">Consent of {entry.consent.subject}</p> : null}
             {entry.loras && entry.loras.length > 0 ? (
               <ul className="stack stack--tight" aria-label={`LoRAs of ${entry.name}`}>

@@ -75,6 +75,11 @@ describe('CastView', () => {
     expect(screen.getByText('Biometric')).toBeTruthy();
   });
 
+  it('recommends a description and flags an entry without one', async () => {
+    renderView({ 'GET /api/v1/cast': () => ({ items: [member({ description: null })] }) });
+    expect(await screen.findByText('No description: models that use the photos may not keep the look.')).toBeTruthy();
+  });
+
   it('shows an empty state without entries', async () => {
     renderView({ 'GET /api/v1/cast': () => ({ items: [] }) });
     expect(await screen.findByText('No cast members yet')).toBeTruthy();
