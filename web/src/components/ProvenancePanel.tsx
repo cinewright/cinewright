@@ -93,6 +93,9 @@ function rows(p: Provenance, deletedParents: ReadonlySet<string>): Row[] {
       value: parents.length > 0 ? <Parents parents={parents} deleted={deletedParents} /> : DASH,
       hash: parents.length > 0,
     },
+    // What the engine made, read from the file; the requested resolution is under Parameters (an image edit follows its
+    // input's aspect ratio, so the two can differ).
+    { label: 'Size', value: p.asset.resolution ?? DASH },
     { label: 'Parameters', value: parameters(p.params) },
     { label: 'Prompt', value: p.prompt ?? DASH, title: p.prompt ?? undefined },
     { label: 'Job', value: p.job_id ? <CopyValue text={truncateMiddle(p.job_id)} value={p.job_id} label="Copy job id" /> : DASH },

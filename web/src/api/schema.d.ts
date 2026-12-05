@@ -2768,6 +2768,11 @@ export interface components {
             /** Media Type */
             media_type: string;
             /**
+             * Resolution
+             * @description WIDTHxHEIGHT of the file as made, read from its header; it may differ from the requested `params.resolution` (an engine can follow an input image's aspect ratio). null for audio, unreadable files and records of earlier releases
+             */
+            resolution?: string | null;
+            /**
              * Sha256
              * @description Lowercase hex SHA-256
              */
