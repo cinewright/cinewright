@@ -93,6 +93,20 @@ def get_asset_poster(core: Core, sha256: str = ShaPath) -> FileResponse:
     return FileResponse(core.poster_path(sha256), media_type="image/jpeg", headers={"Content-Security-Policy": CONTENT_SECURITY_POLICY})
 
 
+@router.get(
+    "/assets/{sha256}/last-frame",
+    operation_id="getAssetLastFrame",
+    response_class=FileResponse,
+    responses={200: {"description": "The clip's last frame", "content": {"image/png": {}}}, 409: PROBLEM_RESPONSE},
+)
+def get_asset_last_frame(core: Core, sha256: str = ShaPath) -> FileResponse:
+    """The last frame of a clip at its own size, as a PNG: the frame an image-to-video job with this clip as its `start`
+    input continues from (#148). Made with the engine's ffmpeg on the first request; 409 while the engine is not ready,
+    422 for an asset that is no clip or a file ffmpeg cannot read."""
+    path = core.last_frame_path(sha256)
+    return FileResponse(path, media_type="image/png", headers={"Content-Security-Policy": CONTENT_SECURITY_POLICY})
+
+
 @router.delete("/assets/{sha256}", status_code=204, operation_id="deleteAsset", responses={409: PROBLEM_RESPONSE})
 def delete_asset(core: Core, sha256: str = ShaPath) -> Response:
     """Delete an asset for good: its record, its file and the job output records of it. There is no recycle bin.
