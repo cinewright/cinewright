@@ -257,7 +257,7 @@ def create_app(
             if watching:
                 await asyncio.to_thread(current.stop_local_worker)  # also keeps a run that reaches ready now from starting one
             if isinstance(current, Core):
-                await asyncio.to_thread(current.provisioner.stop)  # a later start resumes it
+                await asyncio.to_thread(current.stop_provisioning)  # a later start resumes it
             if supervised:
                 await asyncio.to_thread(supervisor.stop)
                 current.supervisor = None

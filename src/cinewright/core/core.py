@@ -527,9 +527,7 @@ class Core:
             if thread.is_alive():
                 log.error("%s did not stop in time.", thread.name)
         self.stop_local_worker()
-        for engine in self.engines.values():
-            engine.provisioner.stop()
-        self.ffmpeg.stop()
+        self.stop_provisioning()
         self.event_log.close()
         self.scheduler.wakeup.notify()
         self.db.close()
@@ -735,6 +733,12 @@ class Core:
             if not engine.provisioner.start() and engine.supervisor is None:
                 engine.provisioner.retry_optional()
         self.ffmpeg.start()
+
+    def stop_provisioning(self) -> None:
+        """Stop every running provisioning and the ffmpeg install and wait for them (shutdown); a later start resumes them."""
+        for engine in self.engines.values():
+            engine.provisioner.stop()
+        self.ffmpeg.stop()
 
     def provision_engine(self, engine_id: str) -> EngineInfo:
         engine = self.engines.get(engine_id)
