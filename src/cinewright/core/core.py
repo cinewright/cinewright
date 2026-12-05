@@ -1,11 +1,11 @@
 """The core: the implementation of `CoreService` (see `service.py`).
 
 One `Core` per process start. It owns the database, the asset store, the scheduler, the event
-log, the engine provisioner (`provisioning.py`) and the model store (`modelstore.py`), and generates
-the enrollment token that worker processes need to register. The app's lifespan starts provisioning
-when asked to. It either attaches a given supervisor of the local worker (`supervisor.py`), or, in
-the installed app, lets the core start one on the provisioned engine as soon as the engine is ready
-(`run_local_worker_when_ready`).
+log, the local engines (`local_engines.py`: per engine its provisioner and the supervisor of its worker), the model
+store (`modelstore.py`) and its own ffmpeg (`tools.py`), and generates the enrollment token that worker processes need
+to register. The app's lifespan starts provisioning when asked to. It either attaches a given supervisor of the local
+worker (`supervisor.py`, to the first engine), or, in the installed app, lets the core start one per engine as soon as
+that engine is ready (`run_local_worker_when_ready`).
 
 Model installs and text encoder switches are checked in the request and run in background threads;
 their progress goes out as `model` system events. After a change of the model store the core restarts
@@ -27,7 +27,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Iterator, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -162,6 +162,7 @@ from cinewright.core.engines import load_engine_pins
 from cinewright.core.errors import Conflict, CoreError, Infeasible, Invalid, NotFound, NotImplementedFeature, Unauthorized
 from cinewright.core.events import EventLog, Published
 from cinewright.core.licenses import license_notices
+from cinewright.core.local_engines import LocalEngine, Provisioner, default_provisioners
 from cinewright.core.modelstore import (
     GB,
     Eviction,
@@ -177,8 +178,7 @@ from cinewright.core.modelstore import (
     disk_free,
     plan_files,
 )
-from cinewright.core.provisioning import ENGINE_ID as WAN2GP
-from cinewright.core.provisioning import EngineProvisioner, ProvisioningStatus, bundled_uv
+from cinewright.core.provisioning import EngineProvisioner, ProvisioningStatus
 from cinewright.core.recipes import MAX_STEPS, Recipe, RecipeError, Recipes, RecipeStep
 from cinewright.core.registry import Registry
 from cinewright.core.scheduler import (
@@ -191,10 +191,11 @@ from cinewright.core.scheduler import (
     end_waiting_steps,
     transition,
 )
+from cinewright.core.store_engines import STORE_HOOKS
 from cinewright.core.supervisor import WorkerLaunch, WorkerSupervisor
+from cinewright.core.tools import FfmpegTool
 from cinewright.core.updates import Updater, read_status
 from cinewright.db.database import Database
-from cinewright_worker.engines.wan2gp import FFMPEG_DIR
 
 log = logging.getLogger(__name__)
 
@@ -307,19 +308,23 @@ class Core:
         clock: Clock = utcnow,
         lease_seconds: float = LEASE_SECONDS,
         provisioner: EngineProvisioner | None = None,
+        provisioners: Iterable[Provisioner] | None = None,
+        ffmpeg: FfmpegTool | None = None,
         worker_supervisor: Callable[[WorkerLaunch], WorkerSupervisor] = WorkerSupervisor,
         download_transport: httpx.BaseTransport | None = None,
         free_disk: Callable[[Path], int] = disk_free,
         poster_maker: Callable[[Path], bytes | None] | None = None,
         frame_maker: Callable[[Path], bytes | None] | None = None,
     ) -> None:
-        """`provisioner` defaults to provisioning the pinned Wan2GP with the installation's bundled uv.
+        """`provisioners` are the local engines, one per engine id, in the order `GET /system` lists them; by default one
+        per engine pin whose kind the core can provision (`default_provisioners`), with `provisioner`, when given, in
+        place of the one for Wan2GP. `ffmpeg` is the core's own ffmpeg (`tools.py`).
 
         `worker_supervisor` builds the local worker's supervisor from the launch the provisioning record gives
         (`run_local_worker_when_ready`); tests swap in the mock engine and their own interpreter.
         `download_transport` and `free_disk` replace the network and the disk measurement of model installs (tests).
         `poster_maker` makes a video's poster frame (`make_posters`), `frame_maker` its last frame (`last_frame`); both
-        default to the engine environment's ffmpeg and return None while the engine is not ready.
+        default to the ffmpeg `FfmpegTool` finds and return None while there is none.
         """
         self.config = config
         self.paths = config.paths
@@ -335,12 +340,9 @@ class Core:
         # Per start; handed to spawned worker processes in CINEWRIGHT_ENROLLMENT_TOKEN.
         self.enrollment_token = secrets.token_urlsafe(32)
         self.started_at = clock()
-        # The supervisor of the local worker process while there is one: given to the app, or started by the core.
-        self.supervisor: WorkerSupervisor | None = None
         self._worker_supervisor = worker_supervisor
         self._worker_lock = threading.Lock()
         self._worker_core_url: str | None = None  # set while the core starts the local worker once the engine is ready
-        self._own_supervisor: WorkerSupervisor | None = None  # the supervisor the core started itself
         self._closed = False
         self._poster_maker = poster_maker or self._engine_poster
         self._poster_lock = threading.Lock()
@@ -356,13 +358,17 @@ class Core:
         self._release_asked: dict[str, tuple[datetime, str]] = {}
         self._holding: set[str] = set()  # workers that hold their host's GPU (`_note_holding`), besides those in a job
         self._engine_pins = load_engine_pins()
-        self.provisioner = (
-            provisioner
-            if provisioner is not None
-            else EngineProvisioner(self.paths, self._engine_pins[WAN2GP], uv=bundled_uv(), clock=clock)
-        )
-        self.provisioner.on_change = self._engine_changed
-        self.provisioner.driver = self._engine_driver
+        if provisioners is None:
+            provisioners = default_provisioners(self.paths, self._engine_pins, clock=clock, given=provisioner)
+        self.engines: dict[str, LocalEngine] = {}
+        for each in provisioners:
+            if each.engine_id in self.engines:
+                raise ValueError(f"Engine {each.engine_id} has two provisioners.")
+            engine = LocalEngine(each)
+            each.on_change = lambda status, engine=engine: self._engine_changed(engine, status)
+            each.driver = self._engine_driver
+            self.engines[each.engine_id] = engine
+        self.ffmpeg = ffmpeg if ffmpeg is not None else FfmpegTool(self.paths, engine_ffmpegs=self._engine_ffmpegs)
         self._ensure_local_host()
         self._free_disk = free_disk
         self.models = ModelStore(
@@ -373,7 +379,9 @@ class Core:
             quota_bytes=self._quota_bytes,
             free_bytes=free_disk,
             transport=download_transport,
-            engine_root=self._engine_root,
+            engine_hooks=[
+                STORE_HOOKS[engine_id](self.paths, self._engine_root(engine_id)) for engine_id in self.engines if engine_id in STORE_HOOKS
+            ],
             clock=clock,
             default_variant=self._default_variant,
         )
@@ -381,10 +389,42 @@ class Core:
         self._background_lock = threading.Lock()
         self._restart_pending = False  # the model store changed while a job ran on the local worker
         self._restart_lock = threading.Lock()  # sets, checks and clears `_restart_pending` with the job check
-        self._config_restarted = False  # restarted once since this start because WanGP's config was merged
+        self._config_restarted = False  # restarted once since this start because an engine's config was merged
         self._switch: TextEncoderSwitch | None = None  # the local host's text encoder switch: running, or failed
         self._last_eviction: ModelStoreEviction | None = None  # what the quota removed for the latest install that removed any
         self.updater: Updater | None = None  # the update check (#9): set by the app's lifespan in an installation only
+
+    # ------------------------------------------------------------------ local engines
+
+    @property
+    def provisioner(self) -> Provisioner:
+        """The first local engine's provisioner (the engine a given supervisor attaches to)."""
+        return next(iter(self.engines.values())).provisioner
+
+    @property
+    def supervisor(self) -> WorkerSupervisor | None:
+        """The first local engine's worker supervisor; the app attaches a given one here."""
+        return next(iter(self.engines.values())).supervisor
+
+    @supervisor.setter
+    def supervisor(self, supervisor: WorkerSupervisor | None) -> None:
+        next(iter(self.engines.values())).supervisor = supervisor
+
+    def _supervisors(self) -> list[WorkerSupervisor]:
+        return [engine.supervisor for engine in self.engines.values() if engine.supervisor is not None]
+
+    def _engine_root(self, engine_id: str) -> Callable[[], Path | None]:
+        """The installation folder of a local engine's worker, None while the engine is not ready."""
+
+        def root() -> Path | None:
+            engine = self.engines.get(engine_id)
+            launch = engine.provisioner.worker_launch() if engine is not None else None
+            return launch.engine_root if launch is not None else None
+
+        return root
+
+    def _engine_ffmpegs(self) -> list[Path | None]:
+        return [engine.provisioner.ffmpeg() for engine in self.engines.values()]
 
     def stop_leasing(self) -> None:
         """Grant no more leases, the first step of a shutdown; waiting long-polls return without a job."""
@@ -406,7 +446,7 @@ class Core:
         return requeued
 
     def run_local_worker_when_ready(self, core_url: str) -> None:
-        """Start the supervised local worker on the provisioned engine now if it is ready, else once a run reaches ready.
+        """Start a supervised local worker on each provisioned engine now if it is ready, else once a run reaches ready.
 
         For the installed app: the app's lifespan calls this with `provision`, after `start_provisioning`, so a
         start that tries the optional wheels again comes first. The launch comes from the provisioning record
@@ -418,35 +458,43 @@ class Core:
         self._start_local_worker()
 
     def stop_local_worker(self) -> None:
-        """Stop the local worker the core started, if any, and start none from now on (shutdown)."""
+        """Stop the local workers the core started, if any, and start none from now on (shutdown)."""
         with self._worker_lock:
             self._worker_core_url = None
-            supervisor, self._own_supervisor = self._own_supervisor, None
-        if supervisor is not None:
+            stopping = []
+            for engine in self.engines.values():
+                if engine.own_supervisor is not None:
+                    stopping.append((engine, engine.own_supervisor))
+                    engine.own_supervisor = None
+        for engine, supervisor in stopping:
             supervisor.stop()
-            if self.supervisor is supervisor:
-                self.supervisor = None
+            if engine.supervisor is supervisor:
+                engine.supervisor = None
 
     def _start_local_worker(self) -> None:
-        """Start the local worker if the core is to run one, runs none yet, and the engine is ready."""
+        """Start a local worker on each engine that is ready and runs none yet, if the core is to run them."""
+        for engine in self.engines.values():
+            self._start_engine_worker(engine)
+
+    def _start_engine_worker(self, engine: LocalEngine) -> None:
         with self._worker_lock:
             core_url = self._worker_core_url
-            if core_url is None or self.supervisor is not None or self._closed or not self._leasing:
+            if core_url is None or engine.supervisor is not None or self._closed or not self._leasing:
                 return
-            launch = self.provisioner.worker_launch()
+            launch = engine.provisioner.worker_launch()
             if launch is None:
                 return
             try:
                 supervisor = self._worker_supervisor(launch)
                 supervisor.start(core_url=core_url, enrollment_token=self.enrollment_token, paths=self.paths, clock=self.clock)
             except Exception:  # noqa: BLE001 - the core keeps serving; the Hosts view shows no worker
-                log.exception("Starting the local worker on %s failed", launch.engine_root)
+                log.exception("Starting the local worker of %s on %s failed", engine.id, launch.engine_root)
                 return
-            self._own_supervisor = self.supervisor = supervisor
-        log.info("The engine is ready; starting the local worker with %s.", launch.python)
+            engine.own_supervisor = engine.supervisor = supervisor
+        log.info("Engine %s is ready; starting its local worker with %s.", engine.id, launch.python)
 
     def restart_local_worker(self) -> None:
-        """Restart the supervised local worker, so it registers again with its current model list.
+        """Restart every supervised local worker, so each registers again with its current model list.
 
         For model installs and removals (#3): a worker sends its model list only when it registers.
         First the running worker process is retired: its pending lease long-poll returns at once and it gets
@@ -454,15 +502,18 @@ class Core:
         otherwise be killed instead of stopping on request, and a job it took in that window would wait for
         its lease to expire while the new worker idles. Does nothing while the core supervises no worker.
         """
-        supervisor = self.supervisor
-        if supervisor is None:
-            return
-        status = supervisor.status()
-        if status.state == "running" and status.since is not None:
-            rows = self.db.query("SELECT id FROM workers WHERE host_id = ? AND registered_at >= ?", (LOCAL_HOST_ID, to_iso(status.since)))
-            self._retired.update(row["id"] for row in rows)
+        supervisors = self._supervisors()
+        for supervisor in supervisors:
+            status = supervisor.status()
+            if status.state == "running" and status.since is not None:
+                rows = self.db.query(
+                    "SELECT id FROM workers WHERE host_id = ? AND registered_at >= ?", (LOCAL_HOST_ID, to_iso(status.since))
+                )
+                self._retired.update(row["id"] for row in rows)
+        if supervisors:
             self.scheduler.wakeup.notify()
-        supervisor.restart()
+        for supervisor in supervisors:
+            supervisor.restart()
 
     def close(self) -> None:
         if self._closed:
@@ -476,7 +527,9 @@ class Core:
             if thread.is_alive():
                 log.error("%s did not stop in time.", thread.name)
         self.stop_local_worker()
-        self.provisioner.stop()
+        for engine in self.engines.values():
+            engine.provisioner.stop()
+        self.ffmpeg.stop()
         self.event_log.close()
         self.scheduler.wakeup.notify()
         self.db.close()
@@ -631,7 +684,11 @@ class Core:
         updater = self.updater
         update = updater.status() if updater is not None else read_status(self.paths, enabled=False)
         return SystemInfo(
-            version=__version__, data_dir=str(self.paths.root), bind=self.config.bind, engines=[self._wan2gp_info()], update=update
+            version=__version__,
+            data_dir=str(self.paths.root),
+            bind=self.config.bind,
+            engines=[self._engine_info(engine) for engine in self.engines.values()],
+            update=update,
         )
 
     def install_update(self) -> UpdateInstallStarted:
@@ -641,45 +698,50 @@ class Core:
             raise Conflict("This Cinewright does not check for updates; only the installed app on Windows does.", code="updates_off")
         return UpdateInstallStarted(version=updater.install())
 
-    def _wan2gp_info(self, status: ProvisioningStatus | None = None) -> EngineInfo:
-        """The engine as provisioning reports it; once `ready`, `version` is the pinned commit."""
-        status = status if status is not None else self.provisioner.status()
+    def _engine_info(self, engine: LocalEngine, status: ProvisioningStatus | None = None) -> EngineInfo:
+        """The engine as provisioning reports it; once `ready`, `version` is the engine's pinned version."""
+        status = status if status is not None else engine.provisioner.status()
         return EngineInfo(
-            id=WAN2GP,
-            name=self._engine_pins[WAN2GP].name,
+            id=engine.id,
+            name=engine.provisioner.name,
             version=status.version,
             state=status.state,
-            notice=self._engine_pins[WAN2GP].licence.notice,
+            notice=engine.provisioner.notice,
             progress=status.progress,
             error=status.error,
         )
 
-    def _engine_changed(self, status: ProvisioningStatus) -> None:
-        """Provisioning moved on (from its thread): publish the engine's new state; once ready, start the local worker.
+    def _engine_changed(self, engine: LocalEngine, status: ProvisioningStatus) -> None:
+        """Provisioning moved on (from its thread): publish the engine's new state; once ready, start its local worker.
 
         The state goes out as a live system event to unfiltered streams only; it is not stored, kept or replayed.
         """
         if not self._closed:
             self.event_log.publish_system(
-                SystemEvent(kind=SystemEventKind.ENGINE, engine=self._wan2gp_info(status), created_at=self.clock())
+                SystemEvent(kind=SystemEventKind.ENGINE, engine=self._engine_info(engine, status), created_at=self.clock())
             )
         if status.state == "ready":
-            self._start_local_worker()
+            self._start_engine_worker(engine)
+            self.ffmpeg.start()  # copies the engine's ffmpeg when it is the pinned build
 
     def start_provisioning(self) -> None:
-        """Provision the engine in the background unless it is ready; the app's lifespan calls this at start.
+        """Provision each engine in the background unless it is ready, and the core's own ffmpeg; the app's lifespan
+        calls this at start.
 
-        A ready engine whose optional wheels could not be downloaded earlier tries them again first, or probes
-        SageAttention again when it failed on another driver, unless a local worker already runs on its environment.
+        A ready engine whose optional parts could not be installed earlier tries them again first (Wan2GP: the optional
+        wheels, or the SageAttention probe after a driver change), unless a local worker already runs on its environment.
         """
-        if not self.provisioner.start() and self.supervisor is None:
-            self.provisioner.retry_optional()
+        for engine in self.engines.values():
+            if not engine.provisioner.start() and engine.supervisor is None:
+                engine.provisioner.retry_optional()
+        self.ffmpeg.start()
 
     def provision_engine(self, engine_id: str) -> EngineInfo:
-        if engine_id != WAN2GP:
-            raise NotFound(f"Engine {engine_id} is not known; the only engine is {WAN2GP}.")
-        self.provisioner.start()
-        return self._wan2gp_info()
+        engine = self.engines.get(engine_id)
+        if engine is None:
+            raise NotFound(f"Engine {engine_id} is not known; the engines are {', '.join(self.engines)}.")
+        engine.provisioner.start()
+        return self._engine_info(engine)
 
     def health(self) -> Health:
         checks: dict[str, str] = {}
@@ -1301,10 +1363,6 @@ class Core:
         quota = self.get_settings().model_store_quota_gb
         return quota * GB if quota is not None else None
 
-    def _engine_root(self) -> Path | None:
-        launch = self.provisioner.worker_launch()
-        return launch.engine_root if launch is not None else None
-
     def _in_background(self, name: str, target: Callable[[], None]) -> None:
         """Run `target` in a thread that `close` waits for; it ends early once `_closed` is set."""
 
@@ -1415,7 +1473,7 @@ class Core:
             return
         self._switch = None
         log.info("Switched the text encoder to %s.", switch.variant)
-        restarts = bool(switch.missing or merged == "updated") and self.supervisor is not None and not self._closed
+        restarts = bool(switch.missing or merged == "updated") and bool(self._supervisors()) and not self._closed
         if restarts:
             self._restart_for_models()
         # The previous variant's files go once the worker's replacement registered (`_local_worker_registered`): until it
@@ -1434,7 +1492,7 @@ class Core:
 
         A restart stops a running job (it returns to the queue), so a model change waits for the job.
         """
-        if self._closed or self.supervisor is None:
+        if self._closed or not self._supervisors():
             return
         with self._restart_lock:
             if not self._restart_pending and self._local_job_active():
@@ -1452,29 +1510,31 @@ class Core:
         if not self._restart_pending:  # read without the lock; a set flag is checked again under it
             return
         with self._restart_lock:
-            if not self._restart_pending or self._closed or self.supervisor is None or self._local_job_active():
+            if not self._restart_pending or self._closed or not self._supervisors() or self._local_job_active():
                 return
             self._restart_pending = False
         self.restart_local_worker()
 
     def _local_worker_registered(self) -> None:
-        """A local worker registered: register the store in WanGP's config and collect files left for deletion.
+        """A local worker registered: register the store with the engines (`EngineStoreHook`) and collect files left for
+        deletion.
 
-        WanGP writes its config at its first start, so an install before that could not merge into it; a merge that
-        changes the config restarts the worker once per core start, since WanGP reads its config only at import.
+        An engine may write its config only at its first start (Wan2GP does), so an install before that could not merge
+        into it; a merge that changes a config restarts the local workers once per core start, since an engine may read
+        its config only at import (Wan2GP does).
         After a text encoder switch this collection removes the previous variant's files. A file the previous worker
         held open, or one the last core start left, could not be deleted before this worker built its model list; once
         this collection deletes such a file, the worker restarts again to register without it.
         """
         try:
-            merged = self.models.register_in_wan2gp() if self.models.has_installs() else "unchanged"
+            merged = self.models.register_with_engines() if self.models.has_installs() else "unchanged"
             retried = self.models.collect_garbage()
         except (ModelStoreError, OSError) as exc:
             log.warning("Updating the model store after the local worker registered failed: %s", exc)
             return
-        if merged == "updated" and not self._config_restarted and self.supervisor is not None:
+        if merged == "updated" and not self._config_restarted and self._supervisors():
             self._config_restarted = True
-            log.info("Registered the model store in WanGP's configuration; restarting the local worker so WanGP reads it.")
+            log.info("Registered the model store in an engine's configuration; restarting the local workers so they read it.")
             self._restart_for_models()
         elif retried:
             log.info("Deleted model files the previous local worker held open; restarting the local worker so it registers without them.")
@@ -1851,7 +1911,7 @@ class Core:
             self.last_frame(sha256)
 
     def last_frame(self, sha256: str) -> str:
-        """The SHA-256 of the clip's last frame, a PNG blob of the asset store, made with the engine's ffmpeg on the
+        """The SHA-256 of the clip's last frame, a PNG blob of the asset store, made with the core's ffmpeg on the
         first call (#148, extend). It is no asset of its own: it goes with the clip, like the poster frame."""
         with self._frame_lock:
             row = self.db.query_one("SELECT media_type, last_frame_sha256 FROM assets WHERE sha256 = ?", (sha256,))
@@ -1868,7 +1928,10 @@ class Core:
             except posters.PosterError as exc:
                 raise Invalid(f"The last frame of clip {sha256} could not be read: {exc}") from exc
             if data is None:
-                raise Conflict("Continuing a clip needs the engine's ffmpeg to read its last frame; try again once the engine is ready.")
+                raise Conflict(
+                    "Continuing a clip needs ffmpeg to read its last frame, which Cinewright has not set up yet; "
+                    "try again once the engine is ready."
+                )
             writer = self.blobs.writer()
             try:
                 writer.write(data)
@@ -2193,20 +2256,14 @@ class Core:
                     writer.discard()  # no-op once placed
             return made
 
-    def _engine_ffmpeg(self) -> Path | None:
-        """The engine environment's ffmpeg, or None while the engine is not ready."""
-        launch = self.provisioner.worker_launch()
-        ffmpeg = launch.engine_root / FFMPEG_DIR / "ffmpeg.exe" if launch is not None else None
-        return ffmpeg if ffmpeg is not None and ffmpeg.is_file() else None
-
     def _engine_poster(self, video: Path) -> bytes | None:
-        """The default poster maker: the engine environment's ffmpeg, or None while the engine is not ready."""
-        ffmpeg = self._engine_ffmpeg()
+        """The default poster maker: the ffmpeg `FfmpegTool` finds, or None while there is none."""
+        ffmpeg = self.ffmpeg.path()
         return None if ffmpeg is None else posters.ffmpeg_poster(ffmpeg, video)
 
     def _engine_last_frame(self, video: Path) -> bytes | None:
         """The default last frame maker, like `_engine_poster`."""
-        ffmpeg = self._engine_ffmpeg()
+        ffmpeg = self.ffmpeg.path()
         return None if ffmpeg is None else posters.ffmpeg_last_frame(ffmpeg, video)
 
     def _posters_soon(self) -> None:
@@ -2374,14 +2431,15 @@ class Core:
         )
         latest = {row["host_id"]: row for row in rows}  # ascending order: the last row of a host wins
         health = {host_id: WorkerHealth.model_validate_json(row["health"]) for host_id, row in latest.items()}
-        supervisor = self.supervisor
-        if supervisor is not None:
+        for supervisor in self._supervisors():  # the first local worker that is not up and registered speaks for the host
             status = supervisor.status()
             local = latest.get(LOCAL_HOST_ID)
             if status.state != "running":
                 health[LOCAL_HOST_ID] = WorkerHealth(state="starting" if status.state == "starting" else "failed", detail=status.detail)
-            elif local is None or (status.since is not None and from_iso(local["registered_at"]) < status.since):
+                break
+            if local is None or (status.since is not None and from_iso(local["registered_at"]) < status.since):
                 health[LOCAL_HOST_ID] = WorkerHealth(state="starting", detail="The worker process runs and has not registered yet.")
+                break
         return health
 
     def list_hosts(self) -> HostList:

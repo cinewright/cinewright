@@ -154,9 +154,11 @@ def served(home: Path) -> Iterator[Served]:
     )
     model = registry.get(MODEL)
     assert model is not None
-    core.models.config_path.parent.mkdir(parents=True, exist_ok=True)
-    core.models.config_path.write_bytes(json.dumps(WGP_DEFAULTS, indent=4).encode())  # as Wan2GP's first start writes it
-    workers = InProcessWorkers(core.models.config_path, {MODEL_TYPE: tuple(f.name for q in model.quantizations for f in q.files)})
+    core.models.engine_hooks[0].config_path.parent.mkdir(parents=True, exist_ok=True)
+    core.models.engine_hooks[0].config_path.write_bytes(json.dumps(WGP_DEFAULTS, indent=4).encode())  # as Wan2GP's first start writes it
+    workers = InProcessWorkers(
+        core.models.engine_hooks[0].config_path, {MODEL_TYPE: tuple(f.name for q in model.quantizations for f in q.files)}
+    )
     server = uvicorn.Server(uvicorn.Config(create_app(core, supervisor=workers), log_config=None, timeout_graceful_shutdown=2))
     thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True, name="uvicorn")
     thread.start()
@@ -186,7 +188,7 @@ def test_an_estimate_turns_feasible_seconds_after_the_install_and_infeasible_aft
     assert took < FEASIBLE_WITHIN_S
     assert served.estimate()["route"]["model_id"] == MODEL
     assert served.workers.spawned == 2  # the core restarted the worker once; the app did not restart
-    config = json.loads(served.core.models.config_path.read_text(encoding="utf-8"))
+    config = json.loads(served.core.models.engine_hooks[0].config_path.read_text(encoding="utf-8"))
     assert config["checkpoints_paths"] == [str(served.core.paths.models_dir.resolve()), "ckpts", "."]
 
     response = served.http.delete(f"{API}/models/{MODEL}", params={"quant": QUANT})

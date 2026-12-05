@@ -1,0 +1,25 @@
+# Tools the core itself uses, independent of any engine, validated by cinewright.core.engines.ToolPins.
+# The core installs them into <data dir>/tools/ (cinewright.core.tools); every download is checked against the hashes
+# here, which come from the release or the downloaded file, never invented.
+#
+# ffmpeg makes poster frames (#141) and last frames (#148) of video assets. Same build as the Wan2GP pin's ffmpeg in
+# engines.yaml, so the core copies the verified files from a ready Wan2GP instead of downloading them again; keep the
+# two in step when either changes (a data test checks it).
+ffmpeg:
+  win_amd64:
+    version: "9.1"
+    url: https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip
+    sha256: b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd
+    size: 119467219
+    # The build is static and ships no DLLs.
+    bin_dir: ffmpeg-9.1-essentials_build/bin
+    files:
+      ffmpeg.exe:
+        sha256: ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07
+        size: 110590976
+      ffplay.exe:
+        sha256: b548206c6ecfef75675816c04eda3ca7414dea31ce02ddfc016fd804e0c6a897
+        size: 112080896
+      ffprobe.exe:
+        sha256: df0199f606faa88e9ad192732a7c3987acfb647663534c297772e17730611a08
+        size: 110374912
