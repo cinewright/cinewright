@@ -233,6 +233,7 @@ def test_a_model_that_needs_reference_images_runs_only_with_enough():
     assert few.reasons == ["feasibility: test-refs needs at least 2 reference images of the cast"]
 
 
-def test_no_bundled_model_takes_reference_images_yet():
-    # At the Wan2GP pin only other model types take subject references (LTX-2 MSR, Phantom, VACE); see ARCHITECTURE.md.
-    assert [model.id for model in Registry.load(DEFAULT_DIRECTORY).all() if model.reference_images] == []
+def test_the_bundled_reference_models_need_a_casts_images():
+    # At the Wan2GP pin only separate model types take subject references; of those, VACE 14B 2.2 met the licence criteria.
+    models = [model for model in Registry.load(DEFAULT_DIRECTORY).all() if model.reference_images]
+    assert [(m.id, m.reference_images, m.reference_images_min) for m in models] == [("wan-2.2-vace-14b", 4, 1)]

@@ -85,7 +85,7 @@ def test_a_lora_fits_the_registry_models_of_its_family_and_lives_in_their_wan2gp
     bundled = Registry.load()
     registry = Registry(bundled.all(), bundled.components(), [STYLE, CAMERA])
 
-    assert [m.id for m in registry.lora_models(CAMERA)] == ["wan-2.2-i2v-14b", "wan-2.2-t2v-14b"]
+    assert [m.id for m in registry.lora_models(CAMERA)] == ["wan-2.2-i2v-14b", "wan-2.2-t2v-14b", "wan-2.2-vace-14b"]
     assert registry.lora_path(CAMERA) == "loras/wan/dolly-in.safetensors"
     assert registry.lora_path(STYLE) == STYLE_PATH
     assert registry.lora("test-style") == STYLE and registry.lora("unknown") is None
@@ -332,7 +332,7 @@ def test_the_api_lists_installs_and_removes_a_lora(lstore):
         "install_state": "absent",
         "error": None,
     }
-    assert lora_item(lstore, CAMERA.id)["models"] == ["wan-2.2-i2v-14b", "wan-2.2-t2v-14b"]
+    assert lora_item(lstore, CAMERA.id)["models"] == ["wan-2.2-i2v-14b", "wan-2.2-t2v-14b", "wan-2.2-vace-14b"]
 
     response = lstore.client.post(f"{API}/loras/{STYLE.id}/install")
     assert response.status_code == 202, response.text
