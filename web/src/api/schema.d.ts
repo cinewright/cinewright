@@ -1355,7 +1355,7 @@ export interface components {
          * Capability
          * @enum {string}
          */
-        Capability: "t2i" | "i2i" | "t2v" | "i2v" | "v2v" | "audio" | "tts" | "upscale" | "lora_training";
+        Capability: "t2i" | "i2i" | "t2v" | "i2v" | "v2v" | "audio" | "tts" | "upscale" | "understand" | "lora_training";
         /** CapabilityEntry */
         CapabilityEntry: {
             capability: components["schemas"]["Capability"];

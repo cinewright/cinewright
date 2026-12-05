@@ -565,6 +565,8 @@ LORA_DIRS = {
     "relayvsr": None,
     "qwen-image-edit-2511": "qwen",
     "flux2-klein-4b": "flux2_klein_4b",
+    "qwen-3.5-4b": None,  # a vision-language model on llama.cpp takes no Wan2GP LoRAs
+    "qwen-3.5-9b": None,
 }
 
 

@@ -676,6 +676,7 @@
           "audio",
           "tts",
           "upscale",
+          "understand",
           "lora_training"
         ],
         "title": "Capability",

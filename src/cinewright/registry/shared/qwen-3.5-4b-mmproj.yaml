@@ -1,0 +1,14 @@
+# The vision projector (mmproj) of Qwen3.5-4B in bf16, which llama.cpp loads next to the language model for image
+# input. One file for both quantizations of qwen-3.5-4b.
+# Hash and size: lfs.oid and size from https://huggingface.co/api/models/bartowski/Qwen_Qwen3.5-4B-GGUF/tree/<revision>, read twice on 2026-12-05.
+# Licence: Apache-2.0, as the model.
+id: qwen-3.5-4b-mmproj
+source:
+  provider: huggingface
+  repo: bartowski/Qwen_Qwen3.5-4B-GGUF
+  revision: 4168f45a16a1290d65a4ec0fa312ae917a4c15d6
+files:
+  - name: mmproj-Qwen_Qwen3.5-4B-bf16.gguf
+    url: https://huggingface.co/bartowski/Qwen_Qwen3.5-4B-GGUF/resolve/4168f45a16a1290d65a4ec0fa312ae917a4c15d6/mmproj-Qwen_Qwen3.5-4B-bf16.gguf
+    sha256: 463f39bd1c291c1186c319a8c90ff8640aafa678b14cbee2232d695113dfbb66
+    size_bytes: 675569216

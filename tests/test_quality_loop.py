@@ -6,13 +6,17 @@ The scorer is a fake here (fixed scores, or the mock engine's `MockScorer`), as 
 from __future__ import annotations
 
 import json
+import shutil
+import sys
 import threading
 import time
 from collections.abc import Iterator, Sequence
+from pathlib import Path
 
 import anyio
+import httpx
 import pytest
-from conftest import mark_installed, stage
+from conftest import fake_detect, mark_installed, no_network, stage
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from pydantic import ValidationError
@@ -22,15 +26,17 @@ from test_e2e_mock import live_core as live_core  # noqa: PLC0414 - the fixture,
 from test_recipe_runs import lease
 from test_worker_loop import FakeCore, make_job, start_loop, wait_closed
 
+import cinewright.core.registry
 from cinewright.api.schemas import CalibrationStatus, Job, JobCompletion, JobRequest, JobState, Provenance
 from cinewright.core.core import Core, candidate_seeds, kept_seed
 from cinewright.core.errors import Invalid
+from cinewright.core.registry import Registry
 from cinewright.core.router import WorkerInfo
 from cinewright_worker.client import WorkerClient
 from cinewright_worker.engines import MOCK_STAND_IN_MODELS
 from cinewright_worker.engines.mock import MAX_SIDE, MockAdapter, fit_resolution, render_png
 from cinewright_worker.loop import WorkerLoop
-from cinewright_worker.scoring import Candidate, MockScorer, ScorerError, best
+from cinewright_worker.scoring import Candidate, LlamaCppScorer, MockScorer, ScorerError, best, rating
 
 API = "/api/v1"
 MODEL, QUANT = "z-image-turbo", "int8"
@@ -293,3 +299,144 @@ def test_the_mock_scorer_is_deterministic(tmp_path):
     scores = MockScorer().score(PROMPT, candidates)
     assert scores == MockScorer().score("another prompt", candidates)
     assert all(0 <= score < 1 for score in scores) and scores[0] != scores[1]
+
+
+# ---------------------------------------------------------------------- llama.cpp scorer (#16, part 2b)
+
+FAKE_SERVER = Path(__file__).parent / "data" / "fake_llama_server.py"
+
+
+def llama_scorer(tmp_path, mode: str = "logprobs") -> LlamaCppScorer:
+    model, mmproj = tmp_path / "model.gguf", tmp_path / "mmproj.gguf"
+    model.write_text(mode, encoding="utf-8")
+    mmproj.write_bytes(b"projector")
+    return LlamaCppScorer("Qwen3.5 4B Q8_0", [sys.executable, str(FAKE_SERVER)], str(model), str(mmproj), log_dir=str(tmp_path))
+
+
+def image_candidates(tmp_path, digits: Sequence[int]) -> list[Candidate]:
+    candidates = []
+    for index, digit in enumerate(digits):
+        path = tmp_path / f"candidate-{index}.png"
+        path.write_text(f"digit:{digit}", encoding="ascii")
+        candidates.append(Candidate(index, index * 4, ((str(path), "image/png"),)))
+    return candidates
+
+
+def test_the_llama_cpp_scorer_rates_each_candidate_with_the_expected_digit(tmp_path):
+    scorer = llama_scorer(tmp_path)
+    scores = scorer.score(PROMPT, image_candidates(tmp_path, [3, 8, 0]))
+    # 75 % on the digit, 25 % on the next one, over 9.
+    assert scores == pytest.approx([(0.75 * 3 + 0.25 * 4) / 9, (0.75 * 8 + 0.25 * 9) / 9, (0.25 * 1) / 9])
+    assert best(scores) == 1
+    assert scorer.needs_gpu and (tmp_path / "llama-server.log").is_file()
+
+
+def test_without_log_probabilities_the_answered_digit_counts(tmp_path):
+    assert llama_scorer(tmp_path, "text").score(PROMPT, image_candidates(tmp_path, [9, 2])) == pytest.approx([1.0, 2 / 9])
+
+
+def test_an_answer_that_is_no_digit_fails_the_scoring():
+    with pytest.raises(ScorerError, match="instead of a rating"):
+        rating({"choices": [{"message": {"content": "The image shows a lighthouse."}}]})
+    assert rating({"choices": [{"message": {"content": " 7"}}]}) == pytest.approx(7 / 9)
+
+
+def test_a_server_that_stops_while_loading_fails_the_scoring(tmp_path):
+    model, mmproj = tmp_path / "model.gguf", tmp_path / "mmproj.gguf"
+    model.write_text("x")
+    mmproj.write_text("x")
+    scorer = LlamaCppScorer("broken", [sys.executable, "-c", "raise SystemExit(3)"], str(model), str(mmproj), log_dir=str(tmp_path))
+    with pytest.raises(ScorerError, match="exit code 3"):
+        scorer.score(PROMPT, image_candidates(tmp_path, [1]))
+
+
+def test_the_worker_reads_the_scorer_the_core_configured(tmp_path):
+    server, model, mmproj = (tmp_path / name for name in ("llama-server.exe", "m.gguf", "p.gguf"))
+    for path in (server, model, mmproj):
+        path.write_bytes(b"x")
+    config = tmp_path / "scorer.json"
+    config.write_text(
+        json.dumps({"name": "Qwen3.5 9B Q4_K_M", "server": str(server), "model": str(model), "mmproj": str(mmproj), "ffmpeg": None})
+    )
+    scorer = LlamaCppScorer.from_config(str(config))
+    assert scorer is not None and scorer.name == "Qwen3.5 9B Q4_K_M" and scorer.server == [str(server)]
+    model.unlink()
+    assert LlamaCppScorer.from_config(str(config)) is None  # a file went missing: no scorer rather than a broken one
+    assert LlamaCppScorer.from_config(str(tmp_path / "absent.json")) is None
+
+
+class ReleasingAdapter(MockAdapter):
+    def __init__(self) -> None:
+        super().__init__(step_seconds=0.002)
+        self.released_before_scoring = False
+
+
+class GpuScorer(FixedScorer):
+    needs_gpu = True
+
+    def __init__(self, adapter: ReleasingAdapter) -> None:
+        super().__init__(scores=[0.1, 0.2])
+        self.adapter = adapter
+
+    def score(self, prompt, candidates):
+        self.adapter.released_before_scoring = self.adapter.loaded is None
+        return super().score(prompt, candidates)
+
+
+def test_the_worker_frees_the_engines_model_before_a_gpu_scorer_runs(tmp_path):
+    core = FakeCore()
+    try:
+        adapter = ReleasingAdapter()
+        core.queue.append(make_job(params={"steps": 1}).model_copy(update={"candidate_seeds": [1, 5]}))
+        _, thread, _ = start_loop(core, tmp_path, adapter=adapter, once=True, scorer=GpuScorer(adapter))
+        wait_closed(core, thread)
+        assert core.completed[0].candidate == 1
+        assert adapter.released_before_scoring and adapter.releases
+    finally:
+        core.shutdown()
+
+
+# ---------------------------------------------------------------------- the core's scorer configuration
+
+
+@pytest.fixture
+def scorer_core(config, registry_dir: Path, clock, tmp_path: Path) -> Iterator[Core]:
+    """A test core whose registry also holds the bundled Qwen3.5 models and their projectors."""
+    bundled = Path(cinewright.core.registry.DEFAULT_DIRECTORY)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    for model_id in ("qwen-3.5-4b", "qwen-3.5-9b"):
+        shutil.copy(bundled / f"{model_id}.yaml", registry_dir / f"{model_id}.yaml")
+        shutil.copy(Path(cinewright.core.registry.DEFAULT_SHARED_DIRECTORY) / f"{model_id}-mmproj.yaml", shared)
+    instance = Core(
+        config,
+        registry=Registry.load(registry_dir, shared_directory=shared),
+        detect=fake_detect,
+        clock=clock,
+        download_transport=httpx.MockTransport(no_network),
+    )
+    yield instance
+    instance.close()
+
+
+def test_the_core_configures_the_largest_installed_scorer_once_llama_cpp_is_ready(scorer_core: Core, tmp_path, monkeypatch):
+    core = scorer_core
+    llama = core.engines["llamacpp"].provisioner
+    monkeypatch.setattr(llama, "ready_root", lambda: tmp_path / "llama")
+    monkeypatch.setattr(core.ffmpeg, "path", lambda: None)
+    path = core.paths.engines_dir / "scorer.json"
+
+    core._write_scorer_config()
+    assert not path.exists()  # no scorer model installed
+
+    mark_installed(core, ("qwen-3.5-4b", "Q8_0"), ("qwen-3.5-9b", "Q4_K_M"))
+    core._write_scorer_config()
+    config = json.loads(path.read_text(encoding="utf-8"))
+    assert config["name"] == "Qwen3.5 9B Q4_K_M"  # 6.2 GB beats 4.6 GB
+    assert config["server"] == str(tmp_path / "llama" / "llama-server.exe")
+    assert config["model"].endswith("Qwen_Qwen3.5-9B-Q4_K_M.gguf") and config["mmproj"].endswith("mmproj-Qwen_Qwen3.5-9B-bf16.gguf")
+    assert config["ffmpeg"] is None
+
+    monkeypatch.setattr(llama, "ready_root", lambda: None)
+    core._write_scorer_config()
+    assert not path.exists()  # llama.cpp not ready: no scorer
