@@ -6,6 +6,7 @@ import { ChevronLeft, ChevronRight, Check, LayoutGrid, Square, X } from 'lucide-
 import { useEffect, useRef, useState } from 'react';
 
 import { assetContentUrl } from '../api/client';
+import { likenessDigit } from '../lib/useLikeness';
 
 export type PhotoState = 'chosen' | 'dropped' | 'open';
 
@@ -28,10 +29,12 @@ export interface CastCompareProps {
   /** A line under the photos, such as how many are chosen. */
   summary: string;
   busy?: boolean;
+  /** The likeness score of a photo from 0 to 1, when the local model rated it: a hint beside the eye's judgment. */
+  score?: (sha256: string) => number | undefined;
   onClose: () => void;
 }
 
-export function CastCompare({ name, items, anchors, start, state, onDecide, canDrop, summary, busy = false, onClose }: CastCompareProps) {
+export function CastCompare({ name, items, anchors, start, state, onDecide, canDrop, summary, busy = false, score, onClose }: CastCompareProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const [index, setIndex] = useState(() => Math.max(0, items.indexOf(start)));
   const [mode, setMode] = useState<'cover' | 'all'>('cover');
@@ -115,6 +118,7 @@ export function CastCompare({ name, items, anchors, start, state, onDecide, canD
         <figure className="compare__pane">
           <figcaption className="text-label">
             {index + 1} of {items.length} · {STATE_WORDS[currentState]}
+            {score?.(current) !== undefined ? ` · likeness ${likenessDigit(score(current) ?? 0)} of 9` : ''}
           </figcaption>
           <img className="compare__image" src={assetContentUrl(current)} alt={`Candidate ${current.slice(0, 8)}`} />
         </figure>

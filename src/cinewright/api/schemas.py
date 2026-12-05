@@ -111,11 +111,13 @@ MAX_CANDIDATES = 4  # most candidates one job generates for the quality loop (`J
 
 class InputRole(StrEnum):
     """What a job input is for: the `start` frame or image, the `end` frame of a clip (#148), a `reference` image of a cast
-    entry (#14; the core adds those from the request's `cast`, a request does not send them)."""
+    entry (#14; the core adds those from the request's `cast`, a request does not send them), a `candidate` a likeness
+    check (capability `understand`) compares with the references (only in the core's likeness checks, never in a request)."""
 
     START = "start"
     END = "end"
     REFERENCE = "reference"
+    CANDIDATE = "candidate"
 
 
 class Aspect(StrEnum):
@@ -145,7 +147,8 @@ class ClientKind(StrEnum):
 
 
 class JobKind(StrEnum):
-    """What a job does: `generation` makes outputs; `benchmark` measures a model on the local host for calibration."""
+    """What a job does: `generation` makes outputs (or, with capability `understand`, rates images: a likeness check,
+    #14); `benchmark` measures a model on the local host for calibration."""
 
     GENERATION = "generation"
     BENCHMARK = "benchmark"
@@ -445,6 +448,8 @@ def pixels(resolution: str) -> int:
 
 
 MAX_TRAINING_STEPS = 20_000  # most steps one LoRA training runs (#15)
+MAX_LIKENESS_CANDIDATES = 40  # most images one likeness check rates (#14)
+LIKENESS_REFERENCES = 4  # reference images of the entry a likeness check compares with
 TrainingRank = Annotated[int, Field(ge=2, le=256, description="LoRA rank (network dimension)")]
 
 
@@ -1782,6 +1787,37 @@ class CastLora(Contract):
     created_at: datetime
 
 
+class LikenessRequest(Contract):
+    """Images to rate against a cast entry's reference images (#14)."""
+
+    candidates: list[Sha256] = Field(
+        min_length=1, max_length=MAX_LIKENESS_CANDIDATES, description="Images of the Library, each once; clips are not rated"
+    )
+
+    @field_validator("candidates")
+    @classmethod
+    def _candidates_once(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("name each candidate once")
+        return value
+
+
+class LikenessScore(Contract):
+    """How closely an image shows a cast entry, as the local vision-language model rated it: a hint, the eye decides."""
+
+    sha256: Sha256
+    score: float = Field(ge=0, le=1, description="0: another subject; 1: the same subject as the reference images")
+    cast_version: int = Field(ge=1, description="The entry's version whose reference images it was compared with")
+    references: list[Sha256] = Field(description="The reference images it was compared with")
+    scorer: str = Field(description="The model that rated it")
+    job_id: str
+    created_at: datetime
+
+
+class LikenessList(Contract):
+    items: list[LikenessScore] = Field(description="The latest score of each rated image")
+
+
 class CastSummary(Contract):
     """A cast entry (#14): a character, a real person, a product or a pet that stays the same across jobs."""
 
@@ -2173,10 +2209,20 @@ class JobCompletion(Contract):
         "null for a job of one candidate",
     )
 
+    likeness: list[Annotated[float, Field(ge=0, le=1)]] | None = Field(
+        default=None,
+        max_length=MAX_LIKENESS_CANDIDATES,
+        description="Likeness checks only: per `candidate` input, in order, how closely it shows the entry of its "
+        "`reference` inputs, from 0 (not at all) to 1 (the same subject); null for other jobs",
+    )
+
     @model_validator(mode="after")
     def _outputs_or_measurements(self) -> Self:
-        if bool(self.outputs) == (self.measurements is not None):
-            raise ValueError("a completion carries either outputs (a generation job) or measurements (a benchmark), not both or neither")
+        carried = [bool(self.outputs), self.measurements is not None, self.likeness is not None]
+        if sum(carried) != 1:
+            raise ValueError(
+                "a completion carries exactly one of outputs (a generation job), measurements (a benchmark) and likeness (a likeness check)"
+            )
         return self
 
 

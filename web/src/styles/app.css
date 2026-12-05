@@ -1590,3 +1590,22 @@ button.asset__frame > .cast-pick {
 .drop-target--active {
   outline-color: var(--accent-mark);
 }
+
+/* A likeness score from the local model (#14): a hint beside a photo, coloured by how alike it rates it. */
+.likeness {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  font: var(--text-caption);
+  white-space: nowrap;
+}
+
+.likeness--high {
+  border-color: var(--accent-mark);
+}
+
+.likeness--low {
+  color: var(--ink-muted);
+}

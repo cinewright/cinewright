@@ -3,13 +3,14 @@
 // their own: whatever the Library shows under the entry, only the references here count. A click on a photo, or
 // "Compare side by side", opens the large comparison, where photos are kept or dropped one after the other.
 
-import { Columns2, ImagePlus, Star, Trash2, UserCheck } from 'lucide-react';
+import { Columns2, ImagePlus, ScanFace, Star, Trash2, UserCheck } from 'lucide-react';
 import { useRef, useState } from 'react';
 
 import { api, assetContentUrl, type CastSummary } from '../api/client';
 import { MAX_REFERENCES, asCover, isReference, movedReference, photoCount, references, withoutReference, withReference } from '../lib/castPhotos';
 import { startAssetDrag, useDropTarget } from '../lib/dragAsset';
 import { useApi } from '../lib/useApi';
+import { likenessDigit, useLikeness } from '../lib/useLikeness';
 import { CastCompare, GridSizeControl, useGridSize, type PhotoState } from './CastCompare';
 import { ErrorBanner, RetryButton } from './Feedback';
 
@@ -19,7 +20,12 @@ export function CastPhotos({ entry, onChanged, onClose }: { entry: CastSummary; 
   const [error, setError] = useState<unknown>();
   const upload = useRef<HTMLInputElement>(null);
   const photos = references(entry);
-  const made = (shots.data?.items ?? []).filter((asset) => !isReference(entry, asset.sha256));
+  const likeness = useLikeness(entry.id);
+  const [byLikeness, setByLikeness] = useState(false);
+  const unsorted = (shots.data?.items ?? []).filter((asset) => !isReference(entry, asset.sha256));
+  const made = byLikeness
+    ? [...unsorted].sort((a, b) => (likeness.scores.get(b.sha256) ?? -1) - (likeness.scores.get(a.sha256) ?? -1))
+    : unsorted;
   const full = photos.length >= MAX_REFERENCES;
   const [size, setSize] = useGridSize();
   // The compare view pages through the photos as they were when it opened, so a decision does not move the others.
@@ -103,6 +109,16 @@ export function CastPhotos({ entry, onChanged, onClose }: { entry: CastSummary; 
           <Columns2 strokeWidth={1.5} aria-hidden="true" />
           Compare side by side
         </button>
+        <button
+          type="button"
+          className="cw-btn cw-btn--secondary cw-btn--sm"
+          disabled={likeness.running || photos.length + made.length === 0}
+          title="The local vision-language model rates how closely each photo shows the subject of the first reference photos"
+          onClick={() => likeness.check([...made.map((asset) => asset.sha256), ...photos])}
+        >
+          <ScanFace strokeWidth={1.5} aria-hidden="true" />
+          {likeness.running ? 'Checking likeness' : 'Check likeness'}
+        </button>
         <button type="button" className="cw-btn cw-btn--ghost cw-btn--sm" onClick={onClose}>
           Close
         </button>
@@ -133,6 +149,7 @@ export function CastPhotos({ entry, onChanged, onClose }: { entry: CastSummary; 
                 <img src={assetContentUrl(sha256)} alt={`Reference photo ${index + 1}`} />
               </button>
               <span className="form-row">
+                <LikenessBadge score={likeness.scores.get(sha256)} />
                 {index === 0 ? (
                   <span className="cast-badge">Cover</span>
                 ) : (
@@ -183,7 +200,15 @@ export function CastPhotos({ entry, onChanged, onClose }: { entry: CastSummary; 
         aria-label="Made with drop area"
         {...outOfReferences.props}
       >
-        <h3 className="text-label">Made with {entry.name}</h3>
+        <div className="form-row">
+          <h3 className="text-label">Made with {entry.name}</h3>
+          {likeness.scores.size > 0 ? (
+            <label className="check">
+              <input type="checkbox" checked={byLikeness} onChange={(event) => setByLikeness(event.target.checked)} />
+              Most alike first
+            </label>
+          ) : null}
+        </div>
         <p className="text-caption cw-muted">
           Images made with this entry. They do not count until you use one as a reference: pick the ones that look most like {entry.name}.
         </p>
@@ -215,6 +240,7 @@ export function CastPhotos({ entry, onChanged, onClose }: { entry: CastSummary; 
                 <UserCheck strokeWidth={1.5} aria-hidden="true" />
                 Use as reference
               </button>
+              <LikenessBadge score={likeness.scores.get(asset.sha256)} />
             </li>
           ))}
         </ul>
@@ -229,6 +255,7 @@ export function CastPhotos({ entry, onChanged, onClose }: { entry: CastSummary; 
         {busy ? ' · Saving' : ''}
       </p>
       {error ? <ErrorBanner title="The photos were not changed" error={error} /> : null}
+      {likeness.error ? <ErrorBanner title="The likeness was not checked" error={likeness.error} /> : null}
       {comparing ? (
         <CastCompare
           name={entry.name}
@@ -240,9 +267,21 @@ export function CastPhotos({ entry, onChanged, onClose }: { entry: CastSummary; 
           canDrop={(sha256) => !isReference(entry, sha256) || photos.length > 1}
           summary={`${photoCount(photos.length)}${busy ? ' · Saving' : ''}`}
           busy={busy}
+          score={(sha256) => likeness.scores.get(sha256)}
           onClose={() => setComparing(null)}
         />
       ) : null}
     </section>
+  );
+}
+
+/** A likeness score as the model's digit, 0 to 9; nothing before a check. */
+export function LikenessBadge({ score }: { score: number | undefined }) {
+  if (score === undefined) return null;
+  const digit = likenessDigit(score);
+  return (
+    <span className={`likeness likeness--${digit >= 7 ? 'high' : digit >= 4 ? 'mid' : 'low'}`} title="Likeness as the local model rates it; your eye decides">
+      Likeness {digit}/9
+    </span>
   );
 }

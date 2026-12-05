@@ -57,6 +57,10 @@ class Scorer(Protocol):
     def score(self, prompt: str, candidates: Sequence[Candidate]) -> list[float]:
         """One score per candidate, in their order, each from 0 (does not match the prompt) to 1 (matches it fully)."""
 
+    def likeness(self, references: Sequence[tuple[str, str]], candidates: Sequence[tuple[str, str]]) -> list[float]:
+        """One score per candidate image (path, media type), in their order, each from 0 (another subject) to 1 (the same
+        subject as the reference images): a likeness check of a cast entry (#14)."""
+
 
 def best(scores: Sequence[float]) -> int:
     """The index of the highest score; the earliest candidate wins a tie, so the same scores keep the same candidate."""
@@ -84,6 +88,19 @@ class MockScorer:
             scores.append(int.from_bytes(digest.digest()[:4], "big") / 2**32)
         return scores
 
+    def likeness(self, references: Sequence[tuple[str, str]], candidates: Sequence[tuple[str, str]]) -> list[float]:
+        """1 for a candidate with the bytes of a reference image, else a value below 0.9 from its bytes."""
+        known = set()
+        for path, _media_type in references:
+            with open(path, "rb") as file:
+                known.add(hashlib.sha256(file.read()).digest())
+        scores = []
+        for path, _media_type in candidates:
+            with open(path, "rb") as file:
+                digest = hashlib.sha256(file.read()).digest()
+            scores.append(1.0 if digest in known else int.from_bytes(digest[:4], "big") / 2**32 * 0.9)
+        return scores
+
 
 # ---------------------------------------------------------------------- llama.cpp
 
@@ -91,6 +108,12 @@ IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp"}
 VIDEO_FRAMES = 3  # frames of a clip the model sees: near its start, middle and end
 SERVER_START_TIMEOUT_S = 600.0  # loading the model (and the first CUDA initialisation) can take minutes
 REQUEST_TIMEOUT_S = 300.0
+LIKENESS_INSTRUCTION = (
+    "The first {count} image(s) show one subject: a person, character, animal, product or place. "
+    "Does the last image show this same subject? Judge identity only: face and build, hair, clothes, colours and "
+    "markings; ignore pose, angle, framing, light and background. "
+    "Answer with one digit from 0 (another subject) to 9 (unmistakably the same) and nothing else."
+)
 INSTRUCTION = (
     'You check whether generated media matches its prompt. Prompt: "{prompt}"\n'
     "How well do the image(s) match the prompt (subject, details, style, composition)? "
@@ -182,18 +205,33 @@ class LlamaCppScorer:
     def score(self, prompt: str, candidates: Sequence[Candidate]) -> list[float]:
         with tempfile.TemporaryDirectory(prefix="cinewright-score-") as work:
             images = [self._images(candidate, work) for candidate in candidates]
-            port = free_port()
-            process = self._start(port, work)
+            text = INSTRUCTION.format(prompt=prompt.replace('"', "'"))
+            return self._serve(work, lambda port: [self._ask(port, paths, text) for paths in images])
+
+    def likeness(self, references: Sequence[tuple[str, str]], candidates: Sequence[tuple[str, str]]) -> list[float]:
+        refs = [(path, media_type) for path, media_type in references if media_type in IMAGE_TYPES]
+        if not refs:
+            raise ScorerError("The entry has no reference image to compare with.", code="scoring_unsupported")
+        if any(media_type not in IMAGE_TYPES for _, media_type in candidates):
+            raise ScorerError("A likeness check rates images only.", code="scoring_unsupported")
+        text = LIKENESS_INSTRUCTION.format(count=len(refs))
+        with tempfile.TemporaryDirectory(prefix="cinewright-likeness-") as work:
+            return self._serve(work, lambda port: [self._ask(port, [*refs, candidate], text) for candidate in candidates])
+
+    def _serve(self, work: str, ask: Callable[[int], list[float]]) -> list[float]:
+        """Run `ask` with a llama.cpp server on a free port, started for it and stopped after."""
+        port = free_port()
+        process = self._start(port, work)
+        try:
+            self._wait_ready(port, process)
+            return ask(port)
+        finally:
+            process.terminate()
             try:
-                self._wait_ready(port, process)
-                return [self._rate(port, prompt, paths) for paths in images]
-            finally:
-                process.terminate()
-                try:
-                    process.wait(30)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(10)
+                process.wait(30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(10)
 
     # ------------------------------------------------------------------ internals
 
@@ -257,13 +295,13 @@ class LlamaCppScorer:
             time.sleep(0.5)
         raise ScorerError(f"llama.cpp's server did not load the model within {self.start_timeout:.0f} s.")
 
-    def _rate(self, port: int, prompt: str, images: list[tuple[str, str]]) -> float:
+    def _ask(self, port: int, images: Sequence[tuple[str, str]], text: str) -> float:
         content: list[dict[str, Any]] = []
         for path, media_type in images:
             with open(path, "rb") as file:
                 data = base64.b64encode(file.read()).decode("ascii")
             content.append({"type": "image_url", "image_url": {"url": f"data:{media_type};base64,{data}"}})
-        content.append({"type": "text", "text": INSTRUCTION.format(prompt=prompt.replace('"', "'"))})
+        content.append({"type": "text", "text": text})
         body = {
             "messages": [{"role": "user", "content": content}],
             "max_tokens": 3,

@@ -81,6 +81,9 @@ PREEMPTED = ("preempted", "The batch job made way for an interactive job; it run
 UNSPECIFIC_ENGINE_CODES = (None, "", "cancelled", "engine_failed")
 
 
+LIKENESS_CAPABILITY = "understand"  # a likeness check of a cast entry (#14): the scorer rates images, no engine runs
+
+
 class LeaseLost(Exception):
     """The core no longer knows this lease (404/409): the job was cancelled or handed to another worker."""
 
@@ -357,6 +360,8 @@ class WorkerLoop:
             return self._fail(job, "input_unavailable", f"An input could not be downloaded from the core: {exc}", retryable=True)
         except ValueError as exc:  # foreign URL or hash mismatch: retrying would not help
             return self._fail(job, "input_unavailable", f"An input was refused: {exc}")
+        if job.get("capability") == LIKENESS_CAPABILITY:
+            return self._run_likeness(job, paths)
         engine_job = EngineJob(
             job_id=job["job_id"],
             engine_model=job["engine_model"],
@@ -591,6 +596,30 @@ class WorkerLoop:
         files = [OutputFile(path=path, media_type=media_type, name=os.path.basename(path)) for path, media_type in candidates[kept].files]
         load_seconds = next((status.load_seconds for status in statuses if status.load_seconds), None)
         self._upload_and_complete(job, files, statuses[kept].accepted_extra, load_seconds, candidate=kept)
+        return None
+
+    def _run_likeness(self, job: dict[str, Any], paths: list[str]) -> None:
+        """A likeness check (#14): the scorer rates each `candidate` input against the `reference` inputs; no engine runs
+        and nothing is uploaded, the job completes with the scores."""
+        if self.scorer is None:
+            return self._fail(job, "scorer_unavailable", "This worker has no scorer, so it cannot check likeness.")
+        items = list(zip(job.get("inputs", []), paths, strict=True))
+        references = [(path, str(item.get("media_type") or "")) for item, path in items if item.get("role") == "reference"]
+        candidates = [(path, str(item.get("media_type") or "")) for item, path in items if item.get("role") == "candidate"]
+        self._events(job, [{"kind": "progress", "data": {"phase": "scoring", "step": None, "total_steps": None, "percent": 0.0}}])
+        if getattr(self.scorer, "needs_gpu", False):
+            try:  # the scorer's model needs the memory the engine's model holds; the next job loads it again
+                self.adapter.release()
+            except Exception as exc:  # noqa: BLE001 - scoring may still fit; a failure to load shows as its own error
+                log.warning("The engine could not free its model before the likeness check: %s", exc)
+        try:
+            scores = [min(1.0, max(0.0, float(score))) for score in self.scorer.likeness(references, candidates)]
+            if len(scores) != len(candidates) or not all(math.isfinite(score) for score in scores):
+                raise scoring.ScorerError(f"The scorer returned {len(scores)} scores for {len(candidates)} images.")
+        except Exception as exc:  # noqa: BLE001 - a scorer failure fails the job, never the worker
+            return self._fail(job, getattr(exc, "code", "scoring_failed"), f"The likeness could not be rated: {exc}")
+        version = self._engine_version
+        self._close(job, "completed", lambda: self.client.complete(job["job_id"], job["lease_id"], [], version, likeness=scores))
         return None
 
     def _events(self, job: dict[str, Any], events: list[dict[str, Any]]) -> None:

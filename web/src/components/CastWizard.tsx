@@ -2,57 +2,20 @@
 // requests as the manual way (Create with a start image and the entry, Photos, Train a LoRA, Create with the entry), so
 // nothing here bypasses the core's checks; the guide only puts them in order and keeps its place per entry.
 
-import { Check, Columns2, Images, Sparkles, Wand2 } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Check, Columns2, Images, ScanFace, Sparkles, Wand2 } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
 
 import { api, assetContentUrl, isAbort, type CastSummary, type Estimate, type Job } from '../api/client';
 import { photoCount, references, trainingRequest } from '../lib/castPhotos';
 import { ANGLES, FRESH, MIN_TRAINING_PHOTOS, STEPS, loadWizard, saveWizard, testRequest, variantRequest, type WizardState } from '../lib/castWizard';
 import { useDropTarget } from '../lib/dragAsset';
+import { useJobs } from '../lib/useJobs';
+import { useLikeness } from '../lib/useLikeness';
+import { LikenessBadge } from './CastPhotos';
 import { formatDuration } from '../lib/format';
 import { CastCompare, GridSizeControl, useGridSize, type PhotoState } from './CastCompare';
 import { ErrorBanner } from './Feedback';
 import { isTerminal } from './JobRow';
-
-const POLL_MS = 3000;
-
-/** The jobs with these ids, loaded at once and then every few seconds until each has ended. */
-function useJobs(ids: readonly string[]): { jobs: Record<string, Job>; error: unknown } {
-  const [jobs, setJobs] = useState<Record<string, Job>>({});
-  const [error, setError] = useState<unknown>();
-  const known = useRef<Record<string, Job>>({});
-  const key = ids.join(',');
-  useEffect(() => {
-    const controller = new AbortController();
-    let timer: number | undefined;
-    const tick = () => {
-      const open = ids.filter((id) => {
-        const job = known.current[id];
-        return !job || !isTerminal(job);
-      });
-      if (open.length === 0) return;
-      Promise.all(open.map((id) => api.job(id, controller.signal)))
-        .then((loaded) => {
-          known.current = { ...known.current, ...Object.fromEntries(loaded.map((job) => [job.id, job])) };
-          setJobs(known.current);
-          setError(undefined);
-          timer = window.setTimeout(tick, POLL_MS);
-        })
-        .catch((failure: unknown) => {
-          if (isAbort(failure)) return;
-          setError(failure);
-          timer = window.setTimeout(tick, POLL_MS * 3);
-        });
-    };
-    tick();
-    return () => {
-      controller.abort();
-      window.clearTimeout(timer);
-    };
-    // `key` names the ids, so the effect restarts only when they change.
-  }, [key]);
-  return { jobs, error };
-}
 
 function progressText(job: Job | undefined): string {
   if (!job) return 'Loading';
@@ -152,6 +115,7 @@ function Choose({
   const [dropped, setDropped] = useState<Set<string>>(() => new Set());
   const [size, setSize] = useGridSize();
   const [comparing, setComparing] = useState<{ items: string[]; start: string } | null>(null);
+  const likeness = useLikeness(entry.id);
   const count = chosen.size;
   const enough = count >= MIN_TRAINING_PHOTOS;
   // Photos dragged in from the desktop (or a Library item from another window) join the choice, chosen.
@@ -225,6 +189,16 @@ function Choose({
           <Columns2 strokeWidth={1.5} aria-hidden="true" />
           Compare side by side
         </button>
+        <button
+          type="button"
+          className="cw-btn cw-btn--secondary cw-btn--sm"
+          disabled={likeness.running || candidates.length === 0}
+          title="The local vision-language model rates how closely each photo shows the subject of the cover"
+          onClick={() => likeness.check(candidates)}
+        >
+          <ScanFace strokeWidth={1.5} aria-hidden="true" />
+          {likeness.running ? 'Checking likeness' : 'Check likeness'}
+        </button>
         <span className="text-caption cw-muted">Double-click a photo to compare it large with the cover. Drag in photos of your own.</span>
       </div>
       <ul
@@ -248,6 +222,7 @@ function Choose({
                 <img src={assetContentUrl(sha256)} alt="" />
                 {chosen.has(sha256) ? <Check className="cast-pick" strokeWidth={2} aria-hidden="true" /> : null}
               </button>
+              <LikenessBadge score={likeness.scores.get(sha256)} />
             </li>
           );
         })}
@@ -270,6 +245,7 @@ function Choose({
         </button>
       </div>
       {error ? <ErrorBanner title="The photos were not saved" error={error} /> : null}
+      {likeness.error ? <ErrorBanner title="The likeness was not checked" error={likeness.error} /> : null}
       {comparing ? (
         <CastCompare
           name={entry.name}
@@ -279,6 +255,7 @@ function Choose({
           state={photoState}
           onDecide={decide}
           summary={`${count} chosen · training needs at least ${MIN_TRAINING_PHOTOS}`}
+          score={(sha256) => likeness.scores.get(sha256)}
           onClose={() => setComparing(null)}
         />
       ) : null}

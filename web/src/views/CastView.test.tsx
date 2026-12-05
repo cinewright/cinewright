@@ -568,4 +568,40 @@ describe('CastView', () => {
     fireEvent.drop(screen.getByLabelText('Made with drop area'), carrying(SECOND, 'reference'));
     await waitFor(() => expect(patches[3]).toEqual({ references: [FRAME, PHOTO, SHOT] }));
   });
+
+  it('checks likeness with the local model, shows the scores and sorts the shots by them', async () => {
+    const SHOT = '2'.repeat(64);
+    const OTHER = '3'.repeat(64);
+    let checked: unknown;
+    let scored = false;
+    renderView({
+      'GET /api/v1/cast': () => ({ items: [member()] }),
+      'GET /api/v1/assets': () => ({ items: [libraryItem({ sha256: SHOT }), libraryItem({ sha256: OTHER })], next_cursor: null }),
+      [`POST /api/v1/cast/${'a'.repeat(32)}/likeness`]: (body) => {
+        checked = body;
+        return { id: 'likeness-1' };
+      },
+      'GET /api/v1/jobs/likeness-1': () => {
+        scored = true;
+        return { id: 'likeness-1', state: 'succeeded', outputs: [], request: {}, created_at: CREATED, generation_id: 'likeness-1', client: 'ui' };
+      },
+      [`GET /api/v1/cast/${'a'.repeat(32)}/likeness`]: () => ({
+        items: scored
+          ? [
+              { sha256: OTHER, score: 8 / 9, cast_version: 1, references: [PHOTO], scorer: 'Qwen3.5 4B Q8_0', job_id: 'likeness-1', created_at: CREATED },
+              { sha256: SHOT, score: 2 / 9, cast_version: 1, references: [PHOTO], scorer: 'Qwen3.5 4B Q8_0', job_id: 'likeness-1', created_at: CREATED },
+            ]
+          : [],
+      }),
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Photos · 1' }));
+    await screen.findByRole('button', { name: 'Compare shot 22222222' });
+    fireEvent.click(screen.getByRole('button', { name: 'Check likeness' }));
+    await waitFor(() => expect(checked).toEqual({ candidates: [SHOT, OTHER, PHOTO] }));
+    expect(await screen.findByText('Likeness 8/9')).toBeTruthy();
+    expect(screen.getByText('Likeness 2/9')).toBeTruthy();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Most alike first' }));
+    const shots = within(screen.getByRole('list', { name: 'Made with Rook' })).getAllByRole('img');
+    expect(shots.map((img) => img.getAttribute('alt'))).toEqual(['Shot 33333333', 'Shot 22222222']);
+  });
 });

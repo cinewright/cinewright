@@ -2444,11 +2444,12 @@
         "type": "object"
       },
       "InputRole": {
-        "description": "What a job input is for: the `start` frame or image, the `end` frame of a clip (#148), a `reference` image of a cast\nentry (#14; the core adds those from the request's `cast`, a request does not send them).",
+        "description": "What a job input is for: the `start` frame or image, the `end` frame of a clip (#148), a `reference` image of a cast\nentry (#14; the core adds those from the request's `cast`, a request does not send them), a `candidate` a likeness\ncheck (capability `understand`) compares with the references (only in the core's likeness checks, never in a request).",
         "enum": [
           "start",
           "end",
-          "reference"
+          "reference",
+          "candidate"
         ],
         "title": "InputRole",
         "type": "string"
@@ -2757,6 +2758,24 @@
             "title": "Lease Id",
             "type": "string"
           },
+          "likeness": {
+            "anyOf": [
+              {
+                "items": {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                "maxItems": 40,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Likeness checks only: per `candidate` input, in order, how closely it shows the entry of its `reference` inputs, from 0 (not at all) to 1 (the same subject); null for other jobs",
+            "title": "Likeness"
+          },
           "load_seconds": {
             "anyOf": [
               {
@@ -2908,7 +2927,7 @@
         "type": "object"
       },
       "JobKind": {
-        "description": "What a job does: `generation` makes outputs; `benchmark` measures a model on the local host for calibration.",
+        "description": "What a job does: `generation` makes outputs (or, with capability `understand`, rates images: a likeness check,\n#14); `benchmark` measures a model on the local host for calibration.",
         "enum": [
           "generation",
           "benchmark"
@@ -3448,6 +3467,107 @@
           "items"
         ],
         "title": "LicenseNotices",
+        "type": "object"
+      },
+      "LikenessList": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "The latest score of each rated image",
+            "items": {
+              "$ref": "#/components/schemas/LikenessScore"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "LikenessList",
+        "type": "object"
+      },
+      "LikenessRequest": {
+        "additionalProperties": false,
+        "description": "Images to rate against a cast entry's reference images (#14).",
+        "properties": {
+          "candidates": {
+            "description": "Images of the Library, each once; clips are not rated",
+            "items": {
+              "description": "Lowercase hex SHA-256",
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "maxItems": 40,
+            "minItems": 1,
+            "title": "Candidates",
+            "type": "array"
+          }
+        },
+        "required": [
+          "candidates"
+        ],
+        "title": "LikenessRequest",
+        "type": "object"
+      },
+      "LikenessScore": {
+        "additionalProperties": false,
+        "description": "How closely an image shows a cast entry, as the local vision-language model rated it: a hint, the eye decides.",
+        "properties": {
+          "cast_version": {
+            "description": "The entry's version whose reference images it was compared with",
+            "minimum": 1.0,
+            "title": "Cast Version",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "references": {
+            "description": "The reference images it was compared with",
+            "items": {
+              "description": "Lowercase hex SHA-256",
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "title": "References",
+            "type": "array"
+          },
+          "score": {
+            "description": "0: another subject; 1: the same subject as the reference images",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Score",
+            "type": "number"
+          },
+          "scorer": {
+            "description": "The model that rated it",
+            "title": "Scorer",
+            "type": "string"
+          },
+          "sha256": {
+            "description": "Lowercase hex SHA-256",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sha256",
+          "score",
+          "cast_version",
+          "references",
+          "scorer",
+          "job_id",
+          "created_at"
+        ],
+        "title": "LikenessScore",
         "type": "object"
       },
       "Limits": {
@@ -8380,6 +8500,159 @@
           }
         },
         "summary": "Update Cast",
+        "tags": [
+          "library"
+        ]
+      }
+    },
+    "/api/v1/cast/{cast_id}/likeness": {
+      "get": {
+        "description": "The latest likeness score of each image rated against the entry, best first.",
+        "operationId": "listCastLikeness",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cast_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{32}$",
+              "title": "Cast Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LikenessList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Implemented"
+          }
+        },
+        "summary": "List Cast Likeness",
+        "tags": [
+          "library"
+        ]
+      },
+      "post": {
+        "description": "Queue a likeness check (#14): the local vision-language model rates how closely each candidate image shows the\nentry, compared with its first four reference photos; the job runs on this computer only and makes no outputs. Its\nscores land in `GET /cast/{cast_id}/likeness`. 409 when no such model is installed. A hint: the person decides.",
+        "operationId": "checkCastLikeness",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cast_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{32}$",
+              "title": "Cast Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LikenessRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Implemented"
+          }
+        },
+        "summary": "Check Cast Likeness",
         "tags": [
           "library"
         ]

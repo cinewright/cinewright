@@ -42,6 +42,7 @@ from pydantic import ValidationError
 from cinewright import __version__
 from cinewright.api.schemas import (
     API_PREFIX,
+    LIKENESS_REFERENCES,
     MAX_CANDIDATES,
     MAX_CAST_REFERENCES,
     MAX_VARIATIONS,
@@ -101,6 +102,9 @@ from cinewright.api.schemas import (
     LeaseRequest,
     LibraryTotals,
     LicenseNotices,
+    LikenessList,
+    LikenessRequest,
+    LikenessScore,
     LoraDescriptor,
     LoraInstall,
     LoraList,
@@ -239,7 +243,7 @@ ASSET_DELETE_RETRY_S = 0.1
 Detector = Callable[[Path, str], HardwareProfile]
 
 _JOB_SELECT = "SELECT jobs.*, agents.name AS agent_name FROM jobs LEFT JOIN agents ON agents.id = jobs.agent_id"
-_INPUT_ORDER = {InputRole.START: 0, InputRole.END: 1, InputRole.REFERENCE: 2}
+_INPUT_ORDER = {InputRole.START: 0, InputRole.END: 1, InputRole.REFERENCE: 2, InputRole.CANDIDATE: 3}
 _STATUS_RANK = {CalibrationStatus.RUNS: 0, CalibrationStatus.SLOW: 1, CalibrationStatus.WONT_RUN: 2}
 
 
@@ -452,8 +456,9 @@ class Core:
     def _engine_ffmpegs(self) -> list[Path | None]:
         return [engine.provisioner.ffmpeg() for engine in self.engines.values()]
 
-    def _scorer_config(self) -> dict[str, str | None] | None:
-        """The vision-language model the local workers score candidates with (#16), or None.
+    def _scorer_choice(self) -> tuple[ModelDescriptor, Any, Any, Path] | None:
+        """The vision-language model the local workers score with (#16): (model, quantization, projector file, llama.cpp
+        root), or None.
 
         Needs a ready llama.cpp engine and an installed quantization of a model that offers `understand`; of several it
         takes the largest (the user decides by what they install), then the higher `preference`.
@@ -479,6 +484,16 @@ class Core:
         if not choices:
             return None
         _, _, model, quant, projector = max(choices, key=lambda choice: (choice[0], choice[1]))
+        return model, quant, projector, root
+
+    def _scorer_config(self) -> dict[str, str | None] | None:
+        """The scorer configuration for the local workers (`scorer.json`), or None without a scorer (`_scorer_choice`)."""
+        choice = self._scorer_choice()
+        if choice is None:
+            return None
+        model, quant, projector, root = choice
+        provisioner = self.engines[LLAMACPP].provisioner
+        assert isinstance(provisioner, ReleaseProvisioner)
         ffmpeg = self.ffmpeg.path()
         return {
             "name": f"{model.name} {quant.id}",
@@ -734,6 +749,7 @@ class Core:
             engine=row["engine"],
             engine_version=row["engine_version"],
             models=frozenset(json.loads(row["models"])),
+            scorer=row["scorer"],
         )
 
     def _calibration_rows(self) -> list[CalibrationResult]:
@@ -1688,6 +1704,8 @@ class Core:
             return self._plan_training(request)
         if any(item.role == InputRole.REFERENCE for item in request.inputs):
             raise Invalid("Reference images come from cast entries: name the entries in cast instead of sending reference inputs.")
+        if request.capability == Capability.UNDERSTAND or any(item.role == InputRole.CANDIDATE for item in request.inputs):
+            raise Invalid("Images are rated only by a likeness check: POST /cast/{cast_id}/likeness names the candidates.")
         if sum(item.role == InputRole.START for item in request.inputs) > 1:
             raise Invalid("A job takes at most one start input; name one asset with the role start.")
         ends = sum(item.role == InputRole.END for item in request.inputs)
@@ -2845,6 +2863,125 @@ class Core:
         if not still_named:
             self._remove_store_files([path])
 
+    def check_likeness(self, cast_id: str, spec: LikenessRequest) -> Job:
+        """Queue a likeness check (#14): the local vision-language model rates how closely each candidate image shows the
+        entry, compared with its first reference images. Only local, as it carries the entry's photos; a hint for the
+        person curating the entry, who decides."""
+        choice = self._scorer_choice()
+        if choice is None:
+            raise Conflict(
+                "A likeness check needs the local vision-language model: install Qwen3.5 under Models, "
+                "so that the llama.cpp engine can rate the images."
+            )
+        model, quant, _, _ = choice
+        with self.db.transaction() as conn:
+            entry = casting.get(conn, cast_id)
+        if not entry.references:
+            raise Invalid(f"{entry.name} has no reference photo to compare with.")
+        for sha256 in spec.candidates:
+            row = self.db.query_one("SELECT media_type FROM assets WHERE sha256 = ?", (sha256,))
+            if row is None:
+                raise NotFound(f"Asset {sha256} does not exist.")
+            if not row["media_type"].startswith("image/"):
+                raise Invalid(f"Asset {sha256} is no image ({row['media_type']}); a likeness check rates images only.")
+        request = JobRequest(
+            capability=Capability.UNDERSTAND,
+            prompt=f"Likeness of {entry.name}",
+            inputs=[JobInput(sha256=sha256, role=InputRole.CANDIDATE) for sha256 in spec.candidates],
+            cast=[cast_id],
+            priority=Priority.INTERACTIVE,
+            data_class=entry.data_class,
+        )
+        data_class = self._data_class(request)
+        route = Route(
+            model_id=model.id,
+            quant=quant.id,
+            host_id=LOCAL_HOST_ID,
+            engine=LLAMACPP,
+            reasons=[f"likeness: {model.name} {quant.id} rates {len(spec.candidates)} image(s) on {LOCAL_HOST_ID}"],
+        )
+        job_id = uuid4().hex
+        with self._tx() as tx:
+            snapshot = casting.snapshot(casting.resolve(tx.conn, [cast_id]), LIKENESS_REFERENCES)
+            tx.conn.execute(
+                "INSERT INTO jobs (id, kind, state, priority, capability, data_class, request, route, seed, client, created_at, "
+                "generation_id, cast_snapshot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    job_id,
+                    JobKind.GENERATION.value,
+                    JobState.QUEUED.value,
+                    request.priority.value,
+                    request.capability.value,
+                    data_class.value,
+                    request.model_dump_json(),
+                    route.model_dump_json(),
+                    0,
+                    ClientKind.UI.value,
+                    to_iso(tx.now),
+                    job_id,
+                    casting.dump(snapshot),
+                ),
+            )
+            tx.emit(job_id, EventKind.STATE, {"state": JobState.QUEUED.value})
+            tx.wake_workers = True
+        return self.get_job(job_id)
+
+    def _complete_likeness(self, worker_id: str, job_id: str, completion: JobCompletion) -> None:
+        if completion.likeness is None or completion.outputs or completion.measurements is not None:
+            raise Invalid("A likeness check completes with likeness scores only.")
+        with self._tx() as tx:
+            row = self._active_job(tx.conn, worker_id, job_id, completion.lease_id)
+            request = JobRequest.model_validate_json(row["request"])
+            candidates = [item.sha256 for item in request.inputs if item.role == InputRole.CANDIDATE]
+            if len(completion.likeness) != len(candidates):
+                raise Invalid(f"The job rates {len(candidates)} image(s); the completion has {len(completion.likeness)} score(s).")
+            worker = self._worker_record(tx.conn, worker_id)
+            entries = casting.load(row["cast_snapshot"])
+            references = casting.reference_hashes(entries, LIKENESS_REFERENCES)
+            entry = entries[0] if entries else None
+            scorer = worker.scorer or "unknown"
+            alive = entry is not None and tx.conn.execute("SELECT 1 FROM cast_entries WHERE id = ?", (entry.id,)).fetchone() is not None
+            if alive and entry is not None:
+                for sha256, score in zip(candidates, completion.likeness, strict=True):
+                    tx.conn.execute(
+                        "INSERT INTO cast_likeness (cast_id, sha256, score, cast_version, refs, scorer, job_id, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (entry.id, sha256, score, entry.version, json.dumps(references), scorer, job_id, to_iso(tx.now)),
+                    )
+            transition(
+                tx,
+                job_id,
+                JobState.SUCCEEDED,
+                {"likeness": list(completion.likeness)},
+                finished_at=to_iso(tx.now),
+                lease_id=None,
+                lease_expires_at=None,
+            )
+
+    def cast_likeness(self, cast_id: str) -> LikenessList:
+        """The latest likeness score of each image rated against the entry (#14)."""
+        with self.db.transaction() as conn:
+            casting.get(conn, cast_id)  # NotFound for an unknown entry
+            rows = conn.execute(
+                "SELECT * FROM cast_likeness WHERE id IN (SELECT MAX(id) FROM cast_likeness WHERE cast_id = ? GROUP BY sha256) "
+                "ORDER BY score DESC, id",
+                (cast_id,),
+            ).fetchall()
+        return LikenessList(
+            items=[
+                LikenessScore(
+                    sha256=row["sha256"],
+                    score=row["score"],
+                    cast_version=row["cast_version"],
+                    references=json.loads(row["refs"]),
+                    scorer=row["scorer"],
+                    job_id=row["job_id"],
+                    created_at=from_iso(row["created_at"]),
+                )
+                for row in rows
+            ]
+        )
+
     def _remove_store_files(self, paths: Iterable[str]) -> None:
         for path in paths:
             try:
@@ -3269,6 +3406,8 @@ class Core:
         `reference_images` conditioning, at most the model's `reference_images`; a training takes every one (#15)."""
         if model is None or not any(entry.conditioning == "reference_images" for entry in entries):
             return []
+        if capability == Capability.UNDERSTAND:  # a likeness check compares with the entry's first images
+            return casting.reference_hashes(entries, LIKENESS_REFERENCES)
         limit = MAX_CAST_REFERENCES if capability == Capability.LORA_TRAINING else model.reference_images
         return casting.reference_hashes(entries, limit)
 
@@ -3378,6 +3517,9 @@ class Core:
     def complete_job(self, worker_id: str, job_id: str, completion: JobCompletion) -> None:
         if self._job_kind(job_id) == JobKind.BENCHMARK:  # a job's kind never changes
             self._complete_benchmark(worker_id, job_id, completion)
+            return
+        if self._job_capability(job_id) == Capability.UNDERSTAND:  # a likeness check (#14): scores, no outputs
+            self._complete_likeness(worker_id, job_id, completion)
             return
         if not completion.outputs:
             raise Invalid("A generation job completes with at least one output and no measurements.")
@@ -3714,6 +3856,8 @@ def kept_seed(seed: int, candidates: int, candidate: int | None) -> int:
 def _refuse_benchmark_output(row: sqlite3.Row) -> None:
     if row["kind"] == JobKind.BENCHMARK.value:
         raise Conflict(f"Job {row['id']} is a benchmark, which uploads no outputs; complete it with its measurements.")
+    if row["capability"] == Capability.UNDERSTAND.value:
+        raise Conflict(f"Job {row['id']} is a likeness check, which uploads no outputs; complete it with its scores.")
 
 
 def _light(rows: list[CalibrationResult]) -> CalibrationStatus | None:

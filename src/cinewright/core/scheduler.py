@@ -61,6 +61,7 @@ class WorkerRecord:
     engine: str
     engine_version: str | None
     models: frozenset[str]
+    scorer: str | None = None  # the vision-language model it scores with (#16); it then also takes likeness checks (#14)
 
 
 RECIPE_STEP_FAILED = "recipe_step_failed"  # error code of a recipe step whose need failed (#12)
@@ -193,6 +194,11 @@ class Scheduler:
         self._bundled: dict[str, int] = {}
 
     def serves(self, worker: WorkerRecord, route: Route) -> bool:
+        model = self.registry.get(route.model_id)
+        if model is not None and model.understander:
+            # A vision-language model runs in no worker of its own: a worker of its host that scores with it takes the job
+            # (a likeness check, #14).
+            return route.host_id == worker.host_id and worker.scorer is not None
         binding = self.registry.binding(route.model_id, route.quant, route.engine)
         return (
             binding is not None

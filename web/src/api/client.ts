@@ -327,6 +327,10 @@ export const api = {
   /** 201 with the entry; 422 without consent for a person, 409 `cast_exists` for a taken name. */
   createCast: (spec: CastCreate) => request<CastSummary>('POST', '/api/v1/cast', { body: spec }),
   /** Changes an entry (its reference photos: the first is the cover); each change counts its version up. 422 for a photo it may not use. */
+  checkLikeness: (castId: string, candidates: readonly string[]) =>
+    request<Job>('POST', '/api/v1/cast/{cast_id}/likeness', { params: { cast_id: castId }, body: { candidates: [...candidates] } }),
+  castLikeness: (castId: string, signal?: AbortSignal) =>
+    request<Schemas['LikenessList']>('GET', '/api/v1/cast/{cast_id}/likeness', { params: { cast_id: castId }, signal }),
   updateCast: (castId: string, patch: CastPatch) =>
     request<CastSummary>('PATCH', '/api/v1/cast/{cast_id}', { params: { cast_id: castId }, body: patch }),
   /** Deletes the entry (204); a person's consent record stays, revoked, and the photos stay in the Library. */
