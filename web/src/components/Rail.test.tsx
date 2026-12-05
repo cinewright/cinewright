@@ -25,10 +25,13 @@ function renderRail(running: boolean) {
   return { hostReads, setUsed: (mb: number) => (used = mb) };
 }
 
-/** Let the stubbed fetches and the state updates after them settle. */
+/**
+ * Let the stubbed fetches and the state updates after them settle. Each round waits for a macrotask (only the intervals
+ * are faked), which runs every pending microtask first: a fixed number of microtask turns was too few on a loaded CI runner.
+ */
 async function settle() {
   await act(async () => {
-    for (let round = 0; round < 5; round += 1) await Promise.resolve();
+    for (let round = 0; round < 5; round += 1) await new Promise((resolve) => setTimeout(resolve, 0));
   });
 }
 
