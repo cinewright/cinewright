@@ -1,0 +1,81 @@
+# Qwen Image Edit Plus (2511) 20B, an instruction-based image editor (#108). Source of truth: Wan2GP
+# defaults/qwen_image_edit_plus2_20B.json and models/qwen/qwen_handler.py at the pinned commit
+# (38758d3c73366422efcf609abb63cab8385f3552).
+# Hashes and sizes: Hugging Face API (LFS oid = sha256) for DeepBeepMeep/Qwen_image at the revision below, read on
+# 2026-12-05 (then on the main branch).
+#
+# The shared engine files (Qwen2.5-VL text encoder, tokenizer and processor files, VAE) are in `requires`. Left out:
+# the preload of the definition (qwen_image_edit_20B's inpainting LoRA, loaded only for inpainting, which Cinewright does
+# not run); the Wan2GP adapter empties it (UNUSED_PRELOADS).
+id: qwen-image-edit-2511
+name: Qwen Image Edit Plus (2511) 20B
+vendor: Qwen
+family: Qwen Image
+# Image editing only: the Wan2GP adapter passes the i2i input image as the first reference image (`image_refs`, mode
+# "KI": the main subject or scene, which the edit keeps) and the prompt as the instruction. Without a reference image the
+# model would generate from text, which Qwen Image itself does better, so it offers no t2i. Inpainting, outpainting,
+# several reference images and control images are not mapped.
+capabilities: [i2i]
+limits:
+  # Wan2GP resolution choices for a 1920x1088 pixel budget, VAE block size 16, 4K presets off (as for Z-Image).
+  resolutions: [
+    1920x1088, 1088x1920, 1440x1440, 1536x1024, 1024x1536, 1920x832, 832x1920, 2048x768, 1024x1792, 1088x1088,
+    1024x1024, 1280x720, 720x1280, 1600x400, 1280x544, 544x1280, 1104x832, 832x1104, 960x960, 960x544,
+    544x960, 832x624, 624x832, 720x720, 832x480, 480x832, 672x384, 384x672, 512x512, 576x320,
+    320x576, 448x448, 448x256, 256x448, 320x320,
+  ]
+  max_frames: null
+  min_frames: null
+  frames_step: null
+  fps: []
+  max_duration_s: null
+license:
+  # Hugging Face card of Qwen/Qwen-Image-Edit-2511: license apache-2.0 (LICENSE of QwenLM/Qwen-Image read).
+  name: Apache-2.0
+  url: https://www.apache.org/licenses/LICENSE-2.0
+  commercial_use: true
+  geo_exclusions: []
+quantizations:
+  # Wan2GP picks the file by the transformer_quantization override that the Wan2GP adapter sets for each job:
+  # bf16 = first URL, int8 = the quanto int8 file.
+  - id: bf16
+    format: safetensors
+    files:
+      - name: qwen_image_edit_plus2_20B_bf16.safetensors
+        url: https://huggingface.co/DeepBeepMeep/Qwen_image/resolve/75c70695c563a235a5d14e37f110d499b3ecbd1c/qwen_image_edit_plus2_20B_bf16.safetensors
+        sha256: 0417bbae23b20fd3db5c3ee8d7c34ee6e666762c922f92994df5f59731f18ae2
+        size_bytes: 40861048293
+  - id: int8
+    format: safetensors
+    files:
+      - name: qwen_image_edit_plus2_20B_quanto_bf16_int8.safetensors
+        url: https://huggingface.co/DeepBeepMeep/Qwen_image/resolve/75c70695c563a235a5d14e37f110d499b3ecbd1c/qwen_image_edit_plus2_20B_quanto_bf16_int8.safetensors
+        sha256: 67c1642db72ac3906a091807712b6a65a8bd461457fd73009400816c9be96c76
+        size_bytes: 20488214755
+requires: [qwen-image-shared]
+prompt_dialect:
+  style: natural
+  notes: >-
+    An edit instruction, not a description of a new image: say what changes and what stays, for example "the same scene,
+    but in a black suit; keep the face, pose, lighting and background". Quote text to write or replace.
+defaults:
+  # Wan2GP default settings for qwen_image_edit_plus2_20B: models/_settings.json (30 steps) and the Qwen handler's
+  # update_default_settings (guidance 4); resolution from the definition.
+  steps: 30
+  guidance: 4
+  resolution: 1024x1024
+# Quality tiers (#136), square like the default: balanced is the default above. Wan2GP notes the best identity
+# preservation at 1080p, which best approaches.
+quality_tiers:
+  draft: {resolution: 720x720}
+  balanced: {resolution: 1024x1024}
+  best: {resolution: 1440x1440}
+source:
+  provider: huggingface
+  repo: DeepBeepMeep/Qwen_image
+  revision: 75c70695c563a235a5d14e37f110d499b3ecbd1c
+engines:
+  - {engine: wan2gp, model_type: qwen_image_edit_plus2_20B, quant: bf16}
+  - {engine: wan2gp, model_type: qwen_image_edit_plus2_20B, quant: int8}
+# Wan2GP LoRA folder of these model types: the Qwen family handler's get_lora_dir at the pinned commit.
+lora_dir: qwen
