@@ -163,6 +163,7 @@ from cinewright.core.errors import Conflict, CoreError, Infeasible, Invalid, Not
 from cinewright.core.events import EventLog, Published
 from cinewright.core.licenses import license_notices
 from cinewright.core.local_engines import LocalEngine, Provisioner, default_provisioners
+from cinewright.core.mediasize import media_resolution
 from cinewright.core.modelstore import (
     GB,
     Eviction,
@@ -2238,7 +2239,8 @@ class Core:
         with self.db.transaction() as conn:
             # Placed under the database's lock, so a deletion of the same bytes cannot remove the file before it is recorded.
             sha256 = self.blobs.place(upload)
-            provenance = input_provenance(sha256, media_type, upload.size_bytes, now, client, agent)
+            resolution = media_resolution(self.blobs.path(sha256), media_type)
+            provenance = input_provenance(sha256, media_type, upload.size_bytes, now, client, agent, resolution)
             row = record_asset(conn, provenance, data_class, None, now)
         return asset_from_row(row)
 
@@ -3114,7 +3116,12 @@ class Core:
                         f"Output {output.name} was uploaded as {record.media_type}, so it cannot be completed as {output.media_type}."
                     )
                 provenance = output_provenance(
-                    asset=ProvenanceAsset(sha256=output.sha256, media_type=record.media_type, size_bytes=record.size_bytes),
+                    asset=ProvenanceAsset(
+                        sha256=output.sha256,
+                        media_type=record.media_type,
+                        size_bytes=record.size_bytes,
+                        resolution=media_resolution(self.blobs.path(output.sha256), record.media_type),
+                    ),
                     job_id=job_id,
                     request=request,
                     recipe=RecipeRef.model_validate_json(row["recipe"]) if row["recipe"] else None,
