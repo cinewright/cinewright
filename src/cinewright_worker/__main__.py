@@ -29,6 +29,7 @@ MOCK_STAND_IN_MODELS = (
     "ti2v_2_2",
     "longcat_video",
     "seedvr2",
+    "seedvr2_7b",
     "ltx2_22B_distilled",
     "ltx2_22B_distilled_gguf_q4_k_m",
     "ltx2_22B_distilled_gguf_q6_k",
