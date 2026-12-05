@@ -1742,7 +1742,7 @@ class JobCompletion(Contract):
     candidate: int | None = Field(
         default=None,
         ge=0,
-        lt=MAX_CANDIDATES,
+        le=MAX_CANDIDATES - 1,
         description="Quality loop (#16): index in `candidate_seeds` of the candidate whose outputs these are; "
         "null for a job of one candidate",
     )
