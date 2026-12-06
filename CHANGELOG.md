@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.0](https://github.com/cinewright/cinewright/compare/v0.5.0...v0.6.0) (2026-12-06)
+
+
+### Features
+
+* let Auto take the end-frame model that passed the visual QA and mark the others experimental ([#251](https://github.com/cinewright/cinewright/issues/251)) ([3b7d654](https://github.com/cinewright/cinewright/commit/3b7d6542a8dfc9c5ed623106e5827f27e93c6e4c))
+* offer Wan 2.1 Fun InP 14B, trained for first and last frame ([#243](https://github.com/cinewright/cinewright/issues/243)) ([86c3456](https://github.com/cinewright/cinewright/commit/86c3456cb4717d07a5e00c5a4e802eee1848ae45))
+
 ## [0.5.0](https://github.com/cinewright/cinewright/compare/v0.4.0...v0.5.0) (2026-12-06)
 
 
