@@ -1,0 +1,30 @@
+# Cast: a job with a cast entry keeps that entry's look.
+feature: cast
+scenarios:
+  - id: cast-mara-cafe
+    title: Cast member Mara drinks coffee in a café
+    rubric: cast-identity
+    output: clip
+    duration_s: 5
+    requires: [reference_images]
+    setup: >-
+      A cast entry "QA Mara" of kind fictional with the input `portrait` as its only reference image and the description
+      "a woman in her thirties with shoulder-length auburn hair, green eyes and a red knitted scarf". Create it before the
+      run (POST /cast) unless it exists, and name its id in the request's cast list.
+    detail: her face
+    intent: >-
+      A user has a fictional character in the cast and puts her in a new scene: Mara sits at a café table and drinks
+      from a cup. She must be recognisably the same woman as in her reference (hair, face, scarf) throughout the clip;
+      the scene comes from the prompt, not from the reference photo.
+    request:
+      capability: t2v
+      prompt: Mara sits at a small café table by the window and drinks from a white coffee cup
+      cast: ["<id of QA Mara>"]
+      quality: balanced
+      aspect: "16:9"
+      params: {seed: 7801, duration_s: 5}
+    references: [portrait]
+    criteria:
+      - must: Her hair colour and length, face shape and the red scarf match the reference.
+      - must: The cup reaches her mouth and goes back down by her hand's motion; it does not float or merge with her hand.
+      - should: The café, not the reference photo's background, is the setting.

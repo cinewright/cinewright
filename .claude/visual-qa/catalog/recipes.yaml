@@ -1,0 +1,22 @@
+# Recipes: several steps under one generation.
+feature: recipes
+scenarios:
+  - id: recipe-keyframe-harbour
+    title: Keyframe to clip of a harbour
+    router: true
+    rubric: i2v
+    output: clip
+    duration_s: 5
+    detail: the boats' hulls and the quay
+    intent: >-
+      A user runs Keyframe to clip on a harbour prompt: a still is rendered, then a clip starts on it with a slow push.
+      The clip's first frame is the keyframe; boats rock on the water and the quay stays rigid.
+    request:
+      capability: i2v
+      prompt: a small fishing harbour at dawn, wooden boats moored at a stone quay
+      recipe: {id: keyframe-to-clip, version: 1}
+      quality: balanced
+      params: {seed: 8301, duration_s: 5}
+    criteria:
+      - must: The stone quay and the boats keep their shape; boats rock with the water, they do not drift through each other.
+      - should: The camera pushes in slowly.

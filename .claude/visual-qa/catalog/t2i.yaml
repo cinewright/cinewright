@@ -1,0 +1,44 @@
+# Text to image: the prompt's every element, bound to the right attributes, with sound anatomy and mechanics.
+feature: t2i
+scenarios:
+  - id: t2i-fisherman-hands
+    title: Old fisherman mending a net, hands in front
+    rubric: t2i
+    output: image
+    intent: >-
+      A user wants a believable photo of a person at work: an old fisherman on a wooden pier mends a net at golden hour,
+      his hands close to the camera. The picture is only usable if the hands look like hands holding a net and the pier
+      looks like a pier; a pretty face with mangled fingers or bent planks is a failure, not a minor flaw.
+    request:
+      capability: t2i
+      prompt: >-
+        an old fisherman with a grey beard mends a fishing net on a wooden pier at golden hour, his weathered hands
+        holding the net close to the camera, boats in the background
+      quality: balanced
+      aspect: "16:9"
+      params: {seed: 7101}
+    criteria:
+      - must: Both hands have five fingers, joined at plausible joints, and they hold the net (the net's strands pass between the fingers).
+      - must: The pier planks run straight and parallel; boats in the background have one hull each and float on the water.
+      - should: Golden-hour light falls from one direction, consistent between face, hands and background.
+
+  - id: t2i-bicycle-door
+    title: Red bicycle at a blue door, plant and cat
+    rubric: t2i
+    output: image
+    intent: >-
+      A user describes a small scene with several objects, each with its own colour and place. The picture must keep
+      every colour on its own object and every object where the prompt puts it; a blue bicycle at a red door is wrong
+      even when it looks good. A bicycle must be one that could be ridden.
+    request:
+      capability: t2i
+      prompt: >-
+        a red bicycle leans against a blue wooden door, a potted lemon tree stands to the left of the door, a grey cat
+        sits on the stone step in front of the door, morning light
+      quality: balanced
+      aspect: "16:9"
+      params: {seed: 7102}
+    criteria:
+      - must: The bicycle is red and the door is blue; neither colour leaks onto the other object.
+      - must: The lemon tree is to the left of the door and the cat sits on the step in front of it.
+      - must: The bicycle has two wheels, a frame that connects them, pedals, a chain and handlebars, in an arrangement that could be ridden.

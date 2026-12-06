@@ -1,0 +1,47 @@
+# Image to video: starts on the image, moves as asked, clean to the last frame.
+feature: i2v
+scenarios:
+  - id: i2v-lighthouse-sea
+    title: Gentle waves and drifting clouds at the lighthouse
+    rubric: i2v
+    output: clip
+    duration_s: 4
+    regression: ["#238"]
+    detail: the sky in the upper right quarter, at full size
+    intent: >-
+      A user animates a calm coastal photo: the sea moves gently and the clouds drift, nothing else happens. The clip
+      must look like footage of that coast. Specks, dots or blips in the sky or anywhere else, even for a few frames,
+      are image faults, not birds; the lighthouse and the cliffs are rigid and must not move except with the camera.
+    request:
+      capability: i2v
+      prompt: gentle waves roll onto the rocks, clouds drift slowly across the sky
+      inputs: [{input: lighthouse, role: start}]
+      quality: balanced
+      params: {seed: 4243, duration_s: 4}
+    references: [lighthouse]
+    criteria:
+      - must: The sky stays free of specks, dots and blips in every frame, checked on a full-size crop of the sky.
+      - must: The lighthouse and the cliffs keep their shape and do not crawl or shimmer.
+      - should: The waves move toward the shore and break on the rocks, not backwards.
+
+  - id: i2v-portrait-turn
+    title: The woman turns her head and smiles
+    rubric: i2v
+    output: clip
+    duration_s: 5
+    detail: the face
+    intent: >-
+      A user animates a portrait: the woman turns her head toward the window and smiles. She must stay the same person
+      throughout; a face that changes shape, eyes that drift apart or a smile that melts fails the clip. Her body and the
+      background stay still apart from what the turn moves.
+    request:
+      capability: i2v
+      prompt: she slowly turns her head toward the window and smiles
+      inputs: [{input: portrait, role: start}]
+      quality: balanced
+      params: {seed: 7402, duration_s: 5}
+    references: [portrait]
+    criteria:
+      - must: The face is the same person's in the first and the last frame (face shape, eyes, nose, hair).
+      - must: The head turns and she smiles; the motion is smooth, without jumps.
+      - should: The background and her shoulders stay still apart from what the head turn moves.

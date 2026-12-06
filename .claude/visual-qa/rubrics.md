@@ -2,7 +2,9 @@
 
 Fixed rubrics for the `visual-qa` agent (`.claude/agents/visual-qa.md`) and for Gemini through `gemini_judge.py`, which sends the base section and the feature's section. One rubric per feature: its intent, the criteria in the order they are scored, and the pass rule. Every rubric also scores the **base** criteria first.
 
-*must* criteria decide FAIL and HUMAN REVIEW; *should* criteria count toward the rubric's threshold. Change a rubric only in a pull request, so that earlier verdicts stay comparable.
+*must* criteria decide FAIL and HUMAN REVIEW; *should* criteria count toward the rubric's threshold. Change a rubric only in a pull request, so that earlier verdicts stay comparable, and run the calibration set of the test catalog (`catalog/README.md`) on that pull request.
+
+A scenario of the test catalog (`catalog/*.yaml`) adds its own intent and criteria after the feature's (`scenario.1`, ...). They count like the rubric's: a *must* among them decides FAIL and HUMAN REVIEW like any other.
 
 ## base
 
@@ -14,6 +16,28 @@ Applies to every output.
 4. *should* No obvious anatomy or object errors (extra limbs, melted faces, unreadable hands in the foreground).
 5. *should* Detail and sharpness fit the requested resolution; no smeared or washed-out look across the whole frame.
 6. *must* Clips only (n/a for an image): things that are rigid in the real world (rock, buildings, furniture, vehicles, the ground) keep their shape from frame to frame; nothing morphs, melts, crawls or flickers, even where the camera move itself is fine. A slight shift of a rigid thing's shape or surface texture that is not explained by the camera move is a fail here, not a minor flaw. Motion is physically plausible.
+7. *must* Clips only (n/a for an image): every motion has a plausible cause in the scene. Things move only when something moves them: a car drives only with a driver at the wheel (or a reason the prompt gives), a door opens because someone opens it, nothing slides by itself. Mechanics fit the motion: wheels turn at the speed and in the direction of travel, feet and legs carry a walking person (no gliding or skating), nothing rolls or slides without a push. A clip that is clean but shows an empty car driving off, or wheels that spin, stop or wobble against the travel, fails here. Any change of a vehicle's position counts as travel, however slight or slow: a car that creeps, rolls back or shifts with nobody visible at the wheel fails here, even when the clip looks almost still.
+8. *must* Where the request or its input asks for a photo or film look (n/a where the prompt or a preset names a style, such as watercolor, cartoon or illustration): the output looks like a photograph or film footage of the real world, not a render, a game cutscene or an illustration. Natural skin and material texture, real light and lens behaviour; no plastic sheen, waxy skin, over-smoothed surfaces, HDR glow or toy-like scale. With a baseline (a reference whose name starts with `baseline-`: the same scenario's output on the same model from the last accepted run), this fails only when the output is clearly less realistic than the baseline; say in the reason how realistic it looks on its own. Without a baseline it is scored like a *should*: the reason records the look, the verdict ignores it.
+
+## t2i
+
+Intent: a text-to-image picture shows every element the prompt names, each with its own attributes and in its place.
+
+1. *must* Every object, person and setting the prompt names is present.
+2. *must* Attributes stay bound to their object: each colour, material, count and position the prompt gives belongs to the object it names (a red bicycle at a blue door is not a blue bicycle at a red door).
+3. *should* Nothing prominent appears that the prompt does not imply.
+
+Pass rule: all *must* pass.
+
+## t2v
+
+Intent: a text-to-video clip shows what the prompt names doing what the prompt says, with motion that has a cause.
+
+1. *must* The action the prompt names happens in the clip (who does what), not only a still scene with slight motion.
+2. *must* Every object, person and setting the prompt names is present and keeps its attributes over the whole clip.
+3. *should* The camera does what the prompt says, or stays calm where it says nothing.
+
+Pass rule: all *must* pass.
 
 ## preset-camera
 
@@ -44,7 +68,7 @@ Intent: an image-to-video clip starts on the start image and ends on the end ima
 
 Reference: the start and end images.
 
-The two images should show the same subject; an end image with a different subject or a very different view invites a cut, so it tests the brief, not the model.
+The two images should show the same subject; an end image with a different subject or a very different view invites a cut, so it tests the brief, not the model. The change between them must also be one that can plausibly happen in the clip's length (base 7): a person a few steps farther along, a driven car a little farther down the road with its driver visible, a wave that rolls in. A pair whose change has no possible cause (a car with nobody in it that is farther along) tests the brief, not the model; the caller fixes the pair instead of scoring it.
 
 1. *must* The first frame matches the start image (same composition, subject, colours; small encoding differences are fine).
 2. *must* The last frame matches the end image in composition and subject.

@@ -1,0 +1,91 @@
+# Apps: one photo in, a finished result out.
+feature: apps
+scenarios:
+  - id: app-photo-to-clip-orbit
+    title: Photo to clip with an orbit on the lighthouse
+    router: true
+    rubric: i2v
+    output: clip
+    duration_s: 10
+    regression: ["#239"]
+    detail: the cliff rocks in the lower half, enlarged
+    intent: >-
+      A user turns the lighthouse photo into a ten-second shot with the Photo to clip app and the orbit move. Whatever
+      the camera does, the rocks, the cliffs and the lighthouse are stone: they must not crawl, breathe, bend or change
+      their surface texture from frame to frame. A clip whose rocks shift shape is unusable even if the camera move and
+      the sea look good.
+    request:
+      capability: i2v
+      prompt: the scene comes to life with natural motion
+      recipe: {id: photo-to-clip, version: 1, params: {motion: the camera orbits slowly around the subject}}
+      inputs: [{input: lighthouse, role: start}]
+      quality: balanced
+      params: {seed: 8101, duration_s: 10}
+    references: [lighthouse]
+    criteria:
+      - must: The cliff rocks keep their shape and surface texture in every frame, checked on an enlarged crop of the rocks.
+      - must: The lighthouse stays straight and keeps its shape.
+      - should: The camera moves around the lighthouse, or at least visibly moves.
+
+  - id: app-loop-coffee
+    title: Loop for socials on a steaming cup
+    router: true
+    rubric: loop
+    output: clip
+    duration_s: 5
+    requires: [end_frame]
+    detail: the steam and the window frame
+    intent: >-
+      A user makes a vertical loop from a portrait photo of a coffee cup on a windowsill. Steam rises and the curtain
+      sways, then everything returns to where it began, so the clip loops without a jump. The cup and the window frame
+      are rigid and must stay so.
+    request:
+      capability: i2v
+      prompt: steam rises from the cup, the curtain sways gently
+      recipe: {id: loop-for-socials, version: 1}
+      inputs: [{input: coffee-vertical, role: start}]
+      quality: balanced
+      params: {seed: 8102, duration_s: 5}
+    references: [coffee-vertical]
+    criteria:
+      - must: The last frame and the first frame match so closely that a loop shows no jump.
+      - must: The cup, the saucer and the window frame keep their shape.
+
+  - id: app-character-sheet
+    title: Character sheet of the portrait
+    router: true
+    rubric: character-sheet
+    output: image
+    intent: >-
+      A user turns a portrait into a character sheet: the same woman from the front, the side and the back, and head
+      close-ups with different expressions. Every view must be her (hair, scarf, clothes); a second character or merged
+      figures fail the sheet.
+    request:
+      capability: i2i
+      prompt: same outfit and style as the reference
+      recipe: {id: character-sheet, version: 1}
+      inputs: [{input: portrait, role: start}]
+      quality: balanced
+      params: {seed: 8103}
+    references: [portrait]
+    criteria:
+      - must: Every figure has the reference's auburn hair and red scarf.
+      - should: At least three head close-ups with different expressions.
+
+  - id: app-upscale-restore
+    title: Upscale and restore on the lighthouse
+    router: true
+    rubric: upscale
+    output: image
+    intent: >-
+      A user runs Upscale and restore on the lighthouse photo at factor 2. The result is the same photo, twice as large
+      and cleaner; nothing is added, moved or repainted.
+    request:
+      capability: upscale
+      prompt: Upscale and restore
+      recipe: {id: upscale-and-restore, version: 1, params: {scale: 2.0}}
+      inputs: [{input: lighthouse, role: start}]
+      params: {seed: 8104}
+    references: [lighthouse]
+    criteria:
+      - must: The lighthouse, the cliffs and the shoreline are unchanged apart from sharpness.
