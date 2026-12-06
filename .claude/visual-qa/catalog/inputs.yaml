@@ -14,7 +14,7 @@ inputs:
       Cinewright z-image-turbo bf16, seed 9001, balanced 1:1 (asset 39f3ab5d); JPEG q92. Prompt in provenance/portrait.provenance.json.
   walker-start:
     file: inputs/walker-start.jpg
-    sha256: TODO
+    sha256: 2c83ea2e9ec404809cc48abbb4e5b7d75697605e76e9d30d7d646ad8ae692bc4
     source: >-
       Cinewright ltx-2.3-distilled-22b int8 t2v, seed 9004, balanced 5 s (asset 6e414f4c), frame at 1.0 s; JPEG q92.
   walker-end:
