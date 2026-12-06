@@ -47,7 +47,7 @@ The two images should show the same subject; an end image with a different subje
 
 1. *must* The first frame matches the start image (same composition, subject, colours; small encoding differences are fine).
 2. *must* The last frame matches the end image in composition and subject.
-3. *should* The clip moves plausibly between the two; no cut or crossfade in the middle.
+3. *must* The clip moves plausibly between the two; no cut or crossfade in the middle (a crossfade only fakes the end frame).
 4. *must* Provenance lists both images as parents with roles `start` and `end`.
 
 Pass rule: all *must* pass.
