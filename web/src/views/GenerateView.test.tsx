@@ -109,8 +109,28 @@ const INPUT_SHA = 'a'.repeat(64);
 const OUTPUT_SHA = 'b'.repeat(64);
 const JOB_ID = '0193f2a4-7c1e-7b1a-9d3e-5f6a7b8c9d0e';
 
-function entry(capability: CapabilityEntry['capability'], modelId: string, modelName: string, limits: Limits, endFrame = false): CapabilityEntry {
-  return { capability, model_id: modelId, model_name: modelName, quant: 'int8', limits, status: null, hosts: ['local'], sound: false, end_frame: endFrame, reference_images: 0 };
+function entry(
+  capability: CapabilityEntry['capability'],
+  modelId: string,
+  modelName: string,
+  limits: Limits,
+  endFrame = false,
+  endFrameQa: CapabilityEntry['end_frame_qa'] = null,
+): CapabilityEntry {
+  return {
+    capability,
+    model_id: modelId,
+    model_name: modelName,
+    quant: 'int8',
+    limits,
+    status: null,
+    hosts: ['local'],
+    sound: false,
+    end_frame: endFrame,
+    end_frame_experimental: endFrame && endFrameQa === null,
+    end_frame_qa: endFrameQa,
+    reference_images: 0,
+  };
 }
 
 function model(id: string, name: string, capabilities: ModelSummary['capabilities']): ModelSummary {
@@ -667,6 +687,27 @@ describe('GenerateView', () => {
     pinModel(PLAIN);
     await waitFor(() => expect(screen.queryByLabelText('End image file')).toBeNull());
     await waitFor(() => expect(estimates(calls).at(-1)?.inputs).toStrictEqual([{ sha256: INPUT_SHA, role: 'start' }]));
+  });
+
+  it('says which end-frame model Auto takes and marks the others experimental', async () => {
+    const FUN = 'wan-2.1-fun-inp-14b';
+    const FUN_NAME = 'Wan2.1 Fun InP 14B';
+    renderView({
+      'GET /api/v1/capabilities': () => ({
+        items: [entry('i2v', LTX, LTX_NAME, LTX_LIMITS, true), entry('i2v', FUN, FUN_NAME, WAN_LIMITS, true, 'balanced')],
+      }),
+      'GET /api/v1/models': () => ({ items: [model(LTX, LTX_NAME, ['i2v']), model(FUN, FUN_NAME, ['i2v'])] }),
+      'POST /api/v1/estimate': () => feasible(FUN),
+    });
+    await screen.findByRole('option', { name: LTX_NAME });
+    enterPrompt();
+    expect(await screen.findByText(`With an end image, Auto takes ${FUN_NAME} at Balanced or above.`)).toBeTruthy();
+    // Pinned to a model whose end frames did not pass the QA, the field says it is experimental.
+    pinModel(LTX);
+    expect(await screen.findByText(/^Experimental: the models here often fake the motion/)).toBeTruthy();
+    // Pinned to the checked model, no note.
+    pinModel(FUN);
+    await waitFor(() => expect(screen.queryByText(/Experimental:|Auto takes/)).toBeNull());
   });
 
   it('asks for sound with the clip and shows whether the routed clip has sound', async () => {
