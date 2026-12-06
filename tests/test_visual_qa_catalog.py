@@ -44,7 +44,11 @@ def test_request_pins_inputs_and_model(catalog):
 
 def test_scenarios_follow_the_registry(catalog):
     cat = catalog.load()
-    assert set(cat.models_for(cat.scenario("endframe-park-walker"))) == {"wan-2.2-i2v-14b", "ltx-2.3-distilled-22b"}
+    assert set(cat.models_for(cat.scenario("endframe-park-walker"))) == {
+        "wan-2.2-i2v-14b",
+        "wan-2.1-fun-inp-14b",
+        "ltx-2.3-distilled-22b",
+    }
     assert cat.models_for(cat.scenario("sound-surf-gulls")) == ["ltx-2.3-distilled-22b"]
     assert "qwen-image-edit-2511" in cat.models_for(cat.scenario("edit-sky-stormy"))
 
