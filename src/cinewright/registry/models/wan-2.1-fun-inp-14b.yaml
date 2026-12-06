@@ -76,7 +76,7 @@ quality_tiers:
   draft: {resolution: 672x384, steps: 20}
   balanced: {resolution: 832x480}
   best: {resolution: 1280x720}
-# Last among the video models for plain image-to-video, with Wan 2.1 FLF2V: it joins for end frames, so Auto and the
+# Last among the video models for plain image-to-video: it joins for end frames, so Auto and the
 # recommendation take it for a plain image-to-video job only when nothing else fits (#241 decides end-frame jobs).
 preference: -3
 source:

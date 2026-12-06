@@ -49,7 +49,6 @@ MVP_MODEL_TYPES = (
     "t2v_2_2",
     "vace_14B_2_2",
     "i2v_2_2",
-    "flf2v_720p",
     "fun_inp",
     "ti2v_2_2",
     "longcat_video",
