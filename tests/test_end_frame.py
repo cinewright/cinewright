@@ -61,9 +61,13 @@ def test_an_end_frame_routes_to_a_model_that_takes_one():
     assert pinned.reasons == ["feasibility: test-plain takes no end frame"]
 
 
-def test_the_bundled_registry_takes_end_frames_on_wan_i2v_and_ltx():
+def test_the_bundled_registry_takes_end_frames_on_the_i2v_models():
     registry = Registry.load(DEFAULT_DIRECTORY)
-    assert sorted(model.id for model in registry.all() if model.end_frame) == ["ltx-2.3-distilled-22b", "wan-2.2-i2v-14b"]
+    assert sorted(model.id for model in registry.all() if model.end_frame) == [
+        "ltx-2.3-distilled-22b",
+        "wan-2.1-flf2v-14b",
+        "wan-2.2-i2v-14b",
+    ]
 
 
 @pytest.fixture

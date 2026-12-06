@@ -1,0 +1,91 @@
+# Wan2.1 First-Last-Frame-to-Video 14B 720p. Built for start and end frames: its Hugging Face card names the task
+# (first-last-frame to video), unlike Wan 2.2 I2V and LTX-2, which accept an end image but fake the motion to it (#148
+# QA, 2026-12-06: crossfades, wipes and cuts). Source of truth: Wan2GP defaults/flf2v_720p.json and
+# models/wan/wan_handler.py at the pinned commit (38758d3c73366422efcf609abb63cab8385f3552); the headless probe still
+# has to confirm the limits on the reference PC (QA run).
+# Hashes and sizes: Git LFS pointers (oid = sha256) of DeepBeepMeep/Wan2.1 at the revision below, read on 2026-12-06.
+#
+# Not listed: the *_quanto_mfp16_int8 file, which Wan2GP picks for int8 only on GPUs without bf16 support.
+# The shared engine files (text encoder, CLIP image encoder, VAE) are in `requires`.
+id: wan-2.1-flf2v-14b
+name: Wan2.1 First-Last-Frame 14B 720p
+vendor: Wan-AI
+family: Wan2.1
+# Wan2GP capabilities: image_to_video (wan_handler test_class_i2v includes flf2v_720p; image_prompt_types_allowed
+# S/E/V/L, no T, so a start image is required).
+capabilities: [i2v]
+# image_prompt_types_allowed includes E (end image); the model was trained for it.
+end_frame: true
+limits:
+  # Wan2GP resolution choices for a 1920x1088 pixel budget, VAE block size 16 (as Wan 2.2 I2V), 4K presets off. The model
+  # was trained at 720p; lower resolutions run but are outside its training.
+  resolutions: [
+    1920x1088, 1088x1920, 1440x1440, 1536x1024, 1024x1536, 1920x832, 832x1920, 2048x768, 1024x1792, 1088x1088,
+    1024x1024, 1280x720, 720x1280, 1600x400, 1280x544, 544x1280, 1104x832, 832x1104, 960x960, 960x544,
+    544x960, 832x624, 624x832, 720x720, 832x480, 480x832, 672x384, 384x672, 512x512, 576x320,
+    320x576, 448x448, 448x256, 256x448, 320x320,
+  ]
+  # Wan2GP frame slider maximum for sliding-window models (737; test_class_i2v models use sliding windows).
+  max_frames: 737
+  # wan_handler frames_minimum and frames_steps outside the VACE class: frame counts are 5 + 4n.
+  min_frames: 5
+  frames_step: 4
+  fps: [16]
+  # 737 frames / 16 fps, rounded down.
+  max_duration_s: 46.0
+license:
+  # Hugging Face card of Wan-AI/Wan2.1-FLF2V-14B-720P: license apache-2.0; text read in Wan-Video/Wan2.1 LICENSE.txt
+  # (Apache 2.0, worldwide, no revenue limit).
+  name: Apache-2.0
+  url: https://www.apache.org/licenses/LICENSE-2.0
+  commercial_use: true
+  geo_exclusions: []
+quantizations:
+  # Wan2GP picks the file by the transformer_quantization override that the Wan2GP adapter sets for each job:
+  # bf16 = first URL (mbf16), int8 = the quanto mbf16 int8 file.
+  - id: bf16
+    format: safetensors
+    files:
+      - name: wan2.1_FLF2V_720p_14B_mbf16.safetensors
+        url: https://huggingface.co/DeepBeepMeep/Wan2.1/resolve/378286d397e160409d4d453e0c9336d54780ac74/wan2.1_FLF2V_720p_14B_mbf16.safetensors
+        sha256: 26fc86086860f175b4e5df7c98ccba87471f5f4ce40c307019738dcf6fddd726
+        size_bytes: 33163906238
+  - id: int8
+    format: safetensors
+    files:
+      - name: wan2.1_FLF2V_720p_14B_quanto_mbf16_int8.safetensors
+        url: https://huggingface.co/DeepBeepMeep/Wan2.1/resolve/378286d397e160409d4d453e0c9336d54780ac74/wan2.1_FLF2V_720p_14B_quanto_mbf16_int8.safetensors
+        sha256: 6b2aa8c8a85522113fccd86341291bf3e4ba7a0cd3624b04be81bf1a03871aec
+        size_bytes: 17013482660
+# Shared engine files every quantization needs (registry/shared/): umt5 text encoder, CLIP image encoder, Wan2.1 VAE.
+requires: [wan-2.1-umt5, wan-2.1-shared]
+prompt_dialect:
+  style: natural
+  notes: The start and end images set the first and last frame; describe the motion that leads from one to the other.
+defaults:
+  # Wan2GP factory settings (models/_settings.json, get_factory_settings): 30 steps, guidance_scale 5, 81 frames;
+  # resolution 1280x720 for a 720 model type (also the definition's own resolution).
+  steps: 30
+  guidance: 5
+  resolution: 1280x720
+  frames: 81
+  fps: 16
+# Quality tiers (#136) at the model's 16:9 aspect: balanced is the default above (the model's native 720p). Draft keeps
+# the resolution low and runs fewer steps; best stays at 720p with more steps, since the model was trained there.
+quality_tiers:
+  draft: {resolution: 832x480, steps: 20}
+  balanced: {resolution: 1280x720}
+  best: {resolution: 1280x720, steps: 40}
+# Last among the video models for plain image-to-video, below LongCat (-2): it was trained for start and end frames,
+# so Auto and the recommendation take it for a plain image-to-video job only when no other model fits. Which model Auto
+# takes for a job with an end image is #241, once a model passes the end-frame QA.
+preference: -3
+source:
+  provider: huggingface
+  repo: DeepBeepMeep/Wan2.1
+  revision: 378286d397e160409d4d453e0c9336d54780ac74
+engines:
+  - {engine: wan2gp, model_type: flf2v_720p, quant: bf16}
+  - {engine: wan2gp, model_type: flf2v_720p, quant: int8}
+# Wan2GP LoRA folder of this model type: wan_handler get_lora_dir (Wan 2.1 image-to-video class).
+lora_dir: wan_i2v
