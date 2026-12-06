@@ -9,10 +9,11 @@ Fixed rubrics for the `visual-qa` agent (`.claude/agents/visual-qa.md`) and for 
 Applies to every output.
 
 1. *must* The file matches the request where it can be measured: media type, resolution (or the input's aspect where the engine keeps it, see the feature), duration or frame count within one frame per second of the request, fps.
-2. *must* No technical corruption: no coloured dot patterns, blocky noise, frozen or black frames, tearing, or a half-rendered frame.
+2. *must* No technical corruption: no coloured dot patterns, blocky noise, frozen or black frames, tearing, or a half-rendered frame. A single speck or blip that shows for a few frames counts too.
 3. *must* The subject and scene the prompt names are present and recognisable.
 4. *should* No obvious anatomy or object errors (extra limbs, melted faces, unreadable hands in the foreground).
 5. *should* Detail and sharpness fit the requested resolution; no smeared or washed-out look across the whole frame.
+6. *must* Clips only (n/a for an image): things that are rigid in the real world (rock, buildings, furniture, vehicles, the ground) keep their shape from frame to frame; nothing morphs, melts, crawls or flickers, even where the camera move itself is fine. A slight shift of a rigid thing's shape or surface texture that is not explained by the camera move is a fail here, not a minor flaw. Motion is physically plausible.
 
 ## preset-camera
 
