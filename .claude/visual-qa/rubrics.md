@@ -1,6 +1,6 @@
 # Visual QA rubrics
 
-Fixed rubrics for the `visual-qa` agent (`.claude/agents/visual-qa.md`). One rubric per feature: its intent, the criteria in the order they are scored, and the pass rule. Every rubric also scores the **base** criteria first.
+Fixed rubrics for the `visual-qa` agent (`.claude/agents/visual-qa.md`) and for Gemini through `gemini_judge.py`, which sends the base section and the feature's section. One rubric per feature: its intent, the criteria in the order they are scored, and the pass rule. Every rubric also scores the **base** criteria first.
 
 *must* criteria decide FAIL and HUMAN REVIEW; *should* criteria count toward the rubric's threshold. Change a rubric only in a pull request, so that earlier verdicts stay comparable.
 
@@ -70,10 +70,10 @@ Intent: a clip made with sound carries a soundtrack the model generated with it;
 1. *must* With sound requested: exactly one audio stream, its duration within 0.5 s of the video's.
 2. *must* With sound requested: the track is not silent (`volumedetect` mean volume above -50 dB).
 3. *must* Provenance records that the clip has sound, and the estimate or route reason named a sound-capable model.
-4. *must* (always borderline for the agent) The sound fits the scene: the human listens once and decides.
+4. *must* The sound fits the scene (the waves, voices or music the prompt implies, in sync with the picture). Gemini listens; without Gemini this is borderline and a human listens once.
 5. *should* The picture meets base like any other clip.
 
-Pass rule: 1 to 3 pass; the verdict is HUMAN REVIEW until the human has done 4, which is expected.
+Pass rule: all *must* pass.
 
 ## image-edit
 
