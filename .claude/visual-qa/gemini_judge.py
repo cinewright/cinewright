@@ -26,7 +26,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-DEFAULT_MODEL = "gemini-3.1-pro-preview"  # newest Gemini Pro model on the Gemini API (checked 2026-12-06)
+# Gemini 4 Neon: Google positions it for frequent complex work between Carbon (hardest problems, slowest) and Hydrogen
+# (fast default); all Gemini 4 models take video with sound. Checked on Google's model pages 2026-12-06.
+DEFAULT_MODEL = "gemini-4-neon"
 API = "https://generativelanguage.googleapis.com"
 RUBRICS = Path(__file__).with_name("rubrics.md")
 TIMEOUT_S = 300
