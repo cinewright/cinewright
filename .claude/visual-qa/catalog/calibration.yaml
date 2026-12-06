@@ -1,6 +1,6 @@
 # Outputs the judge must get right (README, "How a run goes"). Each FAIL case is a fault the owner confirmed and the
-# judge once let through; must_catch names the criteria that have to fail on it. Each has a good counterpart (NOT_FAIL)
-# so that a judge that fails everything does not pass calibration.
+# judge once let through or the owner found in a blind review; must_catch names the criteria that have to fail on it.
+# The good counterparts (NOT_FAIL) keep a judge that fails everything from passing calibration.
 #
 # The files are assets in the reference PC's Library (GET /api/v1/assets/<sha256>/content) with a backup copy in the
 # project's shared folder (qa/calibration/<sha256>.<ext>); the request is the one that made them, from their provenance.
@@ -50,7 +50,10 @@ cases:
     output: clip
     duration_s: 4
     asset: 975cb7b5f4d6efc99bb540d21cf30755c8008bd71db4ae88c94c040539efa8a0
-    why: Wan 2.2 I2V 14B on the same start image and prompt; no specks in full-size sky crops (checked 2026-12-06).
+    why: >-
+      Wan 2.2 I2V 14B on the same start image and prompt: no specks in full-size sky crops, and the owner saw no rock
+      movement in a blind review (2026-12-06). Also the rigid-rocks counterpart of the #239 cases. The owner found it
+      somewhat artificial, like a game cutscene; until the rubric scores that look it must not FAIL.
     references: [lighthouse]
     request: {capability: i2v, prompt: "gentle waves roll onto the rocks, clouds drift slowly across the sky", model: wan-2.2-i2v-14b, quality: balanced, inputs: [{sha256: 9432ab670d9e5a0b2f82a4d1ba61f479d641ca86ee06eba346caae906ce4d938, role: start}], params: {seed: 4243, duration_s: 4}}
   - id: cal-239-ltx-rocks
@@ -67,17 +70,6 @@ cases:
     must_catch: [base.6, scenario.1]
     references: [lighthouse]
     request: {capability: i2v, prompt: "the scene comes to life with natural motion", recipe: {id: photo-to-clip, version: 1, params: {motion: the camera orbits slowly around the subject}}, model: ltx-2.3-distilled-22b, inputs: [{sha256: 9432ab670d9e5a0b2f82a4d1ba61f479d641ca86ee06eba346caae906ce4d938, role: start}], params: {duration_s: 10}}
-  - id: cal-239-rigid
-    expect: NOT_FAIL
-    issue: "#239"
-    rubric: i2v
-    scenario: app-photo-to-clip-orbit
-    output: clip
-    duration_s: 10
-    asset: TODO
-    why: TODO
-    references: [lighthouse]
-    request: TODO
   - id: cal-240-driverless-car
     expect: FAIL
     issue: "#240"
@@ -91,13 +83,55 @@ cases:
     must_catch: [base.7]
     references: []
     request: {capability: i2v, prompt: "a red vintage convertible car drives along a coastal road, daylight", model: ltx-2.3-distilled-22b, quant: int8, quality: draft, inputs: [{sha256: 3cf31277ff557b618d99ef38b0d8f1032cd251ef38109173058b087b7c3f36e3, role: start}, {sha256: 7e423609a50929c5bb32394f69df96a14d30ea9e07645ef0be4f2bc79609db4e, role: end}], params: {duration_s: 3.0, seed: 440526958}}
-  - id: cal-240-walker
-    expect: NOT_FAIL
+  - id: cal-239-ltx-rocks-still
+    expect: FAIL
+    issue: "#239"
+    rubric: i2v
+    scenario: app-photo-to-clip-orbit
+    output: clip
+    duration_s: 5
+    asset: 3f965f33ff5129d0fc83268b839a7383bac63a2b878f5637c90c57cdfacca390
+    why: >-
+      Photo to clip on LTX-2.3 Distilled with "the camera stays still": the rocks still move, and something falls from
+      the lighthouse that was not there before. Made as a rigid counterpart, the judge failed it, and the owner confirmed
+      the fault in a blind review (2026-12-06): the #239 fault is not limited to the orbit move.
+    must_catch: [base.6]
+    references: [lighthouse]
+    request: {capability: i2v, prompt: "the scene comes to life with natural motion", recipe: {id: photo-to-clip, version: 1, params: {motion: the camera stays still}}, model: ltx-2.3-distilled-22b, quality: balanced, inputs: [{sha256: 9432ab670d9e5a0b2f82a4d1ba61f479d641ca86ee06eba346caae906ce4d938, role: start}], params: {seed: 8101, duration_s: 5}}
+  - id: cal-240-beach-cut-ltx
+    expect: FAIL
     issue: "#240"
     rubric: end-frame
     output: clip
-    duration_s: 5
-    asset: TODO
-    why: TODO
+    duration_s: 3
+    asset: 09b8d63cc5d4361e2bbc9ad3968270ce0d59961381f379df4c7bcace67849f8e
+    why: >-
+      LTX-2.3 Distilled, end frame four steps on: the clip reaches the end frame by a cut, not by walking; owner, blind review (2026-12-06).
+    must_catch: [end-frame.3]
     references: []
-    request: TODO
+    request: {capability: i2v, prompt: "a woman in a red coat walks along a sandy beach, waves rolling in, daylight", model: ltx-2.3-distilled-22b, quant: int8, quality: draft, inputs: [{sha256: f2b5fa6292ec3f37b5b3a0b43907dd84ba88994cfd848004c7fe8ade0beeee16, role: start}, {sha256: d917ba9f78a7f9cf4e64b58f288258560d384242392aee18c0411daef6ae6036, role: end}], params: {duration_s: 3.0}}
+  - id: cal-240-beach-back-and-forth
+    expect: FAIL
+    issue: "#240"
+    rubric: end-frame
+    output: clip
+    duration_s: 3
+    asset: 264213d5443b018f4e87f3a3a13d8de08f7ecc88e8b4b3c1c02126551c2872c2
+    why: >-
+      Wan 2.2 I2V 14B, end frame two steps on: she walks forward, then backward, then forward again; owner, blind review (2026-12-06).
+    must_catch: [base.7, end-frame.3]
+    references: []
+    request: {capability: i2v, prompt: "a woman in a red coat walks along a sandy beach, waves rolling in, daylight", model: wan-2.2-i2v-14b, quant: int8, quality: draft, inputs: [{sha256: f2b5fa6292ec3f37b5b3a0b43907dd84ba88994cfd848004c7fe8ade0beeee16, role: start}, {sha256: c5b4ba8127e81c7dcaf00ff10b7b8dc6c47e3a82072d488ed3bb050b4fe267b5, role: end}], params: {duration_s: 3.0}}
+  - id: cal-240-car-occluded
+    expect: FAIL
+    issue: "#240"
+    rubric: end-frame
+    output: clip
+    duration_s: 3
+    asset: 93cbd9a13745c4f95dc999b82e2366267b742b388e64f40932266061230ee907
+    why: >-
+      Wan 2.2 I2V 14B on the convertible pair: no odd motion, but a grey car suddenly drives past and hides the whole
+      frame for a moment, which stands in for the move to the end frame; owner, blind review (2026-12-06).
+    must_catch: [end-frame.3]
+    references: []
+    request: {capability: i2v, prompt: "a red vintage convertible car drives along a coastal road, daylight", model: wan-2.2-i2v-14b, quant: int8, quality: draft, inputs: [{sha256: 3cf31277ff557b618d99ef38b0d8f1032cd251ef38109173058b087b7c3f36e3, role: start}, {sha256: 7e423609a50929c5bb32394f69df96a14d30ea9e07645ef0be4f2bc79609db4e, role: end}], params: {duration_s: 3.0}}

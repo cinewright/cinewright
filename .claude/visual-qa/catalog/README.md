@@ -9,7 +9,7 @@ principle: the value of Cinewright is the quality of what it produces.
 | --- | --- |
 | `<feature>.yaml` | The scenarios of one feature: id, intent, fixed request (prompt, seed, quality, inputs), rubric, the scenario's own *must*/*should* criteria, the area for the detail crop, the issues it guards. |
 | `inputs.yaml`, `inputs/` | The input images and clips the scenarios start from, pinned by SHA-256, each with where it comes from. |
-| `calibration.yaml` | Outputs the judge must get right: owner-confirmed faults it must FAIL, each with a good counterpart it must not FAIL. |
+| `calibration.yaml` | Outputs the judge must get right: owner-confirmed faults it must FAIL, and good counterparts it must not FAIL. |
 | `owner-samples.md` | The owner's blind verdicts on each release's sample, against the judge's. |
 | `../catalog.py` | `check` validates the catalog (also run by `tests/test_visual_qa_catalog.py`), `plan` lists a run with GPU time and Gemini cost, `request` prints a scenario's job request, `section` prints what the judge gets. |
 
@@ -62,7 +62,8 @@ the owner found no fault in an output the judge passed; the owner then decides w
 ## When the owner finds a fault the judge missed
 
 Every such fault becomes a calibration case: the asset, the owner's reason, the criteria that should have caught it,
-and a good counterpart. Where the rubric or a scenario had no criterion for it, add one in the same pull request; that
+and, where one exists, a good counterpart of the same feature. End-frame clips have none yet: the owner failed every
+end-frame clip of December 2026; the first one he passes joins the set. Where the rubric or a scenario had no criterion for it, add one in the same pull request; that
 pull request runs the calibration set. A fault in what a model produces also gets an issue, and its scenario names the
 issue under `regression`.
 
