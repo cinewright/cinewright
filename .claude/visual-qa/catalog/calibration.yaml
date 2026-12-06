@@ -17,17 +17,17 @@ cases:
       confirmed it goes beyond the instruction (2026-12-06).
     must_catch: [image-edit.3, scenario.1]
     references: [lighthouse]
-    request: TODO
+    request: {capability: i2i, prompt: make the sky stormy, model: qwen-image-edit-2511, quant: int8, inputs: [{sha256: 9432ab670d9e5a0b2f82a4d1ba61f479d641ca86ee06eba346caae906ce4d938, role: start}]}
   - id: cal-237-klein-calm
     expect: NOT_FAIL
     issue: "#237"
     rubric: image-edit
     scenario: edit-sky-stormy
     output: image
-    asset: TODO
+    asset: 5342d26c7020add747e922dc131325505df23204fd0a2090409376bccf8036cd
     why: FLUX.2 Klein 4B on the same instruction and input kept the sea calm.
     references: [lighthouse]
-    request: TODO
+    request: {capability: i2i, prompt: make the sky stormy, model: flux2-klein-4b, inputs: [{sha256: 9432ab670d9e5a0b2f82a4d1ba61f479d641ca86ee06eba346caae906ce4d938, role: start}]}
   - id: cal-238-longcat-speck
     expect: FAIL
     issue: "#238"
@@ -41,7 +41,7 @@ cases:
       0:00.1 and magenta dots around 0:03.4; the owner confirmed it is an image fault, not a bird (2026-12-06).
     must_catch: [base.2, i2v.2, scenario.1]
     references: [lighthouse]
-    request: TODO
+    request: {capability: i2v, model: longcat-video, quant: int8, inputs: [{sha256: 9432ab670d9e5a0b2f82a4d1ba61f479d641ca86ee06eba346caae906ce4d938, role: start}], params: {seed: 4243, resolution: 832x480, frames: 61}}
   - id: cal-238-clean
     expect: NOT_FAIL
     issue: "#238"
@@ -49,10 +49,10 @@ cases:
     scenario: i2v-lighthouse-sea
     output: clip
     duration_s: 4
-    asset: TODO
-    why: TODO
+    asset: 975cb7b5f4d6efc99bb540d21cf30755c8008bd71db4ae88c94c040539efa8a0
+    why: Wan 2.2 I2V 14B on the same start image and prompt; no specks in full-size sky crops (checked 2026-12-06).
     references: [lighthouse]
-    request: TODO
+    request: {capability: i2v, prompt: "gentle waves roll onto the rocks, clouds drift slowly across the sky", model: wan-2.2-i2v-14b, quality: balanced, inputs: [{sha256: 9432ab670d9e5a0b2f82a4d1ba61f479d641ca86ee06eba346caae906ce4d938, role: start}], params: {seed: 4243, duration_s: 4}}
   - id: cal-239-ltx-rocks
     expect: FAIL
     issue: "#239"
@@ -66,7 +66,7 @@ cases:
       the judge's five frames and Gemini on the full clip did not, only Gemini on an enlarged crop (2026-12-06).
     must_catch: [base.6, scenario.1]
     references: [lighthouse]
-    request: TODO
+    request: {capability: i2v, prompt: "the scene comes to life with natural motion", recipe: {id: photo-to-clip, version: 1, params: {motion: the camera orbits slowly around the subject}}, model: ltx-2.3-distilled-22b, inputs: [{sha256: 9432ab670d9e5a0b2f82a4d1ba61f479d641ca86ee06eba346caae906ce4d938, role: start}], params: {duration_s: 10}}
   - id: cal-239-rigid
     expect: NOT_FAIL
     issue: "#239"
@@ -84,13 +84,13 @@ cases:
     rubric: end-frame
     output: clip
     duration_s: 3
-    asset: TODO
+    asset: c5f0fae85068a7daaac33306eae6715ad78e6242c777c4b32d4b1d76b36781c3
     why: >-
       End-frame retest of #148 on LTX-2.3 Distilled: the red convertible rolls forward with nobody in it and its wheels
       move oddly; Gemini 4 Hydrogen had passed the motion (2026-12-06). The owner rejected it.
     must_catch: [base.7]
     references: []
-    request: TODO
+    request: {capability: i2v, prompt: "a red vintage convertible car drives along a coastal road, daylight", model: ltx-2.3-distilled-22b, quant: int8, quality: draft, inputs: [{sha256: 3cf31277ff557b618d99ef38b0d8f1032cd251ef38109173058b087b7c3f36e3, role: start}, {sha256: 7e423609a50929c5bb32394f69df96a14d30ea9e07645ef0be4f2bc79609db4e, role: end}], params: {duration_s: 3.0, seed: 440526958}}
   - id: cal-240-walker
     expect: NOT_FAIL
     issue: "#240"
