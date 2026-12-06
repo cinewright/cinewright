@@ -1,0 +1,23 @@
+# Extend: a clip continues an earlier clip from its last frame.
+feature: extend
+scenarios:
+  - id: extend-walker
+    title: The walker keeps walking
+    rubric: extend
+    output: clip
+    duration_s: 5
+    detail: the shop fronts on the left
+    intent: >-
+      A user has a short street clip of a woman walking and wants it longer. The extension starts on the source clip's
+      last frame and goes on with the same scene: the same woman, the same street, the same light, the walk continuing in
+      the same direction. A new face, a jump to another place or a walk that reverses fails the extension.
+    request:
+      capability: i2v
+      prompt: the woman in the yellow raincoat keeps walking along the wet sidewalk toward the camera
+      inputs: [{input: walker-clip, role: start}]
+      quality: balanced
+      params: {seed: 7601, duration_s: 5}
+    references: [walker-clip]
+    criteria:
+      - must: The woman is the same person in the same raincoat as in the source clip.
+      - must: She keeps walking in the direction she walked at the end of the source clip, with alternating steps.

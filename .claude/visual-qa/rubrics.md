@@ -2,7 +2,9 @@
 
 Fixed rubrics for the `visual-qa` agent (`.claude/agents/visual-qa.md`) and for Gemini through `gemini_judge.py`, which sends the base section and the feature's section. One rubric per feature: its intent, the criteria in the order they are scored, and the pass rule. Every rubric also scores the **base** criteria first.
 
-*must* criteria decide FAIL and HUMAN REVIEW; *should* criteria count toward the rubric's threshold. Change a rubric only in a pull request, so that earlier verdicts stay comparable.
+*must* criteria decide FAIL and HUMAN REVIEW; *should* criteria count toward the rubric's threshold. Change a rubric only in a pull request, so that earlier verdicts stay comparable, and run the calibration set of the test catalog (`catalog/README.md`) on that pull request.
+
+A scenario of the test catalog (`catalog/*.yaml`) adds its own intent and criteria after the feature's (`scenario.1`, ...). They count like the rubric's: a *must* among them decides FAIL and HUMAN REVIEW like any other.
 
 ## base
 
@@ -15,6 +17,26 @@ Applies to every output.
 5. *should* Detail and sharpness fit the requested resolution; no smeared or washed-out look across the whole frame.
 6. *must* Clips only (n/a for an image): things that are rigid in the real world (rock, buildings, furniture, vehicles, the ground) keep their shape from frame to frame; nothing morphs, melts, crawls or flickers, even where the camera move itself is fine. A slight shift of a rigid thing's shape or surface texture that is not explained by the camera move is a fail here, not a minor flaw. Motion is physically plausible.
 7. *must* Clips only (n/a for an image): every motion has a plausible cause in the scene. Things move only when something moves them: a car drives only with a driver at the wheel (or a reason the prompt gives), a door opens because someone opens it, nothing slides by itself. Mechanics fit the motion: wheels turn at the speed and in the direction of travel, feet and legs carry a walking person (no gliding or skating), nothing rolls or slides without a push. A clip that is clean but shows an empty car driving off, or wheels that spin, stop or wobble against the travel, fails here.
+
+## t2i
+
+Intent: a text-to-image picture shows every element the prompt names, each with its own attributes and in its place.
+
+1. *must* Every object, person and setting the prompt names is present.
+2. *must* Attributes stay bound to their object: each colour, material, count and position the prompt gives belongs to the object it names (a red bicycle at a blue door is not a blue bicycle at a red door).
+3. *should* Nothing prominent appears that the prompt does not imply.
+
+Pass rule: all *must* pass.
+
+## t2v
+
+Intent: a text-to-video clip shows what the prompt names doing what the prompt says, with motion that has a cause.
+
+1. *must* The action the prompt names happens in the clip (who does what), not only a still scene with slight motion.
+2. *must* Every object, person and setting the prompt names is present and keeps its attributes over the whole clip.
+3. *should* The camera does what the prompt says, or stays calm where it says nothing.
+
+Pass rule: all *must* pass.
 
 ## preset-camera
 

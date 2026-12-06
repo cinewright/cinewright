@@ -1,0 +1,43 @@
+# Input files of the test catalog, pinned by SHA-256. Upload each once per run (upload_asset); the asset's hash is the
+# file's. Only files Cinewright generated or that are free to redistribute; `source` says which.
+inputs:
+  lighthouse:
+    file: inputs/lighthouse.jpg
+    sha256: TODO
+    source: TODO
+  portrait:
+    file: inputs/portrait.jpg
+    sha256: TODO
+    source: TODO
+  walker-start:
+    file: inputs/walker-start.jpg
+    sha256: TODO
+    source: TODO
+  walker-end:
+    file: inputs/walker-end.jpg
+    sha256: TODO
+    source: TODO
+  walker-clip:
+    file: inputs/walker-clip.mp4
+    sha256: TODO
+    source: TODO
+  coffee-vertical:
+    file: inputs/coffee-vertical.jpg
+    sha256: TODO
+    source: TODO
+  plush-1:
+    file: inputs/plush-1.jpg
+    sha256: TODO
+    source: TODO
+  plush-2:
+    file: inputs/plush-2.jpg
+    sha256: TODO
+    source: TODO
+  plush-3:
+    file: inputs/plush-3.jpg
+    sha256: TODO
+    source: TODO
+  plush-4:
+    file: inputs/plush-4.jpg
+    sha256: TODO
+    source: TODO

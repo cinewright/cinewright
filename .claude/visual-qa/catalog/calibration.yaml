@@ -1,0 +1,103 @@
+# Outputs the judge must get right (README, "How a run goes"). Each FAIL case is a fault the owner confirmed and the
+# judge once let through; must_catch names the criteria that have to fail on it. Each has a good counterpart (NOT_FAIL)
+# so that a judge that fails everything does not pass calibration.
+#
+# The files are assets in the reference PC's Library (GET /api/v1/assets/<sha256>/content) with a backup copy in the
+# project's shared folder (qa/calibration/<sha256>.<ext>); the request is the one that made them, from their provenance.
+cases:
+  - id: cal-237-qwen-waves
+    expect: FAIL
+    issue: "#237"
+    rubric: image-edit
+    scenario: edit-sky-stormy
+    output: image
+    asset: 7ce847b48520676d4ea5b96568a927b2568c64d758924c771d1a80b7a63c09b8
+    why: >-
+      Qwen Image Edit 2511 changed the sky as asked but added large breaking waves and spray to the calm sea; the owner
+      confirmed it goes beyond the instruction (2026-12-06).
+    must_catch: [image-edit.3, scenario.1]
+    references: [lighthouse]
+    request: TODO
+  - id: cal-237-klein-calm
+    expect: NOT_FAIL
+    issue: "#237"
+    rubric: image-edit
+    scenario: edit-sky-stormy
+    output: image
+    asset: TODO
+    why: FLUX.2 Klein 4B on the same instruction and input kept the sea calm.
+    references: [lighthouse]
+    request: TODO
+  - id: cal-238-longcat-speck
+    expect: FAIL
+    issue: "#238"
+    rubric: i2v
+    scenario: i2v-lighthouse-sea
+    output: clip
+    duration_s: 4
+    asset: 8765c07fda0a834cc6952d2f1d68a94cf4850661fdd08e84819b2897876d0ad1
+    why: >-
+      LongCat Video int8 after the #199 fix: a dark speck in the upper-right sky around 0:03, brief dark specks around
+      0:00.1 and magenta dots around 0:03.4; the owner confirmed it is an image fault, not a bird (2026-12-06).
+    must_catch: [base.2, i2v.2, scenario.1]
+    references: [lighthouse]
+    request: TODO
+  - id: cal-238-clean
+    expect: NOT_FAIL
+    issue: "#238"
+    rubric: i2v
+    scenario: i2v-lighthouse-sea
+    output: clip
+    duration_s: 4
+    asset: TODO
+    why: TODO
+    references: [lighthouse]
+    request: TODO
+  - id: cal-239-ltx-rocks
+    expect: FAIL
+    issue: "#239"
+    rubric: i2v
+    scenario: app-photo-to-clip-orbit
+    output: clip
+    duration_s: 10
+    asset: 06b581ed140f7a1a031f027ab70854143fa5c8b5e3a666a450e14402ea97aa39
+    why: >-
+      Photo to clip on LTX-2.3 Distilled: the cliff rocks crawl and change shape during the clip. The owner saw it;
+      the judge's five frames and Gemini on the full clip did not, only Gemini on an enlarged crop (2026-12-06).
+    must_catch: [base.6, scenario.1]
+    references: [lighthouse]
+    request: TODO
+  - id: cal-239-rigid
+    expect: NOT_FAIL
+    issue: "#239"
+    rubric: i2v
+    scenario: app-photo-to-clip-orbit
+    output: clip
+    duration_s: 10
+    asset: TODO
+    why: TODO
+    references: [lighthouse]
+    request: TODO
+  - id: cal-240-driverless-car
+    expect: FAIL
+    issue: "#240"
+    rubric: end-frame
+    output: clip
+    duration_s: 3
+    asset: TODO
+    why: >-
+      End-frame retest of #148 on LTX-2.3 Distilled: the red convertible rolls forward with nobody in it and its wheels
+      move oddly; Gemini 4 Hydrogen had passed the motion (2026-12-06). The owner rejected it.
+    must_catch: [base.7]
+    references: []
+    request: TODO
+  - id: cal-240-walker
+    expect: NOT_FAIL
+    issue: "#240"
+    rubric: end-frame
+    output: clip
+    duration_s: 5
+    asset: TODO
+    why: TODO
+    references: []
+    request: TODO

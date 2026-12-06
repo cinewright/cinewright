@@ -3,7 +3,11 @@
 Used by the visual-qa agent (.claude/agents/visual-qa.md). Standard library only, so it runs with any Python 3.10+.
 
     python .claude/visual-qa/gemini_judge.py --feature extend --request request.json \
-        --output clip.mp4 [--reference source.mp4 ...] [--measured "1280x704, 121 frames, 24 fps, aac"]
+        --output clip.mp4 [--reference source.mp4 ...] [--measured "1280x704, 121 frames, 24 fps, aac"] \
+        [--scenario extend-walker]
+
+With --scenario, the scenario's intent and its own criteria from the test catalog (catalog/*.yaml, read by catalog.py,
+which needs PyYAML) follow the rubric and are scored as scenario.1, scenario.2, ...
 
 Prints one JSON object on stdout: {"model": ..., "criteria": [{"id", "result", "reason"}, ...], "notes": ...}.
 Exit codes: 0 scored, 2 usage or rubric error, 3 no GEMINI_API_KEY (the agent falls back to its own judgement),
@@ -90,6 +94,18 @@ def rubric_text(feature: str) -> str:
     return "## " + found["base"] + "\n## " + found[feature]
 
 
+def scenario_text(scenario_id: str) -> str:
+    """The scenario's section from the test catalog."""
+    sys.path.insert(0, str(Path(__file__).parent))
+    try:
+        import catalog  # noqa: PLC0415 - only with --scenario, so the script stays standard library otherwise
+
+        return catalog.load().section(scenario_id)
+    except Exception as exc:  # noqa: BLE001 - any catalog problem is a usage error here
+        print(f"error: scenario '{scenario_id}': {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+
+
 def api_request(url: str, **kwargs) -> urllib.request.Request:
     """A request to the Gemini API; refuses any URL that is not https (the upload URL comes from a response header)."""
     if not url.startswith(f"{API}/"):
@@ -156,9 +172,12 @@ def main() -> int:
     ap.add_argument("--measured", default="", help="what ffprobe measured, one line")
     ap.add_argument("--fps", type=float, default=VIDEO_FPS, help=f"frames per second Gemini samples from a clip (default {VIDEO_FPS})")
     ap.add_argument("--provenance", type=Path, help="the asset's provenance JSON")
+    ap.add_argument("--scenario", help="a test catalog scenario id; its intent and criteria follow the rubric")
     args = ap.parse_args()
 
     rubric = rubric_text(args.feature)
+    if args.scenario:
+        rubric += "\n" + scenario_text(args.scenario)
     request_text = Path(args.request).read_text(encoding="utf-8") if Path(args.request).is_file() else args.request
     for p in [*args.output, *args.reference]:
         if not p.is_file():
@@ -185,7 +204,7 @@ def main() -> int:
                 if f["mime"].startswith("video/"):
                     part["video_metadata"] = {"fps": args.fps}
                 parts.append(part)
-        parts.append({"text": "RUBRIC (score base first, then the feature, in order):\n" + rubric})
+        parts.append({"text": "RUBRIC (score base first, then the feature, then the scenario if given, in order):\n" + rubric})
         body = {
             "system_instruction": {"parts": [{"text": INSTRUCTIONS}]},
             "contents": [{"role": "user", "parts": parts}],

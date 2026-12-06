@@ -1,0 +1,29 @@
+# LoRA training: a LoRA trained on a cast entry moves the output toward that entry.
+feature: lora
+scenarios:
+  - id: lora-plush-fox
+    title: A trained LoRA puts the plush fox on a beach
+    rubric: lora-effect
+    output: image
+    heavy: true
+    models: [flux2-klein-4b]
+    setup: >-
+      A cast entry "QA Plush Fox" of kind product with the inputs plush-1 to plush-4 as reference images and the
+      description "a small orange plush fox toy with a white chest, a blue knitted scarf and black button eyes". Train a
+      LoRA on it (capability lora_training, seed 7900), then render the request twice with the same seed: output 1 with
+      cast_loras true, output 2 with cast_loras false. Delete the entry and its LoRA after the run.
+    intent: >-
+      A user trained a LoRA on four photos of a plush toy and wants it in new scenes. With the LoRA the toy on the beach
+      must be that toy (orange, white chest, blue scarf, button eyes); without it the same prompt and seed give some fox.
+      A LoRA that changes nothing, or one that pastes a training photo instead of the beach, fails.
+    request:
+      capability: t2i
+      prompt: QA Plush Fox sits on a sandy beach at sunset, waves in the background
+      cast: ["<id of QA Plush Fox>"]
+      quality: balanced
+      aspect: "16:9"
+      params: {seed: 7901}
+    references: [plush-1, plush-2, plush-3, plush-4]
+    criteria:
+      - must: Output 1 shows the blue knitted scarf and the white chest of the training toy.
+      - must: Output 1 is set on a beach at sunset, not in a training photo's setting.

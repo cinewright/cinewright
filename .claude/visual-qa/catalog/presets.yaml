@@ -1,0 +1,88 @@
+# Presets: camera moves and looks by recipe.
+feature: presets
+scenarios:
+  - id: preset-dolly-in
+    title: Dolly in on the lighthouse
+    router: true
+    rubric: preset-camera
+    output: clip
+    duration_s: 5
+    detail: the lighthouse and the cliffs
+    intent: >-
+      A user picks the Dolly in preset on a photo of the lighthouse. The camera moves toward the lighthouse, which grows
+      steadily in the frame while the surroundings leave it. A zoom that warps the cliffs, a push that stops after a
+      second, or a lighthouse that moves instead of the camera fails the preset.
+    request:
+      capability: i2v
+      prompt: a lighthouse on the cliffs above a calm sea
+      recipe: {id: dolly-in, version: 1}
+      inputs: [{input: lighthouse, role: start}]
+      quality: balanced
+      params: {seed: 8001, duration_s: 5}
+    references: [lighthouse]
+    criteria:
+      - must: The lighthouse fills clearly more of the frame in the last frame than in the first (at least a third more height).
+      - must: The cliffs and the lighthouse keep their shape while the camera moves.
+
+  - id: preset-crane-up
+    title: Crane up over the park walker
+    router: true
+    rubric: preset-camera
+    output: clip
+    duration_s: 5
+    detail: the path and the benches
+    intent: >-
+      A user picks the Crane up preset on a photo of a woman on a park path. The camera rises and looks down on her; she
+      stays in the frame. A tilt without rising, a person who floats up instead of the camera, or a path that bends
+      fails the preset.
+    request:
+      capability: i2v
+      prompt: a woman stands on a park path
+      recipe: {id: crane-up, version: 2}
+      inputs: [{input: walker-start, role: start}]
+      quality: balanced
+      params: {seed: 8002, duration_s: 5}
+    references: [walker-start]
+    criteria:
+      - must: The viewpoint rises so that the last frame looks down on her from clearly higher than the first.
+      - must: The path, the benches and the trees keep their shape.
+
+  - id: preset-film-noir
+    title: Film noir on a red convertible at a diner
+    router: true
+    rubric: preset-style
+    output: image
+    intent: >-
+      A user picks Film noir for a night scene with a red convertible at a diner. The whole picture is black and white,
+      the red car included, with hard light and deep shadows; the car and the diner stay. A single colour left in the
+      picture fails the look.
+    request:
+      capability: t2i
+      prompt: a red convertible parked in front of a diner at night, a man in a hat leans on the car
+      recipe: {id: film-noir, version: 1}
+      quality: balanced
+      aspect: "16:9"
+      params: {seed: 8003}
+    criteria:
+      - must: No colour anywhere in the picture, the car included (black, white and greys only).
+      - must: The convertible, the diner and the man in a hat are present.
+
+  - id: preset-watercolor
+    title: Watercolor of a red convertible at a diner
+    router: true
+    rubric: preset-style
+    output: image
+    intent: >-
+      A user picks Watercolor for the same diner scene. The whole picture, the car included, looks painted with
+      watercolour on paper: soft washes, bleeding edges, paper texture. A photographic car pasted into a painted
+      background fails the look.
+    request:
+      capability: t2i
+      prompt: a red convertible parked in front of a diner at night, a man in a hat leans on the car
+      recipe: {id: watercolor, version: 1}
+      quality: balanced
+      aspect: "16:9"
+      params: {seed: 8004}
+    criteria:
+      - must: The car is painted like the rest of the picture (washes and soft edges), not photographic.
+      - must: Paper texture or bleeding edges are visible across the picture.
