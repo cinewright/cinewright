@@ -1,7 +1,10 @@
 # A style preset (#13) for images, by prompt alone.
+# Version 2: the core turns the image into grayscale after the engine made it (`params.grayscale`), because a prompt
+# alone does not rule out colour: on Z-Image Turbo, which ignores the negative prompt, version 1 and a prompt-only draft
+# of version 2 kept a "red car" red.
 schema: cinewright.recipe/1
 id: film-noir
-version: 1
+version: 2
 name: Film noir
 description: High-contrast black and white with hard shadows.
 preset:
@@ -10,4 +13,6 @@ preset:
 steps:
   - id: image
     capability: t2i
-    prompt: "{prompt}, film noir, high-contrast black and white photograph, hard shadows, venetian blind light"
+    prompt: "black and white film noir photograph, entirely monochrome, every object in shades of gray, no color anywhere, high contrast, hard shadows, venetian blind light, 1940s grain: {prompt}, rendered in grayscale"
+    negative_prompt: "color, colour, saturated, red, blue, green, yellow, selective color, color splash"
+    params: {grayscale: true}

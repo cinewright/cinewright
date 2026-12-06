@@ -230,6 +230,18 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture(autouse=True)
+def grayscale_without_ffmpeg(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stand-in outputs are not real images, so a grayscale job (#13, Film noir) keeps them as they are; `test_grayscale.py`
+    covers the maker itself and runs the real ffmpeg on real files."""
+
+    def copy(self: Core, source: Path, target: Path, video: bool) -> bool:
+        target.write_bytes(source.read_bytes())
+        return True
+
+    monkeypatch.setattr(Core, "_engine_grayscale", copy)
+
+
+@pytest.fixture(autouse=True)
 def no_update_side_effects(monkeypatch: pytest.MonkeyPatch) -> None:
     """The update check (#9) never reaches GitHub nor starts an installer in tests; tests inject fakes instead."""
     from cinewright.core import updates

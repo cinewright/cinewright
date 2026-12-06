@@ -25,6 +25,7 @@ import os
 import re
 import secrets
 import sqlite3
+import tempfile
 import threading
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Iterable, Iterator, Sequence
@@ -345,6 +346,7 @@ class Core:
         free_disk: Callable[[Path], int] = disk_free,
         poster_maker: Callable[[Path], bytes | None] | None = None,
         frame_maker: Callable[[Path], bytes | None] | None = None,
+        grayscale_maker: Callable[[Path, Path, bool], bool] | None = None,
     ) -> None:
         """`provisioners` are the local engines, one per engine id, in the order `GET /system` lists them; by default one
         per engine pin whose kind the core can provision (`default_provisioners`), with `provisioner`, when given, in
@@ -354,7 +356,8 @@ class Core:
         (`run_local_worker_when_ready`); tests swap in the mock engine and their own interpreter.
         `download_transport` and `free_disk` replace the network and the disk measurement of model installs (tests).
         `poster_maker` makes a video's poster frame (`make_posters`), `frame_maker` its last frame (`last_frame`); both
-        default to the ffmpeg `FfmpegTool` finds and return None while there is none.
+        default to the ffmpeg `FfmpegTool` finds and return None while there is none. `grayscale_maker(source, target,
+        video)` writes a grayscale copy for a job with `params.grayscale` and returns False while there is no ffmpeg.
         """
         self.config = config
         self.paths = config.paths
@@ -377,6 +380,7 @@ class Core:
         self._poster_maker = poster_maker or self._engine_poster
         self._poster_lock = threading.Lock()
         self._frame_maker = frame_maker or self._engine_last_frame
+        self._grayscale_maker = grayscale_maker or self._engine_grayscale
         self._frame_lock = threading.Lock()
         self._leasing = True
         self._retired: set[str] = set()  # workers replaced by a restart of the local worker: they get no new job
@@ -3476,6 +3480,50 @@ class Core:
 
     def store_output(self, worker_id: str, job_id: str, name: str, media_type: str, upload: StagedBlob) -> OutputUploaded:
         self.check_output(worker_id, job_id)  # the job may have ended while the upload ran; then the blob is not placed
+        writer = self._grayscale_output(job_id, name, media_type, upload)
+        try:
+            return self._store_output(worker_id, job_id, name, media_type, writer.finish() if writer else upload)
+        finally:
+            if writer is not None:
+                writer.discard()  # no-op once placed
+
+    def _grayscale_output(self, job_id: str, name: str, media_type: str, upload: StagedBlob) -> BlobWriter | None:
+        """For a job with `params.grayscale` (#13, Film noir), a grayscale copy of an uploaded image or clip, made with the
+        core's ffmpeg outside every lock; None for any other job or file. A copy that cannot be made refuses the upload, so
+        the job never records a coloured output it promised in black and white."""
+        if not (media_type.startswith("image/") or media_type.startswith("video/")):
+            return None
+        row = self.db.query_one("SELECT request FROM jobs WHERE id = ?", (job_id,))
+        if row is None or not JobRequest.model_validate_json(row["request"]).params.grayscale:
+            return None
+        suffix = Path(name).suffix.lower() or (".mp4" if media_type.startswith("video/") else ".png")
+        with tempfile.TemporaryDirectory(dir=self.paths.assets_dir, prefix=".grayscale-") as folder:
+            target = Path(folder) / f"output{suffix}"
+            try:
+                made = self._grayscale_maker(upload.path, target, media_type.startswith("video/"))
+            except posters.PosterError as exc:
+                raise Invalid(f"Output {name} could not be turned into grayscale: {exc}") from exc
+            if not made:
+                raise Conflict("The core has no ffmpeg yet to turn this job's output into grayscale; try again shortly.")
+            writer = self.blobs.writer()
+            try:
+                with target.open("rb") as handle:
+                    for chunk in iter(lambda: handle.read(1 << 20), b""):
+                        writer.write(chunk)
+            except OSError:
+                writer.discard()
+                raise
+            return writer
+
+    def _engine_grayscale(self, source: Path, target: Path, video: bool) -> bool:
+        """The default grayscale maker: the ffmpeg `FfmpegTool` finds, or False while there is none."""
+        ffmpeg = self.ffmpeg.path()
+        if ffmpeg is None:
+            return False
+        posters.ffmpeg_grayscale(ffmpeg, source, target, video=video)
+        return True
+
+    def _store_output(self, worker_id: str, job_id: str, name: str, media_type: str, upload: StagedBlob) -> OutputUploaded:
         with self._tx() as tx:
             row = self._active_job(tx.conn, worker_id, job_id)
             _refuse_benchmark_output(row)

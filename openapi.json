@@ -3021,6 +3021,18 @@
             ],
             "title": "Frames"
           },
+          "grayscale": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Black and white (#13, Film noir): true has the core turn every image or clip the job makes into grayscale with its own ffmpeg once the engine made it, whatever the prompt asks for; a clip keeps its soundtrack. null or false keeps colour",
+            "title": "Grayscale"
+          },
           "guidance": {
             "anyOf": [
               {
@@ -5105,6 +5117,18 @@
             ],
             "description": "null for images",
             "title": "Frames"
+          },
+          "grayscale": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The core made the output black and white (#13); null otherwise",
+            "title": "Grayscale"
           },
           "guidance": {
             "anyOf": [

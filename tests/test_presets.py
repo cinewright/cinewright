@@ -128,6 +128,7 @@ def test_only_the_newest_version_of_a_preset_is_listed_and_an_earlier_one_still_
     (folder / "ink-v2.yaml").write_text(preset("ink", "{id: look, capability: t2i}", version=2), encoding="utf-8")
     assert [item.recipe.version for item in core.list_presets().items if item.id == "ink"] == [2]
     assert presets(core)["crane-up"].recipe.version == 2  # bundled: version 1 replaced on the reference PC
+    assert presets(core)["dolly-in"].recipe.version == 2
     request = JobRequest.model_validate({"capability": "t2i", "prompt": "a lighthouse", "recipe": {"id": "ink", "version": 1}})
     assert core.submit_job(request, ClientKind.UI, None).recipe.version == 1
 

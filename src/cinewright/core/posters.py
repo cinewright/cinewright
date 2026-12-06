@@ -21,6 +21,9 @@ PNG_START = b"\x89PNG\r\n\x1a\n"  # the signature every PNG begins with
 LAST_SECONDS = 1  # how much of the clip's end ffmpeg decodes to find its last frame
 
 
+GRAYSCALE_TIMEOUT_S = 600.0  # a long 1080p clip is re-encoded in full
+
+
 class PosterError(Exception):
     """ffmpeg could not make a frame of this file; for a poster the asset keeps the reason and is not tried again."""
 
@@ -53,6 +56,28 @@ def ffmpeg_last_frame(ffmpeg: Path, video: Path, timeout: float = POSTER_TIMEOUT
         "pipe:1",
     ]
     return _run(command, PNG_START, "last frame", timeout)
+
+
+def ffmpeg_grayscale(ffmpeg: Path, source: Path, target: Path, *, video: bool, timeout: float = GRAYSCALE_TIMEOUT_S) -> None:
+    """Write `source` in grayscale to `target`, whose suffix names the format (#13, Film noir). An image keeps its format;
+    a clip is re-encoded as H.264 at high quality and keeps its soundtrack as it is."""
+    command = [str(ffmpeg), "-hide_banner", "-loglevel", "error", "-y", "-i", str(source), "-vf", "format=gray"]
+    if video:
+        command += ["-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "16", "-preset", "medium", "-c:a", "copy", "-movflags", "+faststart"]
+    else:
+        command += ["-frames:v", "1", "-update", "1"]
+    command.append(str(target))
+    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    try:
+        # An argument list, no shell; the executable is the core's hash-pinned ffmpeg.
+        done = subprocess.run(command, capture_output=True, timeout=timeout, check=False, creationflags=flags)  # noqa: S603
+    except subprocess.TimeoutExpired as exc:
+        raise PosterError(f"ffmpeg took longer than {timeout:g} s") from exc
+    except OSError as exc:
+        raise PosterError(f"ffmpeg did not start: {exc}") from exc
+    if done.returncode != 0 or not target.is_file() or target.stat().st_size == 0:
+        detail = done.stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or [f"exit code {done.returncode}, no file"]
+        raise PosterError(f"ffmpeg made no grayscale copy: {detail[0][:300]}")
 
 
 def _poster_command(ffmpeg: Path, video: Path) -> list[str]:

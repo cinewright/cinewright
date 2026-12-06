@@ -256,6 +256,7 @@ def test_t2i_job_runs_end_to_end_with_the_mock_worker(live_core: LiveCore, mock_
         "guidance": 0,
         "scale": None,
         "audio": None,
+        "grayscale": None,
         "extra": None,
         "quality": "balanced",
         "aspect": None,
