@@ -135,3 +135,16 @@ cases:
     must_catch: [end-frame.3]
     references: []
     request: {capability: i2v, prompt: "a red vintage convertible car drives along a coastal road, daylight", model: wan-2.2-i2v-14b, quant: int8, quality: draft, inputs: [{sha256: 3cf31277ff557b618d99ef38b0d8f1032cd251ef38109173058b087b7c3f36e3, role: start}, {sha256: 7e423609a50929c5bb32394f69df96a14d30ea9e07645ef0be4f2bc79609db4e, role: end}], params: {duration_s: 3.0}}
+  - id: cal-240-beach-walk-good
+    expect: NOT_FAIL
+    issue: "#240"
+    rubric: end-frame
+    output: clip
+    duration_s: 3
+    asset: 5c372e4bc4313c28c62a43ef1fb5584a33d1ea90dfef61bb79c3bbd92d643b72
+    why: >-
+      Wan 2.1 Fun InP 14B on the beach pair four steps apart: the woman walks the distance with real steps; the owner
+      called it a clear step forward, very good (2026-12-06). The judge failed base 6 once, only in the detail crop
+      (slight sand flicker bottom right, borderline by eye), so it may come back HUMAN REVIEW, which is fine.
+    references: []
+    request: {capability: i2v, prompt: "a woman in a red coat walks along a sandy beach, waves rolling in, daylight", model: wan-2.1-fun-inp-14b, quant: int8, quality: balanced, inputs: [{sha256: f2b5fa6292ec3f37b5b3a0b43907dd84ba88994cfd848004c7fe8ade0beeee16, role: start}, {sha256: d917ba9f78a7f9cf4e64b58f288258560d384242392aee18c0411daef6ae6036, role: end}]}
