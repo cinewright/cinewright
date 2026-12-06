@@ -92,6 +92,7 @@ const TIERS: readonly { id: Schemas['QualityTier']; label: string; hint: string 
   { id: 'balanced', label: 'Balanced', hint: 'The model default' },
   { id: 'best', label: 'Best', hint: 'Higher resolution' },
 ];
+const tierLabel = (tier: Schemas['QualityTier']) => TIERS.find((entry) => entry.id === tier)?.label ?? tier;
 
 /** The capabilities of each medium of Create (#143); the form offers only those of its medium. */
 const MEDIUM_CAPABILITIES: Record<'image' | 'video', ReadonlySet<Capability>> = {
@@ -204,6 +205,18 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
   const endFrameOffered =
     selectedCapability === 'i2v' &&
     (capabilities.data?.items ?? []).some((entry) => entry.capability === 'i2v' && entry.end_frame && (!pinned || entry.model_id === pinned));
+  // End frames that passed the visual QA (#241): Auto takes such a model first and runs it at its tier; the others often
+  // fake the motion to the end image (a crossfade or a cut), so the field says so.
+  const endEntries = (capabilities.data?.items ?? []).filter(
+    (entry) => entry.capability === 'i2v' && entry.end_frame && (!pinned || entry.model_id === pinned),
+  );
+  const checkedEnd = endEntries.find((entry) => !entry.end_frame_experimental && (entry.hosts ?? []).length > 0) ?? null;
+  const checkedTier = checkedEnd?.end_frame_qa ? ` at ${tierLabel(checkedEnd.end_frame_qa)} or above` : '';
+  const endNote = checkedEnd
+    ? pinned
+      ? null
+      : `With an end image, Auto takes ${checkedEnd.model_name}${checkedTier}.`
+    : 'Experimental: the models here often fake the motion to the end image with a crossfade or a cut.';
   const armSnap = () => {
     snapArmed.current = true;
   };
@@ -529,7 +542,9 @@ export function GenerateView({ medium }: { medium?: 'image' | 'video' } = {}) {
               error={end.error}
               onChoose={end.choose}
               onRemove={end.remove}
-            />
+            >
+              {endNote ? <p className="cw-field__hint">{endNote}</p> : null}
+            </ImageInputField>
           ) : null}
 
           {visiblePresets.length > 0 ? (

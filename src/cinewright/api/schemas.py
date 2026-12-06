@@ -510,6 +510,13 @@ class ModelDescriptor(Contract):
     source: ModelSource
     engines: list[EngineBinding] = Field(min_length=1)
     end_frame: bool = Field(default=False, description="Its i2v jobs take an `end` input: the clip ends on that frame (#148)")
+    end_frame_qa: QualityTier | None = Field(
+        default=None,
+        description="The lowest quality tier at which its clips with an end frame passed the visual QA `end-frame` rubric on "
+        "the reference PC, with believable motion between the two images (#241). Auto ranks such a model first for a job with "
+        "an `end` input and runs it at no lower tier. Null with `end_frame`: its end frames are experimental (the QA saw "
+        "crossfades, wipes or cuts instead of motion)",
+    )
     reference_images: int = Field(
         default=0,
         ge=0,
@@ -633,6 +640,12 @@ class ModelDescriptor(Contract):
     def tiers_at(self, resolution: str) -> list[QualityTier]:
         """The tiers whose resolution is `resolution`, in tier order."""
         return [tier for tier in QualityTier if tier in self.quality_tiers and self.quality_tiers[tier].resolution == resolution]
+
+    @model_validator(mode="after")
+    def _end_frame_qa_fits(self) -> Self:
+        if self.end_frame_qa is not None and (not self.end_frame or self.end_frame_qa not in self.quality_tiers):
+            raise ValueError("end_frame_qa needs end_frame and names one of the model's quality tiers")
+        return self
 
     @model_validator(mode="after")
     def _safe_downloads(self) -> Self:
@@ -921,6 +934,14 @@ class CapabilityEntry(Contract):
     hosts: list[str] = Field(default_factory=list, description="Hosts whose policy and calibration allow it")
     sound: bool = Field(default=False, description="A clip of this capability carries a soundtrack (`params.audio`, #149)")
     end_frame: bool = Field(default=False, description="A job of this capability takes an `end` input (#148)")
+    end_frame_experimental: bool = Field(
+        default=False,
+        description="Takes an `end` input, but its end frames did not pass the visual QA (#241): the motion to the end image "
+        "is often faked with a crossfade or a cut",
+    )
+    end_frame_qa: QualityTier | None = Field(
+        default=None, description="The lowest tier at which its end frames passed the visual QA (#241); null when experimental"
+    )
     reference_images: int = Field(default=0, ge=0, description="Most reference images of the cast a job of it takes (#14)")
 
 
@@ -989,9 +1010,9 @@ class JobInput(Contract):
     sha256: Sha256 = Field(description="The input asset (uploaded with POST /assets)")
     role: InputRole = Field(
         description="What the input is for: at most one `start`, and for i2v at most one `end` frame with it, on a model whose "
-        "registry entry has `end_frame` (#148); `reference` images come from the request's `cast`, not from `inputs`. For i2v the "
-        "`start` may be a clip: the new clip continues it from its last frame (extend, #148; GET /assets/{sha256}/last-frame shows "
-        "that frame)"
+        "registry entry has `end_frame` (#148; Auto prefers one whose `end_frame_qa` is set, #241); `reference` images come "
+        "from the request's `cast`, not from `inputs`. For i2v the `start` may be a clip: the new clip continues it from its "
+        "last frame (extend, #148; GET /assets/{sha256}/last-frame shows that frame)"
     )
 
 

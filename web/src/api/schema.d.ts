@@ -1596,6 +1596,14 @@ export interface components {
              */
             end_frame: boolean;
             /**
+             * End Frame Experimental
+             * @description Takes an `end` input, but its end frames did not pass the visual QA (#241): the motion to the end image is often faked with a crossfade or a cut
+             * @default false
+             */
+            end_frame_experimental: boolean;
+            /** @description The lowest tier at which its end frames passed the visual QA (#241); null when experimental */
+            end_frame_qa?: components["schemas"]["QualityTier"] | null;
+            /**
              * Hosts
              * @description Hosts whose policy and calibration allow it
              */
@@ -2395,7 +2403,7 @@ export interface components {
         };
         /** JobInput */
         JobInput: {
-            /** @description What the input is for: at most one `start`, and for i2v at most one `end` frame with it, on a model whose registry entry has `end_frame` (#148); `reference` images come from the request's `cast`, not from `inputs`. For i2v the `start` may be a clip: the new clip continues it from its last frame (extend, #148; GET /assets/{sha256}/last-frame shows that frame) */
+            /** @description What the input is for: at most one `start`, and for i2v at most one `end` frame with it, on a model whose registry entry has `end_frame` (#148; Auto prefers one whose `end_frame_qa` is set, #241); `reference` images come from the request's `cast`, not from `inputs`. For i2v the `start` may be a clip: the new clip continues it from its last frame (extend, #148; GET /assets/{sha256}/last-frame shows that frame) */
             role: components["schemas"]["InputRole"];
             /**
              * Sha256

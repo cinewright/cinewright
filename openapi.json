@@ -1072,6 +1072,23 @@
             "title": "End Frame",
             "type": "boolean"
           },
+          "end_frame_experimental": {
+            "default": false,
+            "description": "Takes an `end` input, but its end frames did not pass the visual QA (#241): the motion to the end image is often faked with a crossfade or a cut",
+            "title": "End Frame Experimental",
+            "type": "boolean"
+          },
+          "end_frame_qa": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/QualityTier"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The lowest tier at which its end frames passed the visual QA (#241); null when experimental"
+          },
           "hosts": {
             "description": "Hosts whose policy and calibration allow it",
             "items": {
@@ -2910,7 +2927,7 @@
         "properties": {
           "role": {
             "$ref": "#/components/schemas/InputRole",
-            "description": "What the input is for: at most one `start`, and for i2v at most one `end` frame with it, on a model whose registry entry has `end_frame` (#148); `reference` images come from the request's `cast`, not from `inputs`. For i2v the `start` may be a clip: the new clip continues it from its last frame (extend, #148; GET /assets/{sha256}/last-frame shows that frame)"
+            "description": "What the input is for: at most one `start`, and for i2v at most one `end` frame with it, on a model whose registry entry has `end_frame` (#148; Auto prefers one whose `end_frame_qa` is set, #241); `reference` images come from the request's `cast`, not from `inputs`. For i2v the `start` may be a clip: the new clip continues it from its last frame (extend, #148; GET /assets/{sha256}/last-frame shows that frame)"
           },
           "sha256": {
             "description": "The input asset (uploaded with POST /assets)",

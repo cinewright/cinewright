@@ -24,9 +24,10 @@ Parameters (`effective_params`, #137): explicit `params` win; then the request's
 resolution and steps) and aspect ratio (`aspect_resolution`); then the registry defaults. A request that names neither
 tier nor aspect gets the balanced tier, which equals the registry defaults.
 
-The first failing check is the candidate's reason. Feasible candidates are ranked by cost, the
-model's registry `preference` (higher first), calibration status, whether a worker holds the model, and runtime (without
-a model load), then by registry order.
+The first failing check is the candidate's reason. Feasible candidates are ranked by cost, then (for a job with an `end`
+input, #241) whether the model's end frames passed the visual QA (`end_frame_qa`; such a model also runs the job at no
+lower tier than the one that passed), the model's registry `preference` (higher first), calibration status, whether a
+worker holds the model, and runtime (without a model load), then by registry order.
 
 Calibration lookup (#136): calibration measures each quality tier's resolution of a model (`quality_tiers`), so a
 request at one of those resolutions uses its row: status, peak VRAM and `seconds_per_step * steps`. A request at another
@@ -57,6 +58,7 @@ from cinewright.api.schemas import (
     JobRequest,
     LoraDescriptor,
     ModelDescriptor,
+    QualityTier,
     Route,
     Settings,
     pixels,
@@ -317,6 +319,29 @@ def calibration_for(calibration: Sequence[CalibrationResult], host_id: str, mode
     return Measured(source=source, exact=False, resolution=resolution)
 
 
+_TIER_ORDER = list(QualityTier)
+
+
+def _end_frame_tier(request: JobRequest, model: ModelDescriptor, end_job: bool) -> tuple[JobRequest, str | None]:
+    """The request as it runs on `model` and the route reason for a job with an end frame (#241): a model whose end frames
+    passed the visual QA at some tier runs the job at no lower tier (unless the request sets resolution and steps itself);
+    one whose end frames did not pass is marked experimental."""
+    if not end_job or not model.end_frame:
+        return request, None
+    tier = model.end_frame_qa
+    if tier is None:
+        return request, (
+            f"quality: the end frames of {model.id} are experimental: they did not pass the visual QA, which saw the motion to "
+            "the end image faked with a crossfade or a cut"
+        )
+    explicit = request.params.resolution is not None and request.params.steps is not None
+    if not explicit and _TIER_ORDER.index(request.quality) < _TIER_ORDER.index(tier):
+        return request.model_copy(update={"quality": tier}), (
+            f"quality: the end frames of {model.id} passed the visual QA at {tier}, so the job runs at {tier}, not {request.quality}"
+        )
+    return request, f"quality: the end frames of {model.id} passed the visual QA at {tier}"
+
+
 @dataclass(frozen=True)
 class _Candidate:
     route: Route
@@ -332,6 +357,7 @@ class _Candidate:
     held: bool = False  # a serving worker holds the model in this quantization
     cast_prompt_only: bool = False  # the request's cast has reference images this model does not take (#14)
     cast_lora_missing: bool = False  # the request's cast has a trained LoRA (#15), but not for this model's family
+    end_frame_experimental: bool = False  # a job with an end frame on a model whose end frames did not pass the QA (#241)
 
 
 def _cast_reason(model: ModelDescriptor, references: int, undescribed: Sequence[str] = ()) -> str:
@@ -404,6 +430,7 @@ def plan(
         reasons.append(f"policy: no host accepts {data_class} data")
         return Plan(None, _unique(reasons))
 
+    end_job = any(item.role == InputRole.END for item in request.inputs)
     feasible: list[_Candidate] = []
     for model_index, model in enumerate(candidates_models):
         if geo_excluded(model.license.geo_exclusions, settings.country):
@@ -412,7 +439,7 @@ def plan(
         if request.capability not in model.capabilities:
             reasons.append(f"feasibility: {model.id} does not offer {request.capability}")
             continue
-        if any(item.role == InputRole.END for item in request.inputs) and not model.end_frame:
+        if end_job and not model.end_frame:
             reasons.append(f"feasibility: {model.id} takes no end frame")
             continue
         if references < model.reference_images_min:
@@ -422,6 +449,7 @@ def plan(
         if sound:
             reasons.append(f"feasibility: {sound}")
             continue
+        model_request, end_reason = _end_frame_tier(request, model, end_job)
         unfit = [lora for lora in loras if model.lora_dir is None or lora.family != model.family]
         if unfit:
             reasons += [f"feasibility: LoRA {lora.id} is made for {lora.family} models, not for {model.id}" for lora in unfit]
@@ -430,11 +458,11 @@ def plan(
         if not quants:
             reasons.append(f"feasibility: {model.id} has no quantization {request.quant}")
             continue
-        if not model.input_sized and request.params.resolution is None and tier_resolution(request, model) is None:
-            base, _ = model.tier_params(request.quality)
-            reasons.append(f"feasibility: {model.id} lists no {request.aspect} resolution near its {request.quality} tier's {base}")
+        if not model.input_sized and request.params.resolution is None and tier_resolution(model_request, model) is None:
+            base, _ = model.tier_params(model_request.quality)
+            reasons.append(f"feasibility: {model.id} lists no {request.aspect} resolution near its {model_request.quality} tier's {base}")
             continue
-        params = effective_params(request, model)
+        params = effective_params(model_request, model)
         problem = _limit_problem(params, model, request.capability)
         if problem:
             reasons.append(f"feasibility: {problem}")
@@ -515,6 +543,7 @@ def plan(
                     switch_reason,
                     *([_cast_reason(model, references, undescribed)] if references else []),
                     *([f"feasibility: the cast's trained LoRA fits {model.id}"] if cast_lora else []),
+                    *([end_reason] if end_reason else []),
                 ]
                 route = Route(model_id=model.id, quant=quant.id, host_id=host.id, engine=binding.engine, reasons=route_reasons)
                 order = (model_index, quant_index, host_index)
@@ -534,6 +563,7 @@ def plan(
                         held,
                         references > 0 and model.reference_images == 0,
                         bool(cast_lora_families) and not cast_lora,
+                        end_job and model.end_frame_qa is None,
                     )
                 )
 
@@ -545,6 +575,7 @@ def plan(
             math.inf if c.cost is None else c.cost,
             c.cast_lora_missing,
             c.cast_prompt_only,
+            c.end_frame_experimental,
             -c.preference,
             _STATUS_RANK[c.status],
             prefer_held and not c.held,

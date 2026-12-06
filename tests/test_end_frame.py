@@ -138,3 +138,5 @@ def test_capabilities_say_which_i2v_models_take_an_end_frame(frames_client):
     assert flags[("test-frames", Capability.I2V)] is True
     assert flags[("test-plain", Capability.I2V)] is False
     assert flags[("test-video", Capability.T2V)] is False
+    experimental = {entry.model_id for entry in entries if entry.end_frame_experimental}
+    assert "test-frames" in experimental and "test-plain" not in experimental  # its end frames never passed the QA (#241)

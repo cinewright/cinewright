@@ -65,7 +65,9 @@ INSTRUCTIONS = (
     "For image-to-video or image-to-image, send the start image with upload_asset first (base64 content, at most "
     "25 MiB), then submit with the returned sha256 in request.inputs as {sha256, role: start}, poll job_status until the job has ended, "
     "and fetch its outputs with fetch_asset. To extend a clip, submit image-to-video with the clip's sha256 as the start "
-    "input: the new clip continues from its last frame."
+    "input: the new clip continues from its last frame. An end frame ({sha256, role: end} next to the start) makes the "
+    "clip end on that image; list_capabilities marks the models whose end frames did not pass the visual QA as "
+    "end_frame_experimental (they often fake the motion with a crossfade or a cut), and Auto takes a checked model first."
 )
 
 JobId = Annotated[str, Field(min_length=1, max_length=128, description="Job id returned by submit")]

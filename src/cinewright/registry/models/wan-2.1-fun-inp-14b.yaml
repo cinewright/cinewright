@@ -16,6 +16,10 @@ family: Wan2.1
 capabilities: [i2v]
 # image_prompt_types_allowed includes E (end image); the model was trained for it.
 end_frame: true
+# Its end frames passed the visual QA end-frame rubric at balanced on the reference PC (2026-12-06, beach pair: the woman
+# walks four steps with no cut or crossfade; the owner approved the borderline sand flicker). Draft failed (a rock
+# appeared on the horizon), so Auto runs end-frame jobs on it at balanced or above (#241).
+end_frame_qa: balanced
 limits:
   # Wan2GP resolution choices for a 1920x1088 pixel budget, VAE block size 16 (as Wan 2.2 I2V), 4K presets off.
   resolutions: [

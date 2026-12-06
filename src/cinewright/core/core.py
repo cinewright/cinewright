@@ -982,6 +982,8 @@ class Core:
                             hosts=allowed,
                             sound=model.sound and capability not in router.IMAGE_CAPABILITIES,
                             end_frame=model.end_frame and capability == Capability.I2V,
+                            end_frame_experimental=model.end_frame and capability == Capability.I2V and model.end_frame_qa is None,
+                            end_frame_qa=model.end_frame_qa if model.end_frame and capability == Capability.I2V else None,
                             reference_images=model.reference_images,
                         )
                     )
