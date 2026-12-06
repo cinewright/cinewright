@@ -43,6 +43,8 @@ Intent: an image-to-video clip starts on the start image and ends on the end ima
 
 Reference: the start and end images.
 
+The two images should show the same subject; an end image with a different subject or a very different view invites a cut, so it tests the brief, not the model.
+
 1. *must* The first frame matches the start image (same composition, subject, colours; small encoding differences are fine).
 2. *must* The last frame matches the end image in composition and subject.
 3. *should* The clip moves plausibly between the two; no cut or crossfade in the middle.
@@ -59,7 +61,7 @@ Reference: the source clip. Extract its last frame and the extension's first fra
 1. *must* The extension's first frame matches the source clip's last frame (same composition, subject, lighting).
 2. *must* The extension continues the scene and the prompt; no jump to a different scene or person.
 3. *should* The motion direction continues across the seam (compare the source's last two sampled frames with the extension's first two).
-4. *must* Provenance names the source clip as parent and the extension relation.
+4. *must* Provenance lists the source clip (a video asset) as parent with role `start`; that is how Cinewright records an extension (ARCHITECTURE.md, Extend), there is no separate extend marker.
 
 Pass rule: all *must* pass.
 
