@@ -76,7 +76,7 @@ def rubric_text(feature: str) -> str:
     return "## " + found["base"] + "\n## " + found[feature]
 
 
-def request(url: str, **kwargs) -> urllib.request.Request:
+def api_request(url: str, **kwargs) -> urllib.request.Request:
     """A request to the Gemini API; refuses any URL that is not https (the upload URL comes from a response header)."""
     if not url.startswith(f"{API}/"):
         raise ValueError(f"refusing a URL outside {API}: {url[:80]}")
@@ -84,7 +84,7 @@ def request(url: str, **kwargs) -> urllib.request.Request:
 
 
 def call(req: urllib.request.Request) -> tuple[dict, dict]:
-    with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:  # noqa: S310 - built by request()
+    with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:  # noqa: S310 - built by api_request()
         body = resp.read()
         return (json.loads(body) if body else {}), dict(resp.headers)
 
@@ -92,7 +92,7 @@ def call(req: urllib.request.Request) -> tuple[dict, dict]:
 def upload(path: Path, key: str) -> dict:
     mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
     size = path.stat().st_size
-    start = request(
+    start = api_request(
         f"{API}/upload/v1beta/files",
         data=json.dumps({"file": {"display_name": path.name}}).encode(),
         method="POST",
@@ -107,7 +107,7 @@ def upload(path: Path, key: str) -> dict:
     )
     _, headers = call(start)
     url = next(v for k, v in headers.items() if k.lower() == "x-goog-upload-url")
-    put = request(
+    put = api_request(
         url,
         data=path.read_bytes(),
         method="POST",
@@ -120,7 +120,7 @@ def upload(path: Path, key: str) -> dict:
         if time.monotonic() > deadline:
             raise RuntimeError(f"{path.name}: still processing after {TIMEOUT_S} s")
         time.sleep(3)
-        file, _ = call(request(f"{API}/v1beta/{file['name']}", headers={"x-goog-api-key": key}))
+        file, _ = call(api_request(f"{API}/v1beta/{file['name']}", headers={"x-goog-api-key": key}))
     if file.get("state") == "FAILED":
         raise RuntimeError(f"{path.name}: Gemini could not process the file")
     return {"name": file["name"], "uri": file["uri"], "mime": mime}
@@ -128,7 +128,7 @@ def upload(path: Path, key: str) -> dict:
 
 def delete(name: str, key: str) -> None:
     try:
-        call(request(f"{API}/v1beta/{name}", method="DELETE", headers={"x-goog-api-key": key}))
+        call(api_request(f"{API}/v1beta/{name}", method="DELETE", headers={"x-goog-api-key": key}))
     except (urllib.error.URLError, OSError):
         pass  # files expire on their own after 48 h
 
@@ -144,7 +144,7 @@ def main() -> int:
     args = ap.parse_args()
 
     rubric = rubric_text(args.feature)
-    request = Path(args.request).read_text(encoding="utf-8") if Path(args.request).is_file() else args.request
+    request_text = Path(args.request).read_text(encoding="utf-8") if Path(args.request).is_file() else args.request
     for p in [*args.output, *args.reference]:
         if not p.is_file():
             print(f"error: no file {p}", file=sys.stderr)
@@ -158,7 +158,7 @@ def main() -> int:
 
     uploaded: list[dict] = []
     try:
-        parts: list[dict] = [{"text": f"REQUEST:\n{request}\n\nMEASURED:\n{args.measured or 'not given'}"}]
+        parts: list[dict] = [{"text": f"REQUEST:\n{request_text}\n\nMEASURED:\n{args.measured or 'not given'}"}]
         if args.provenance:
             parts.append({"text": "PROVENANCE:\n" + args.provenance.read_text(encoding="utf-8")})
         for label, paths in (("OUTPUT", args.output), ("REFERENCE", args.reference)):
@@ -173,7 +173,7 @@ def main() -> int:
             "contents": [{"role": "user", "parts": parts}],
             "generationConfig": {"responseMimeType": "application/json", "responseSchema": SCHEMA},
         }
-        req = request(
+        req = api_request(
             f"{API}/v1beta/models/{model}:generateContent",
             data=json.dumps(body).encode(),
             method="POST",
