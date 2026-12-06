@@ -76,8 +76,7 @@ the owner found no fault in an output the judge passed; the owner then decides w
 ## When the owner finds a fault the judge missed
 
 Every such fault becomes a calibration case: the asset, the owner's reason, the criteria that should have caught it,
-and, where one exists, a good counterpart of the same feature. End-frame clips have none yet: the owner failed every
-end-frame clip of December 2026; the first one he passes joins the set. Where the rubric or a scenario had no criterion for it, add one in the same pull request; that
+and, where one exists, a good counterpart of the same feature. Where the rubric or a scenario had no criterion for it, add one in the same pull request; that
 pull request runs the calibration set. A fault in what a model produces also gets an issue, and its scenario names the
 issue under `regression`.
 
