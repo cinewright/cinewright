@@ -113,3 +113,55 @@ Reference: the source asset.
 3. *should* Visibly sharper than the source at the same display size; no strong hatching or oversharpened halos.
 
 Pass rule: all *must* pass.
+
+## i2v
+
+Intent: an image-to-video clip starts on the start image and moves as the prompt asks, clean to the last frame.
+
+Reference: the start image.
+
+1. *must* The first frame matches the start image (same composition, subject, colours; small encoding differences are fine).
+2. *must* The second half of the clip is as clean as the first: no coloured dots, speckles, grain or noise that build up over time.
+3. *should* The motion follows the prompt (camera or subject motion it names).
+4. *must* Provenance lists the start image as parent with role `start`.
+
+Pass rule: all *must* pass.
+
+## loop
+
+Intent: the loop-for-socials app turns a photo into a vertical 9:16 clip that ends where it began, so it loops seamlessly.
+
+Reference: the input photo.
+
+1. *must* The clip is vertical 9:16 (measured).
+2. *must* The first frame matches the input photo's subject and scene (a crop to 9:16 is fine).
+3. *must* The last frame matches the first frame closely enough that a loop shows no visible jump.
+4. *should* There is visible natural motion in between (not a still image).
+
+Pass rule: all *must* pass.
+
+## character-sheet
+
+Intent: the character-sheet app turns one reference into one image with the same character from several sides and with several expressions.
+
+Reference: the input image of the character.
+
+1. *must* The image shows the character in a front, a side and a back view.
+2. *must* Every view is recognisably the same character as in the reference (face, hair, clothes, accessories).
+3. *should* There are head close-ups with different expressions.
+4. *should* Plain, uncluttered background; no duplicated or merged figures.
+
+Pass rule: all *must* pass.
+
+## lora-effect
+
+Intent: a LoRA trained for a cast entry visibly moves the output toward that entry.
+
+Output 1 is made with the cast entry's LoRA, output 2 with the same prompt and seed without it. References are the training images.
+
+1. *must* Output 1 and output 2 differ visibly (the LoRA had an effect).
+2. *must* Output 1 resembles the training images' subject more closely than output 2 (distinctive features, colours, build).
+3. *should* Output 1 keeps the prompt's scene; the LoRA does not overwrite it with a training image.
+4. *must* Provenance of output 1 lists the LoRA; output 2 lists none.
+
+Pass rule: all *must* pass.
