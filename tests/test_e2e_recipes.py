@@ -147,7 +147,7 @@ def test_an_mcp_agent_lists_and_runs_the_sample_recipe(live_core: LiveCore, work
 def test_a_bundled_preset_is_listed_and_its_outputs_record_it(live_core: LiveCore, worker):
     listed = live_core.http.get(f"{API}/presets").json()["items"]
     noir = next(item for item in listed if item["id"] == "film-noir")
-    assert (noir["recipe"]["id"], noir["recipe"]["version"], noir["runs_here"]) == ("film-noir", 1, True)
+    assert (noir["recipe"]["id"], noir["recipe"]["version"], noir["runs_here"]) == ("film-noir", 2, True)
     request = {"capability": "t2i", "prompt": "A harbour at night", "recipe": noir["recipe"], "count": 2}
     response = live_core.http.post(f"{API}/jobs", json=request)
     assert response.status_code == 202, response.text
