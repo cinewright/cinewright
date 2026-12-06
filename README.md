@@ -403,6 +403,7 @@ Jobs submitted and inputs uploaded over MCP carry the client `mcp` and the name 
 | `z-image-turbo` | `z_image` | t2i | none (images only) | Apache-2.0 |
 | `ltx-2.3-distilled-22b` | `ltx2_22B_distilled`, `ltx2_22B_distilled_gguf_*` | t2v, i2v (clips with sound), t2i | 17 + a multiple of 8, up to 737; 24 fps | LTX-2 Community License Agreement |
 | `wan-2.2-i2v-14b` | `i2v_2_2` | i2v | 5 + a multiple of 4, up to 737; 16 fps | Apache-2.0 |
+| `wan-2.1-fun-inp-14b` | `fun_inp` | i2v with an end image (trained for first and last frame; Auto takes it for plain image-to-video only where it is the one that fits) | 5 + a multiple of 4, up to 737; 16 fps | Apache-2.0 |
 | `wan-2.1-flf2v-14b` | `flf2v_720p` | i2v with an end image (trained for first and last frame, 720p; Auto takes it for plain image-to-video only where it is the one that fits) | 5 + a multiple of 4, up to 737; 16 fps | Apache-2.0 |
 | `wan-2.2-t2v-14b` | `t2v_2_2` | t2v, t2i | 5 + a multiple of 4, up to 737; 16 fps | Apache-2.0 |
 | `wan-2.2-ti2v-5b` | `ti2v_2_2` | t2v, i2v (silent, smaller and faster; Auto takes it only where it is the one that fits) | 5 + a multiple of 4, up to 737; 24 fps | Apache-2.0 |
