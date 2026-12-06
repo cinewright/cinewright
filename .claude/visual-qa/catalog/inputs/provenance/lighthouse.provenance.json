@@ -1,0 +1,25 @@
+{
+  "schema": "cinewright.provenance/1",
+  "asset": {
+    "sha256": "9432ab670d9e5a0b2f82a4d1ba61f479d641ca86ee06eba346caae906ce4d938",
+    "media_type": "image/png",
+    "size_bytes": 457651,
+    "resolution": null
+  },
+  "model": null,
+  "recipe": null,
+  "prompt": null,
+  "negative_prompt": null,
+  "seed": null,
+  "params": null,
+  "loras": [],
+  "cast": [],
+  "host": null,
+  "created_at": "2026-12-05T07:08:30.206932Z",
+  "parents": [],
+  "job_id": null,
+  "client": {
+    "kind": "mcp",
+    "agent": "Claude Code QA LongCat"
+  }
+}
