@@ -51,4 +51,6 @@ For the human: <only for HUMAN REVIEW: what exactly to look at, in which file at
 Frames: <paths of the frames you extracted>
 ```
 
+Your verdict is the merge gate for the change you judge (CLAUDE.md, "Issues and QA"): PASS lets it merge, FAIL blocks it, HUMAN REVIEW waits for the owner. Judge accordingly.
+
 Keep each reason to one or two sentences about what is visible, not about what the model probably tried. Do not suggest fixes unless the brief asks for them.
