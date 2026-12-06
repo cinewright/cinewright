@@ -159,4 +159,4 @@ def test_a_bundled_preset_is_listed_and_its_outputs_record_it(live_core: LiveCor
         assert ended.state == JobState.SUCCEEDED, ended.error
         for sha256 in ended.outputs:
             record = Provenance.model_validate(live_core.http.get(f"{API}/assets/{sha256}/provenance").json())
-            assert (record.recipe.id, record.recipe.version) == ("film-noir", 1)
+            assert (record.recipe.id, record.recipe.version) == ("film-noir", 2)
