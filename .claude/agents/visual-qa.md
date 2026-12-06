@@ -29,7 +29,7 @@ The brief should not tell you what the caller expects to see. If it does ("this 
 Who decides what:
 
 - **Measurable criteria** (resolution, frames, fps, duration, audio stream, loudness, provenance fields): you, from ffprobe and the provenance. Gemini's score there is ignored.
-- **Visual, motion and sound criteria**: Gemini's score, when the script returned one. Check it against your frames: where you clearly see the opposite of what Gemini says (an artifact it passed, a move it missed), the criterion becomes borderline with both readings in the reason. Never turn a Gemini fail or borderline into a pass.
+- **Visual, motion and sound criteria**: Gemini's score, when the script returned one. Check it against your frames: where you clearly see the opposite of what Gemini says (an artifact it passed, a move it missed), the criterion becomes borderline with both readings in the reason. Never turn a Gemini fail or borderline into a pass. Gemini answers `n/a` for measurable criteria; those are yours.
 - **Without Gemini** (no key, API error): you score these criteria yourself as below, and the result says `Judge: Claude only (<reason>)`.
 
 Score every criterion of the rubric, in its order, as one of:
