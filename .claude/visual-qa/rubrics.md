@@ -14,6 +14,7 @@ Applies to every output.
 4. *should* No obvious anatomy or object errors (extra limbs, melted faces, unreadable hands in the foreground).
 5. *should* Detail and sharpness fit the requested resolution; no smeared or washed-out look across the whole frame.
 6. *must* Clips only (n/a for an image): things that are rigid in the real world (rock, buildings, furniture, vehicles, the ground) keep their shape from frame to frame; nothing morphs, melts, crawls or flickers, even where the camera move itself is fine. A slight shift of a rigid thing's shape or surface texture that is not explained by the camera move is a fail here, not a minor flaw. Motion is physically plausible.
+7. *must* Clips only (n/a for an image): every motion has a plausible cause in the scene. Things move only when something moves them: a car drives only with a driver at the wheel (or a reason the prompt gives), a door opens because someone opens it, nothing slides by itself. Mechanics fit the motion: wheels turn at the speed and in the direction of travel, feet and legs carry a walking person (no gliding or skating), nothing rolls or slides without a push. A clip that is clean but shows an empty car driving off, or wheels that spin, stop or wobble against the travel, fails here.
 
 ## preset-camera
 
@@ -44,7 +45,7 @@ Intent: an image-to-video clip starts on the start image and ends on the end ima
 
 Reference: the start and end images.
 
-The two images should show the same subject; an end image with a different subject or a very different view invites a cut, so it tests the brief, not the model.
+The two images should show the same subject; an end image with a different subject or a very different view invites a cut, so it tests the brief, not the model. The change between them must also be one that can plausibly happen in the clip's length (base 7): a person a few steps farther along, a driven car a little farther down the road with its driver visible, a wave that rolls in. A pair whose change has no possible cause (a car with nobody in it that is farther along) tests the brief, not the model; the caller fixes the pair instead of scoring it.
 
 1. *must* The first frame matches the start image (same composition, subject, colours; small encoding differences are fine).
 2. *must* The last frame matches the end image in composition and subject.
