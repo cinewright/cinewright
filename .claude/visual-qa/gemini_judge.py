@@ -26,9 +26,10 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-# Gemini 4 Neon: Google positions it for frequent complex work between Carbon (hardest problems, slowest) and Hydrogen
-# (fast default); all Gemini 4 models take video with sound. Checked on Google's model pages 2026-12-06.
-DEFAULT_MODEL = "gemini-4-neon"
+# Gemini 4 Hydrogen: Google's fast, low-cost Gemini 4 model; it takes video with sound. On the reference PC's QA outputs
+# (2026-12-06) it reached the same verdict as Gemini 4 Neon for five of six, with one error each way, at lower cost.
+# Gemini 4 Argon is deprecated; do not use it.
+DEFAULT_MODEL = "gemini-4-hydrogen"
 API = "https://generativelanguage.googleapis.com"
 RUBRICS = Path(__file__).with_name("rubrics.md")
 TIMEOUT_S = 300
@@ -187,6 +188,8 @@ def main() -> int:
         resp, _ = call(req)
         text = "".join(p.get("text", "") for p in resp["candidates"][0]["content"]["parts"])
         result = json.loads(text)
+        usage = resp.get("usageMetadata") or {}
+        tokens = {k: usage[k] for k in ("promptTokenCount", "candidatesTokenCount", "thoughtsTokenCount", "totalTokenCount") if k in usage}
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode(errors="replace")[:500]
         print(json.dumps({"error": "api", "model": model, "status": exc.code, "message": detail}))
@@ -198,7 +201,7 @@ def main() -> int:
         for f in uploaded:
             delete(f["name"], key)
 
-    print(json.dumps({"model": model, **result}, ensure_ascii=False, indent=1))
+    print(json.dumps({"model": model, "tokens": tokens, **result}, ensure_ascii=False, indent=1))
     return 0
 
 
