@@ -50,8 +50,12 @@ run more, not less. Heavy scenarios (LoRA training) run in smoke only when their
    goes to the owner.
 
 A calibration run dispatches `visual-qa` on each case's asset with its rubric, request, references and scenario (where
-it names one). It passes when every `FAIL` case comes back FAIL with at least one of its `must_catch` criteria failed,
-and every `NOT_FAIL` case comes back PASS or HUMAN REVIEW. Anything else blocks the change to the judge.
+it names one). It passes when no `FAIL` case comes back PASS: each comes back FAIL, or HUMAN REVIEW with one of its
+`must_catch` criteria borderline, so that a known fault never merges without the owner. Every `NOT_FAIL` case must come
+back PASS or HUMAN REVIEW. Anything else blocks the change to the judge. Report how many FAIL cases came back FAIL
+rather than HUMAN REVIEW: every one of those is the owner's time, and the number should go up, not down. The judge is
+not deterministic (on 2026-12-06 the same clip came back FAIL in one run and HUMAN REVIEW or PASS in the next), so a
+case that missed is run twice more before a change to the judge is judged by it.
 
 ## Photo and film look against the baseline
 
