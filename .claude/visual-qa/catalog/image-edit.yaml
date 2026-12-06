@@ -21,7 +21,7 @@ scenarios:
     criteria:
       - must: The sea stays as calm as in the input image; no new breaking waves, whitecaps, surf or spray anywhere.
       - must: The lighthouse, the cliffs and the shoreline keep their shape, position and size.
-      - should: The light on the land fits the new sky (darker, not the input's sunny highlights).
+      - should: The light on the land fits the new sky (darker and harsher than the input's calm dusk light).
 
   - id: edit-scarf-green
     title: Change only the scarf's colour
