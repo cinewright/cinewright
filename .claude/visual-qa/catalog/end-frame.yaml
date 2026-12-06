@@ -1,0 +1,25 @@
+# Image to video with an end frame: from the start image to the end image by a motion that can happen in the clip.
+feature: end-frame
+scenarios:
+  - id: endframe-park-walker
+    title: A woman walks along a park path from start to end image
+    rubric: end-frame
+    output: clip
+    duration_s: 5
+    requires: [end_frame]
+    detail: her feet and the path
+    intent: >-
+      A user gives two photos of the same woman on a park path, a few steps apart, and wants the clip between them. She
+      walks from where she stands in the start image to where she stands in the end image, step by step. The two images
+      show a change that can happen in five seconds, so a cut, a crossfade, a slide without steps or a jump in place fail
+      the clip.
+    request:
+      capability: i2v
+      prompt: a woman walks along the park path
+      inputs: [{input: walker-start, role: start}, {input: walker-end, role: end}]
+      quality: balanced
+      params: {seed: 7501, duration_s: 5}
+    references: [walker-start, walker-end]
+    criteria:
+      - must: She walks the distance with alternating steps; her feet carry her and do not slide.
+      - must: The trees, benches and the path keep their shape and place over the whole clip.

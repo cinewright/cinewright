@@ -1,0 +1,40 @@
+# Upscale: the same image or clip, larger, sharper, unchanged in content.
+feature: upscale
+scenarios:
+  - id: upscale-lighthouse-image
+    title: Lighthouse photo at twice the size
+    rubric: upscale
+    output: image
+    intent: >-
+      A user wants a larger, crisper version of a photo for print. The upscale doubles each side and keeps everything
+      exactly where it is; it may sharpen and clean, but it must not invent new objects, change the lighthouse or add
+      texture that was not there, such as strong hatching on the sky.
+    request:
+      capability: upscale
+      prompt: upscale
+      inputs: [{input: lighthouse, role: start}]
+      params: {seed: 7701, scale: 2.0}
+    references: [lighthouse]
+    criteria:
+      - must: The lighthouse's windows, rails and stripes are the same as in the source, only sharper.
+      - should: The sky stays smooth, without hatching, banding or oversharpened halos at the cliff edges.
+
+  - id: upscale-walker-clip
+    title: Street clip at twice the size
+    rubric: upscale
+    output: clip
+    duration_s: 3
+    detail: the woman's face and the shop signs
+    intent: >-
+      A user wants a short clip at twice the size. The result has the same frames, frame rate and length, the same
+      content, and is visibly sharper; flicker between frames that the source does not have, or a face that changes,
+      fails the upscale.
+    request:
+      capability: upscale
+      prompt: upscale
+      inputs: [{input: walker-clip, role: start}]
+      params: {seed: 7702, scale: 2.0}
+    references: [walker-clip]
+    criteria:
+      - must: No flicker or shimmering detail between frames that the source clip does not have.
+      - must: The woman's face stays the same person's face in every frame.

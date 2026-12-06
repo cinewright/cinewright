@@ -1,0 +1,54 @@
+# Input files of the test catalog, pinned by SHA-256. Upload each once per run (upload_asset); the asset's hash is the
+# file's. Only files Cinewright generated or that are free to redistribute; `source` says which. The generation
+# provenance of each is in inputs/provenance/.
+inputs:
+  lighthouse:
+    file: inputs/lighthouse.png
+    sha256: 9432ab670d9e5a0b2f82a4d1ba61f479d641ca86ee06eba346caae906ce4d938
+    source: >-
+      Upload in the reference PC Library (asset 9432ab67, 832x480 PNG), the start image of the #237, #238 and #239 findings; byte for byte. Origin: TODO (owner).
+  portrait:
+    file: inputs/portrait.jpg
+    sha256: 8583f467a744db6907dccc36afeaf4104781e86a988380367d4eb64bfd5ad3ba
+    source: >-
+      Cinewright z-image-turbo bf16, seed 9001, balanced 1:1 (asset 39f3ab5d); JPEG q92. Prompt in provenance/portrait.provenance.json.
+  walker-start:
+    file: inputs/walker-start.jpg
+    sha256: 2c83ea2e9ec404809cc48abbb4e5b7d75697605e76e9d30d7d646ad8ae692bc4
+    source: >-
+      Cinewright ltx-2.3-distilled-22b int8 t2v, seed 9004, balanced 5 s (asset 6e414f4c), frame at 1.0 s; JPEG q92.
+  walker-end:
+    file: inputs/walker-end.jpg
+    sha256: 773168707af07664d07d42bfc4913d2b17ec15798735e18a01078b7ca89af986
+    source: >-
+      Same clip as walker-start (asset 6e414f4c), frame at 4.0 s; JPEG q92.
+  walker-clip:
+    file: inputs/walker-clip.mp4
+    sha256: 0dcea0ef693ab09172741e5a95ba59844bf282a375144edab48f584f53f03104
+    source: >-
+      Cinewright ltx-2.3-distilled-22b int8 t2v, seed 9005, draft 3 s, 960x512 (asset 0dcea0ef), unchanged. She walks away from the camera.
+  coffee-vertical:
+    file: inputs/coffee-vertical.jpg
+    sha256: 452f22e6bbe23c5b604eb5cc1087f35030b74ea70656fae3835fe49bc2496459
+    source: >-
+      Cinewright z-image-turbo bf16, seed 9002, balanced 9:16 (asset 43d10aae); 576x1024 JPEG q92.
+  plush-1:
+    file: inputs/plush-1.jpg
+    sha256: 12e5be0b086472ada26acbd7c8fd3870f278ef9e0b09ae533f9af73686eb3aeb
+    source: >-
+      Cinewright flux2-klein-4b int8 t2i, seed 9011 (asset 7eb79689); JPEG q92.
+  plush-2:
+    file: inputs/plush-2.jpg
+    sha256: bfad42dbe1198c40ca05f462c6084d4f0c4604fe3804f5fc1b5378ca60aa0d68
+    source: >-
+      Cinewright flux2-klein-4b int8 i2i of asset 7eb79689, seed 9012, side view (asset e46f0383); JPEG q92.
+  plush-3:
+    file: inputs/plush-3.jpg
+    sha256: cf64959057df894d00d87d75d908b520da50619f6229e9719d8a321f1ab9f64c
+    source: >-
+      Cinewright flux2-klein-4b int8 i2i of asset 7eb79689, seed 9013, rear three-quarter view (asset 985af3d7); JPEG q92.
+  plush-4:
+    file: inputs/plush-4.jpg
+    sha256: 6eaa24f0322e7edf1a91d82b586780db29a7c1bda37df42eaf18ac41e28c6191
+    source: >-
+      Cinewright flux2-klein-4b int8 i2i of asset 7eb79689, seed 9014, on a sofa (asset d984b3a3); JPEG q92.

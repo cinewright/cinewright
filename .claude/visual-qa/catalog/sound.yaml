@@ -1,0 +1,23 @@
+# Sound: a clip made with sound carries a fitting, synchronous soundtrack.
+feature: sound
+scenarios:
+  - id: sound-surf-gulls
+    title: Waves on a beach with gulls
+    rubric: sound
+    output: clip
+    duration_s: 5
+    requires: [sound]
+    detail: the breaking wave
+    intent: >-
+      A user wants a beach clip with its sound: waves break on the sand and gulls call. The sound must be surf and gulls,
+      loud where a wave breaks, in time with the picture. Music, speech, silence or a hum fails it.
+    request:
+      capability: t2v
+      prompt: waves break on a sandy beach, seagulls fly over the water and call, sunny afternoon
+      quality: balanced
+      aspect: "16:9"
+      params: {seed: 8201, duration_s: 5, audio: true}
+    criteria:
+      - must: The soundtrack is surf, louder when a wave breaks in the picture.
+      - should: Gull calls are audible.
+      - must: No music and no speech.

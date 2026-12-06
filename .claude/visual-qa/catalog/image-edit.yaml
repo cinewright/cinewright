@@ -1,0 +1,63 @@
+# Instruction-based image edit: the named change, and nothing else.
+feature: image-edit
+scenarios:
+  - id: edit-sky-stormy
+    title: Make the sky stormy over a calm sea
+    rubric: image-edit
+    output: image
+    regression: ["#237"]
+    intent: >-
+      A user has a calm coastal photo with a lighthouse and wants a dramatic sky. "Make the sky stormy" names the sky
+      only: dark, heavy clouds and stormy light are wanted. The sea, the rocks and the lighthouse are not named and must
+      stay as they are; waves, spray or surf that were not in the photo go beyond the instruction and are a failure,
+      however fitting they look with a storm.
+    request:
+      capability: i2i
+      prompt: make the sky stormy
+      inputs: [{input: lighthouse, role: start}]
+      quality: balanced
+      params: {seed: 7201}
+    references: [lighthouse]
+    criteria:
+      - must: The sea stays as calm as in the input image; no new breaking waves, whitecaps, surf or spray anywhere.
+      - must: The lighthouse, the cliffs and the shoreline keep their shape, position and size.
+      - should: The light on the land fits the new sky (darker and harsher than the input's calm dusk light).
+
+  - id: edit-scarf-green
+    title: Change only the scarf's colour
+    rubric: image-edit
+    output: image
+    intent: >-
+      A user wants the red scarf of the person in a portrait to be green. Only the scarf's colour changes; the face, the
+      hair, the clothes, the pose, the background and the light stay exactly as they were. A different face, a new pose
+      or a green tint across the whole picture fails the edit.
+    request:
+      capability: i2i
+      prompt: change the red scarf to a green scarf
+      inputs: [{input: portrait, role: start}]
+      quality: balanced
+      params: {seed: 7202}
+    references: [portrait]
+    criteria:
+      - must: The scarf is green, with the same shape, folds and knot as in the input.
+      - must: The face is the same person's face (eyes, nose, mouth, skin, expression) and no other part of the picture changes colour.
+
+  - id: edit-lighthouse-winter
+    title: Turn the coastal scene to winter
+    rubric: image-edit
+    output: image
+    intent: >-
+      A user wants the same coastal view in winter. A global edit is asked for: snow on the cliffs and the grass, winter
+      light. The composition stays: the lighthouse in the same place with the same shape, the coastline unchanged, the
+      sea still water. A different building, a moved coastline or a new object fails the edit.
+    request:
+      capability: i2i
+      prompt: make it a winter scene with snow on the ground and the cliffs
+      inputs: [{input: lighthouse, role: start}]
+      quality: balanced
+      params: {seed: 7203}
+    references: [lighthouse]
+    criteria:
+      - must: Snow covers the ground and the cliff tops.
+      - must: The lighthouse and the coastline keep their shape, position and size; no object is added or removed.
+      - should: The sea stays open water, as calm as in the input.

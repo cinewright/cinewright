@@ -1,0 +1,49 @@
+# Text to video: the prompt's action happens, with plausible causes for every motion and rigid things rigid.
+feature: t2v
+scenarios:
+  - id: t2v-raincoat-walker
+    title: Woman in a yellow raincoat walks toward the camera
+    rubric: t2v
+    output: clip
+    duration_s: 5
+    detail: the shop fronts and the pavement on the left
+    intent: >-
+      A user wants a street shot: a woman in a yellow raincoat walks along a wet city sidewalk toward the camera, shops
+      on the left. She must walk, step by step, with her feet carrying her over the pavement; gliding, sliding or legs
+      that merge fail the shot. The shops, the kerb and the pavement are rigid and must not bend, crawl or shimmer.
+    request:
+      capability: t2v
+      prompt: >-
+        a woman in a yellow raincoat walks along a wet city sidewalk toward the camera, shop windows on the left,
+        reflections on the wet pavement, overcast daylight
+      quality: balanced
+      aspect: "16:9"
+      params: {seed: 7301, duration_s: 5}
+    criteria:
+      - must: She walks with alternating steps; each foot touches the pavement and stays put while it carries her weight (no gliding or sliding).
+      - must: Shop fronts, window frames and the kerb keep their shape over the whole clip.
+      - should: Reflections on the pavement move with her and with the camera, not on their own.
+
+  - id: t2v-pickup-driver
+    title: A man drives a pickup along a dirt road
+    rubric: t2v
+    output: clip
+    duration_s: 5
+    detail: the truck's front wheel and the driver's window
+    intent: >-
+      A user wants a tracking shot of a driven vehicle: a man drives a blue pickup truck along a dirt road through
+      fields, seen from the side. The truck moves because he drives it, so a driver must be visible at the wheel; the
+      wheels must turn with the travel. An empty cab, wheels that stand still or spin backwards, or a truck that slides
+      sideways fail the shot.
+    request:
+      capability: t2v
+      prompt: >-
+        a man drives a blue pickup truck along a dirt road through wheat fields, side view, the camera tracks alongside
+        the truck, dust rises behind it, late afternoon
+      quality: balanced
+      aspect: "16:9"
+      params: {seed: 7302, duration_s: 5}
+    criteria:
+      - must: A driver is visible at the steering wheel for the whole clip.
+      - must: The wheels turn forward at a speed that fits the truck's travel; spokes or rim details do not stand still, reverse or wobble.
+      - must: The truck keeps its shape (body, cab, wheel count) and moves along the road, not sideways.
