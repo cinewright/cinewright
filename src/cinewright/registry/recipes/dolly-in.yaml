@@ -1,14 +1,16 @@
 # A camera-move preset (#13) by prompt alone: no LoRA, so it runs with any image-to-video model.
+# Version 2: names a strong, continuous push-in and a still subject (version 1 grew the subject only about 11 % in 3 s,
+# with a sideways drift, on LTX-2 on the reference PC).
 schema: cinewright.recipe/1
 id: dolly-in
-version: 1
+version: 2
 name: Dolly in
-description: The camera moves slowly toward the subject. Needs a start image.
+description: The camera pushes in toward the subject until it fills the frame. Needs a start image.
 preset:
   category: camera
   icon: dolly-in
 steps:
   - id: clip
     capability: i2v
-    prompt: "{prompt}, the camera slowly dollies in toward the subject"
+    prompt: "dolly-in shot, the camera moves steadily forward in a straight line toward the subject and pushes in close until the subject fills most of the frame, no sideways movement, the subject stays centered and still, {prompt}"
     inputs: [{input: start, role: start}]

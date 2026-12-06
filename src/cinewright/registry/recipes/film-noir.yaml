@@ -1,7 +1,8 @@
 # A style preset (#13) for images, by prompt alone.
+# Version 2: the style leads the prompt and rules out colour (version 1 kept a "red car" fully red on Z-Image Turbo).
 schema: cinewright.recipe/1
 id: film-noir
-version: 1
+version: 2
 name: Film noir
 description: High-contrast black and white with hard shadows.
 preset:
@@ -10,4 +11,5 @@ preset:
 steps:
   - id: image
     capability: t2i
-    prompt: "{prompt}, film noir, high-contrast black and white photograph, hard shadows, venetian blind light"
+    prompt: "black and white film noir photograph, entirely monochrome, every object in shades of gray, no color anywhere, high contrast, hard shadows, venetian blind light, 1940s grain: {prompt}, rendered in grayscale"
+    negative_prompt: "color, colour, saturated, red, blue, green, yellow, selective color, color splash"
