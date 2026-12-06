@@ -10,6 +10,7 @@ files they start from (catalog/inputs/, pinned in catalog/inputs.yaml) and the c
     python .claude/visual-qa/catalog.py plan --tier calibration
     python .claude/visual-qa/catalog.py request edit-sky-stormy --model qwen-image-edit-2511
     python .claude/visual-qa/catalog.py section edit-sky-stormy
+    python .claude/visual-qa/catalog.py baseline edit-sky-stormy --model qwen-image-edit-2511
 
 Needs PyYAML (a dependency of Cinewright, so the repository's virtual environment has it).
 """
@@ -35,6 +36,7 @@ TIERS = ("smoke", "full", "calibration")
 # What a scenario can require of a model beyond its capability: a registry flag, or the trainer binding of LoRA training.
 REQUIREMENTS = ("end_frame", "sound", "reference_images", "training")
 REQUEST_KEYS = {"capability", "prompt", "negative_prompt", "inputs", "params", "quality", "aspect", "recipe", "cast", "loras"}
+NOT_SCENARIOS = ("inputs.yaml", "calibration.yaml", "baselines.yaml")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 # Gemini 4 Hydrogen list price (USD per million tokens, input and output with thinking), December 2026.
@@ -125,6 +127,11 @@ class Catalog:
     scenarios: dict[str, Scenario]
     calibration: list[CalibrationCase]
     models: dict[str, Model]
+    baselines: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    def baseline(self, scenario_id: str, model: str) -> str | None:
+        """The accepted output of a scenario on a model, the reference for base 8; None before the first accepted run."""
+        return (self.baselines.get(scenario_id) or {}).get(model)
 
     # ------------------------------------------------------------------ selection
 
@@ -225,7 +232,7 @@ def load(root: Path = CATALOG) -> Catalog:
     inputs = yaml.safe_load((root / "inputs.yaml").read_text(encoding="utf-8"))["inputs"]
     scenarios: dict[str, Scenario] = {}
     for path in sorted(root.glob("*.yaml")):
-        if path.name in ("inputs.yaml", "calibration.yaml"):
+        if path.name in NOT_SCENARIOS:
             continue
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         feature = data["feature"]
@@ -275,7 +282,11 @@ def load(root: Path = CATALOG) -> Catalog:
         )
         for c in cal["cases"]
     ]
-    return Catalog(inputs=inputs, scenarios=scenarios, calibration=cases, models=_registry_models())
+    baselines_file = root / "baselines.yaml"
+    baselines = {}
+    if baselines_file.is_file():
+        baselines = (yaml.safe_load(baselines_file.read_text(encoding="utf-8")) or {}).get("baselines") or {}
+    return Catalog(inputs=inputs, scenarios=scenarios, calibration=cases, models=_registry_models(), baselines=baselines)
 
 
 def check(cat: Catalog, root: Path = CATALOG) -> list[str]:
@@ -319,6 +330,13 @@ def check(cat: Catalog, root: Path = CATALOG) -> list[str]:
                 problems.append(f"{s.id}: model '{m}' is not in the registry")
         if not cat.models_for(s):
             problems.append(f"{s.id}: no registry model can run it")
+    for sid, per_model in cat.baselines.items():
+        if sid not in cat.scenarios:
+            problems.append(f"baseline for unknown scenario '{sid}'")
+            continue
+        for model, sha in (per_model or {}).items():
+            if not SHA256.match(str(sha)):
+                problems.append(f"baseline {sid}/{model}: not a full sha256")
     expects = {"FAIL": 0, "NOT_FAIL": 0}
     for c in cat.calibration:
         if c.expect not in expects:
@@ -391,6 +409,9 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("request", help="print a scenario's JobRequest as JSON")
     r.add_argument("scenario")
     r.add_argument("--model", help="pin this registry model")
+    b = sub.add_parser("baseline", help="print the accepted output of a scenario on a model (empty when none)")
+    b.add_argument("scenario")
+    b.add_argument("--model", required=True)
     s = sub.add_parser("section", help="print a scenario's intent and criteria for the judge")
     s.add_argument("scenario")
     args = ap.parse_args(argv)
@@ -404,6 +425,9 @@ def main(argv: list[str] | None = None) -> int:
             if not problems:
                 print(f"ok: {len(cat.scenarios)} scenarios, {len(cat.inputs)} inputs, {len(cat.calibration)} calibration cases")
             return 1 if problems else 0
+        if args.cmd == "baseline":
+            print(cat.baseline(args.scenario, args.model) or "")
+            return 0
         if args.cmd == "plan":
             print(_plan_text(cat, args.tier, args.feature, args.model))
         elif args.cmd == "request":

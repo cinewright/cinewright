@@ -1,0 +1,8 @@
+# The accepted output per scenario and model: the reference for base 8 (photo or film look is not worse than before).
+# A full run that the owner accepts replaces the entries it rendered; a smoke run passes the matching entry to the judge
+# as its baseline. Assets are in the reference PC's Library.
+#
+# baselines:
+#   <scenario id>:
+#     <model id or auto>: <sha256 of the output>
+baselines: {}

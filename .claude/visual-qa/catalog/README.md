@@ -10,6 +10,7 @@ principle: the value of Cinewright is the quality of what it produces.
 | `<feature>.yaml` | The scenarios of one feature: id, intent, fixed request (prompt, seed, quality, inputs), rubric, the scenario's own *must*/*should* criteria, the area for the detail crop, the issues it guards. |
 | `inputs.yaml`, `inputs/` | The input images and clips the scenarios start from, pinned by SHA-256, each with where it comes from. |
 | `calibration.yaml` | Outputs the judge must get right: owner-confirmed faults it must FAIL, and good counterparts it must not FAIL. |
+| `baselines.yaml` | The accepted output per scenario and model, the reference for base 8 (photo or film look). |
 | `owner-samples.md` | The owner's blind verdicts on each release's sample, against the judge's. |
 | `../catalog.py` | `check` validates the catalog (also run by `tests/test_visual_qa_catalog.py`), `plan` lists a run with GPU time and Gemini cost, `request` prints a scenario's job request, `section` prints what the judge gets. |
 
@@ -51,6 +52,15 @@ run more, not less. Heavy scenarios (LoRA training) run in smoke only when their
 A calibration run dispatches `visual-qa` on each case's asset with its rubric, request, references and scenario (where
 it names one). It passes when every `FAIL` case comes back FAIL with at least one of its `must_catch` criteria failed,
 and every `NOT_FAIL` case comes back PASS or HUMAN REVIEW. Anything else blocks the change to the judge.
+
+## Photo and film look against the baseline
+
+Base 8 asks whether an output that should look like a photograph or film footage does. The owner's rule (2026-12-06):
+it blocks a merge only when the output is clearly less realistic than the baseline, the same scenario's output on the
+same model from the last accepted run (`catalog.py baseline <scenario> --model <model>`, passed to the judge as
+`baseline-<name>`). Where there is no baseline yet, the judge records the look and the verdict ignores it. Every full
+run the owner accepts replaces the baselines it rendered, and its report lists the absolute look per model, which is
+what model choice and parameter work go by.
 
 ## The owner's sample
 
