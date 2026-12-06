@@ -124,6 +124,7 @@ def test_full_job_flow_as_a_worker(client):
         "guidance": None,
         "scale": None,
         "audio": None,
+        "grayscale": None,
         "extra": None,
         "quality": "balanced",
         "aspect": None,

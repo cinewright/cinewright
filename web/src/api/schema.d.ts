@@ -2437,6 +2437,11 @@ export interface components {
             fps?: number | null;
             /** Frames */
             frames?: number | null;
+            /**
+             * Grayscale
+             * @description Black and white (#13, Film noir): true has the core turn every image or clip the job makes into grayscale with its own ffmpeg once the engine made it, whatever the prompt asks for; a clip keeps its soundtrack. null or false keeps colour
+             */
+            grayscale?: boolean | null;
             /** Guidance */
             guidance?: number | null;
             /** Resolution */
@@ -3265,6 +3270,11 @@ export interface components {
              * @description null for images
              */
             frames?: number | null;
+            /**
+             * Grayscale
+             * @description The core made the output black and white (#13); null otherwise
+             */
+            grayscale?: boolean | null;
             /** Guidance */
             guidance?: number | null;
             /** @description The request's quality tier; null in records of earlier releases */

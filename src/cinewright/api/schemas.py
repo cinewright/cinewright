@@ -952,6 +952,12 @@ class JobParams(Contract):
         "on one whose clips are silent; null lets the model decide. A model with sound always adds it, so false excludes it. "
         "The job's and the estimate's `params` say what the clip gets",
     )
+    grayscale: bool | None = Field(
+        default=None,
+        description="Black and white (#13, Film noir): true has the core turn every image or clip the job makes into grayscale "
+        "with its own ffmpeg once the engine made it, whatever the prompt asks for; a clip keeps its soundtrack. null or "
+        "false keeps colour",
+    )
     extra: dict[str, Any] = Field(default_factory=dict, description="Model-specific parameters from the registry")
 
 
@@ -1336,6 +1342,7 @@ class ProvenanceParams(Contract):
     audio: bool | None = Field(
         default=None, description="The clip carries a soundtrack (#149); null for images and in records of earlier releases"
     )
+    grayscale: bool | None = Field(default=None, description="The core made the output black and white (#13); null otherwise")
     extra: dict[str, Any] | None = Field(
         default=None,
         description="The entries of `params.extra` the worker passed on to the engine as asked; null when it did not report them",

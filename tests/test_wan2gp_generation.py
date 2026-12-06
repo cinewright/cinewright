@@ -155,6 +155,7 @@ def test_an_i2v_job_runs_the_installed_int8_and_its_provenance_records_it(served
         "guidance": None,
         "scale": None,
         "audio": True,
+        "grayscale": None,
         "extra": {"guidance_phases": 1},
         "quality": "balanced",
         "aspect": None,
