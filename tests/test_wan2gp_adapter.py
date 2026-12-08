@@ -46,6 +46,7 @@ from cinewright_worker.engines.mock import render_png
 from cinewright_worker.engines.wan2gp import (
     FFMPEG_BINARIES,
     FFMPEG_DIR,
+    LTX2_HANDLER_MODULE,
     OVERRIDES_MODULE,
     PROVISIONING_RECORD,
     DenoisingStep,
@@ -556,11 +557,16 @@ def fake_wan2gp(monkeypatch: pytest.MonkeyPatch) -> list[FakeSession]:
     api = types.ModuleType("shared.api")
     wgp = FakeWgp()
 
+    handler = types.ModuleType(LTX2_HANDLER_MODULE)
+    handler._LORAS_MIGRATED = False  # models/ltx2/ltx2_handler.py at the pinned commit
+
     def init(**kwargs) -> FakeSession:
+        wgp.ltx2_loras_migrated_at_import = handler._LORAS_MIGRATED  # what the handler sees when wgp.py imports it
         sessions.append(FakeSession(kwargs, wgp))
         return sessions[-1]
 
     api.init = init
+    monkeypatch.setitem(sys.modules, LTX2_HANDLER_MODULE, handler)
     monkeypatch.setitem(sys.modules, "shared", types.ModuleType("shared"))
     monkeypatch.setitem(sys.modules, "shared.api", api)
     monkeypatch.setitem(sys.modules, "shared.utils", types.ModuleType("shared.utils"))
@@ -1898,3 +1904,17 @@ def test_locate_system_loras_leaves_other_model_types_alone(wgp):
     definition = {"ltx2_lora_distilled": "https://x/y.safetensors"}
     assert locate_system_loras(wgp, definition, "ltx2_22B_distilled") is True
     assert definition == {"ltx2_lora_distilled": "https://x/y.safetensors"}
+
+
+def test_wan2gp_never_moves_the_system_loras_out_of_the_store(fake_api, adapter, wgp):
+    # Wan2GP's LTX-2 handler would move ltx-2.3-22b-distilled-lora-384.safetensors from the checkpoint root into its LoRA
+    # folder when wgp.py imports it (`_migrate_loras`), away from where the store installed it; seen on the reference PC.
+    adapter.capabilities()  # starts the session
+    assert wgp.ltx2_loras_migrated_at_import is True
+
+
+def test_a_checkout_without_the_ltx2_handler_still_starts(fake_api, adapter, wgp, monkeypatch, caplog):
+    monkeypatch.setitem(sys.modules, LTX2_HANDLER_MODULE, None)  # import fails
+    with caplog.at_level(logging.WARNING):
+        adapter.capabilities()
+    assert fake_api and "LTX-2 handler did not import" in caplog.text

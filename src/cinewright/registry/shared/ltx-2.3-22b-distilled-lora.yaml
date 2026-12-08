@@ -4,7 +4,8 @@
 # models/ltx2/ltx2_handler.py, _ARCH_SPECS["ltx2_22B"]["distilled_lora"], at the pinned commit
 # 38758d3c73366422efcf609abb63cab8385f3552). Wan2GP would fetch it on demand into its LoRA folder; Cinewright runs
 # Wan2GP offline, so the store installs it at the checkpoint root like every shared file, and the Wan2GP adapter points
-# Wan2GP's system LoRA entry at that file (SYSTEM_LORAS in cinewright_worker/engines/wan2gp.py).
+# Wan2GP's system LoRA entry at that file (SYSTEM_LORAS in cinewright_worker/engines/wan2gp.py). It also stops the
+# handler's one-time move of such files into the LoRA folder (`_migrate_loras`, keep_system_loras_in_place).
 # Not listed: ltx-2.3-22b-distilled-lora-384-1.1.safetensors (7.6 GB), which Wan2GP loads instead for the
 # distilled_8_steps and res2s samplers; the adapter keeps ltx2_22B on euler, so it is never needed.
 # Hashes and sizes: Hugging Face API (GET /api/models/DeepBeepMeep/LTX-2/tree/<revision>, lfs.oid and lfs.size) at the

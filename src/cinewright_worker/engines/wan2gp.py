@@ -162,6 +162,12 @@ UNUSED_PRELOADS = frozenset({"qwen_image_edit_plus2_20B"})
 SYSTEM_LORAS: dict[str, dict[str, str]] = {
     "ltx2_22B": {"ltx2_lora_distilled": "ltx-2.3-22b-distilled-lora-384.safetensors"},
 }
+# Wan2GP's LTX-2 family handler moves every LTX system LoRA it finds in the checkpoint roots into its LoRA folder, once,
+# when wgp.py imports the handlers (`_migrate_loras` from `query_supported_types` at the pinned commit). That would take
+# the store's file away from where the store installed and tracks it, so the adapter marks the migration done before
+# `init()` imports wgp (`keep_system_loras_in_place`). On an engine pin update, check that the flag still exists.
+LTX2_HANDLER_MODULE = "models.ltx2.ltx2_handler"
+LTX2_LORAS_MIGRATED = "_LORAS_MIGRATED"
 # Model types that run one sampler whatever the job asks for, because another one would load a file the registry does
 # not pin (see SYSTEM_LORAS). Wan2GP's own default for ltx2_22B is distilled_8_steps.
 FIXED_SAMPLERS: dict[str, str] = {"ltx2_22B": "euler"}
@@ -507,6 +513,20 @@ def skip_unused_preloads(wgp: Any) -> None:
         definition = definitions.get(model_type)
         if isinstance(definition, dict) and definition.get("preload_URLs"):
             definition["preload_URLs"] = []
+
+
+def keep_system_loras_in_place() -> None:
+    """Stop Wan2GP's LTX-2 handler from moving the system LoRAs out of the checkpoint roots (LTX2_HANDLER_MODULE).
+    Run it after the Wan2GP root is on `sys.path` and before `init()` imports wgp, which imports the same module."""
+    try:
+        module = importlib.import_module(LTX2_HANDLER_MODULE)
+    except ImportError as exc:  # a checkout without the LTX-2 family has no system LoRAs to keep
+        log.warning("Wan2GP's LTX-2 handler did not import (%s); its system LoRAs may be moved into the LoRA folder.", exc)
+        return
+    if not hasattr(module, LTX2_LORAS_MIGRATED):
+        log.warning("Wan2GP's LTX-2 handler has no %s; its system LoRAs may be moved into the LoRA folder.", LTX2_LORAS_MIGRATED)
+        return
+    setattr(module, LTX2_LORAS_MIGRATED, True)
 
 
 def locate_system_loras(wgp: Any, model_def: Any, model_type: str) -> bool:
@@ -862,6 +882,7 @@ class Wan2GPAdapter:
                     ) from None
                 self._config_path.parent.mkdir(parents=True, exist_ok=True)
                 self._output_dir.mkdir(parents=True, exist_ok=True)
+                keep_system_loras_in_place()
                 self._session = api.init(
                     root=self._root,
                     config_path=self._config_path,
