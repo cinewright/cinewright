@@ -1,9 +1,17 @@
-// One EventSource on /api/v1/events for the whole app. The core sends named events
+// One EventSource on /api/v1/events per browser, not per tab (#248). The core sends named events
 // (`event: state|progress|preview|log`) whose `data:` line is a JobEvent; the browser resends
 // Last-Event-ID on reconnect, so events can repeat and listeners must be idempotent.
 // System events (`event: engine|model|lora`) carry a SystemEvent with the full new state; they have no id
 // and are never replayed, so views load the current state over the API, follow them, and load the
 // state again whenever the stream (re)opens (`useEventsConnected` turning true).
+//
+// Over HTTP/1.1 Chrome allows six connections per origin, so one long-lived stream per tab let six
+// tabs starve every poster, image and video request. The tabs of a browser therefore elect a leader
+// with the Web Locks API: the tab holding the lock opens the stream and forwards each event and its
+// connection state to the other tabs over a BroadcastChannel. When the leader closes, the browser
+// grants the lock to the next tab, which reports the stream as closed, opens its own and so makes
+// every tab load its state again. Without Web Locks or BroadcastChannel (an insecure context, an old
+// browser) each tab opens its own stream as before.
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
@@ -46,50 +54,149 @@ function parseSystem(raw: unknown): SystemEvent | null {
   }
 }
 
+/** What a stream, or the leader tab's stream, delivers: raw `data:` lines and the connection state. */
+export interface StreamHandlers {
+  job: (raw: unknown) => void;
+  system: (raw: unknown) => void;
+  status: (open: boolean) => void;
+}
+
+/** This tab's own EventSource, reopened after a refusal; returns the function that closes it. */
+function openStream(handlers: StreamHandlers): () => void {
+  let source: EventSource | null = null;
+  let retry: number | undefined;
+  let closed = false;
+
+  const job = (message: MessageEvent) => handlers.job(message.data);
+  const system = (message: MessageEvent) => handlers.system(message.data);
+
+  const open = () => {
+    source = new EventSource(EVENTS_URL);
+    for (const kind of Object.keys(KINDS)) source.addEventListener(kind, job);
+    for (const kind of Object.keys(SYSTEM_KINDS)) source.addEventListener(kind, system);
+    source.onmessage = job;
+    source.onopen = () => handlers.status(true);
+    source.onerror = () => {
+      handlers.status(false);
+      // The browser retries on its own unless the stream was refused; then start over later.
+      if (source?.readyState === EventSource.CLOSED && !closed) {
+        source.close();
+        retry = window.setTimeout(open, RECONNECT_MS);
+      }
+    };
+  };
+
+  open();
+  return () => {
+    closed = true;
+    window.clearTimeout(retry);
+    source?.close();
+  };
+}
+
+export const EVENTS_LOCK = 'cinewright-events';
+export const EVENTS_CHANNEL = 'cinewright-events';
+
+type Wire =
+  | { type: 'job' | 'system'; data: unknown }
+  | { type: 'status'; open: boolean }
+  /** A new tab asks the leader for the stream's state. */
+  | { type: 'hello' };
+
+/**
+ * Deliver the events of the browser's one stream to `handlers`: this tab opens it while it holds the
+ * lock, otherwise the leader tab forwards it. Returns the function that leaves (and, as leader,
+ * closes the stream, so the next tab takes over).
+ */
+export function connectEvents(handlers: StreamHandlers): () => void {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  if (!locks || typeof BroadcastChannel === 'undefined') return openStream(handlers);
+
+  const channel = new BroadcastChannel(EVENTS_CHANNEL);
+  const abort = new AbortController();
+  const post = (message: Wire) => channel.postMessage(message);
+  let leading = false;
+  let streamOpen = false;
+  let closeStream: (() => void) | undefined;
+  let release: (() => void) | undefined;
+
+  channel.onmessage = (message: MessageEvent<Wire>) => {
+    const wire = message.data;
+    if (leading) {
+      if (wire.type === 'hello') post({ type: 'status', open: streamOpen });
+      return;
+    }
+    if (wire.type === 'job') handlers.job(wire.data);
+    else if (wire.type === 'system') handlers.system(wire.data);
+    else if (wire.type === 'status') handlers.status(wire.open);
+  };
+  post({ type: 'hello' });
+
+  locks
+    .request(EVENTS_LOCK, { signal: abort.signal }, () => {
+      if (abort.signal.aborted) return undefined;
+      leading = true;
+      // The previous leader's stream is gone (it may have closed without saying so): report it closed,
+      // so the open that follows makes every tab load its state again.
+      handlers.status(false);
+      post({ type: 'status', open: false });
+      closeStream = openStream({
+        job: (raw) => {
+          handlers.job(raw);
+          post({ type: 'job', data: raw });
+        },
+        system: (raw) => {
+          handlers.system(raw);
+          post({ type: 'system', data: raw });
+        },
+        status: (open) => {
+          streamOpen = open;
+          handlers.status(open);
+          post({ type: 'status', open });
+        },
+      });
+      return new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    })
+    // An abort while waiting for the lock rejects; nothing to do then.
+    .catch(() => undefined);
+
+  return () => {
+    abort.abort();
+    if (leading) {
+      closeStream?.();
+      post({ type: 'status', open: false });
+      release?.();
+    }
+    channel.close();
+  };
+}
+
 export function EventsProvider({ children }: { children: ReactNode }) {
   const listeners = useRef(new Set<Listener>());
   const systemListeners = useRef(new Set<SystemListener>());
   const [connected, setConnected] = useState(false);
   const [everConnected, setEverConnected] = useState(false);
 
-  useEffect(() => {
-    let source: EventSource | null = null;
-    let retry: number | undefined;
-
-    const dispatch = (message: MessageEvent) => {
-      const event = parse(message.data);
-      if (event) for (const listener of listeners.current) listener(event);
-    };
-    const dispatchSystem = (message: MessageEvent) => {
-      const event = parseSystem(message.data);
-      if (event) for (const listener of systemListeners.current) listener(event);
-    };
-
-    const open = () => {
-      source = new EventSource(EVENTS_URL);
-      for (const kind of Object.keys(KINDS)) source.addEventListener(kind, dispatch);
-      for (const kind of Object.keys(SYSTEM_KINDS)) source.addEventListener(kind, dispatchSystem);
-      source.onmessage = dispatch;
-      source.onopen = () => {
-        setConnected(true);
-        setEverConnected(true);
-      };
-      source.onerror = () => {
-        setConnected(false);
-        // The browser retries on its own unless the stream was refused; then start over later.
-        if (source?.readyState === EventSource.CLOSED) {
-          source.close();
-          retry = window.setTimeout(open, RECONNECT_MS);
-        }
-      };
-    };
-
-    open();
-    return () => {
-      window.clearTimeout(retry);
-      source?.close();
-    };
-  }, []);
+  useEffect(
+    () =>
+      connectEvents({
+        job: (raw) => {
+          const event = parse(raw);
+          if (event) for (const listener of listeners.current) listener(event);
+        },
+        system: (raw) => {
+          const event = parseSystem(raw);
+          if (event) for (const listener of systemListeners.current) listener(event);
+        },
+        status: (open) => {
+          setConnected(open);
+          if (open) setEverConnected(true);
+        },
+      }),
+    [],
+  );
 
   const subscribe = useCallback((listener: Listener) => {
     listeners.current.add(listener);
