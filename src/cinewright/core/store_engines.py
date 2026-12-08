@@ -106,7 +106,12 @@ def write_finetune(
     target = finetune_path(engine_root, model_type)
     target.parent.mkdir(parents=True, exist_ok=True)
     submodels = [list(group) for group in files] if files and isinstance(files[0], list) else [list(files)]
-    model: dict[str, object] = {"name": name, "architecture": architecture}
+    # Wan2GP reads `description` without a default (wgp.py get_model_name), so a definition without one fails each job.
+    model: dict[str, object] = {
+        "name": name,
+        "architecture": architecture,
+        "description": f"{name}, defined by Cinewright on {architecture}.",
+    }
     for number, group in enumerate(submodels, 1):
         model["URLs" if number == 1 else f"URLs{number}"] = group
     write_json(target, {"model": model, **dict(settings or {})})

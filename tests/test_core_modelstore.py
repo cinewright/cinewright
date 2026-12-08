@@ -1253,6 +1253,7 @@ def test_a_finetune_definition_is_written_for_a_model_type_wan2gp_does_not_defin
         "model": {
             "name": "Z-Image Turbo 6B (z_image)",
             "architecture": "z_image",
+            "description": "Z-Image Turbo 6B (z_image), defined by Cinewright on z_image.",
             "URLs": ["ZImageTurbo_bf16.safetensors", "ZImageTurbo_quanto_bf16_int8.safetensors"],
         }
     }
@@ -1272,6 +1273,7 @@ def test_a_two_expert_finetune_names_each_submodel_and_the_registry_settings(env
         "model": {
             "name": "Wan2.2 Fun InP 14B (cw_fun_inp_2_2)",
             "architecture": "i2v_2_2",
+            "description": "Wan2.2 Fun InP 14B (cw_fun_inp_2_2), defined by Cinewright on i2v_2_2.",
             "URLs": ["high_noise_model/diffusion_pytorch_model.safetensors"],
             "URLs2": ["low_noise_model/diffusion_pytorch_model.safetensors"],
         },
