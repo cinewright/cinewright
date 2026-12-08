@@ -46,6 +46,7 @@ MVP_MODEL_TYPES = (
     "ltx2_22B_distilled_gguf_q4_k_m",
     "ltx2_22B_distilled_gguf_q6_k",
     "ltx2_22B_distilled_gguf_q8_0",
+    "ltx2_22B",
     "t2v_2_2",
     "vace_14B_2_2",
     "i2v_2_2",

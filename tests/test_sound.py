@@ -70,7 +70,7 @@ def test_the_parameters_say_what_the_clip_gets():
 
 def test_the_bundled_registry_makes_sound_with_ltx_only_and_offers_no_audio_capability():
     registry = Registry.load(DEFAULT_DIRECTORY)
-    assert [model.id for model in registry.all() if model.sound] == ["ltx-2.3-distilled-22b"]
+    assert sorted(model.id for model in registry.all() if model.sound) == ["ltx-2.3-dev-22b", "ltx-2.3-distilled-22b"]
     assert not [model.id for model in registry.all() if Capability.AUDIO in model.capabilities]
     result = run(request(capability="audio"), workers=[WORKER], settings=US, models=registry.all())
     assert result.reasons == ["feasibility: no registry model offers audio"]

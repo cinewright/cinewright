@@ -152,6 +152,20 @@ UNUSED_ENGINE_FILES: dict[str, frozenset[tuple[str, str]]] = {
 # loads only for inpainting (image mode 2 with model mode 1); the adapter runs image mode 1.
 UNUSED_PRELOADS = frozenset({"qwen_image_edit_plus2_20B"})
 
+# Model types whose pipeline applies a LoRA by itself (a "system LoRA"): the key of the model definition that holds its
+# URL, and the file name. Wan2GP would download it into its LoRA folder at generation, which fails offline; the store
+# installs it at the checkpoint root as a shared file, so `prepare` locates it there and puts its absolute path into the
+# model definition, which Wan2GP's LoRA loader takes as it is (`get_lora_local_path` in wgp.py at the pinned commit).
+# ltx2_22B (LTX-2 2.3 Dev): its two-stage pipeline applies the distilled LoRA in the second stage
+# (models/ltx2/ltx2.py, `get_loras_transformer`), the 1.1 variant instead with the distilled_8_steps and res2s samplers.
+# The registry pins only the first, so the adapter runs ltx2_22B on euler (FIXED_SAMPLERS).
+SYSTEM_LORAS: dict[str, dict[str, str]] = {
+    "ltx2_22B": {"ltx2_lora_distilled": "ltx-2.3-22b-distilled-lora-384.safetensors"},
+}
+# Model types that run one sampler whatever the job asks for, because another one would load a file the registry does
+# not pin (see SYSTEM_LORAS). Wan2GP's own default for ltx2_22B is distilled_8_steps.
+FIXED_SAMPLERS: dict[str, str] = {"ltx2_22B": "euler"}
+
 # Model types whose transformer needs upstream's int8 precision rule (`require_int8_residual` in Wan2GP's
 # shared/kernels/int8_backend.py), installed on the loaded transformer before MMGP profiles it. Upstream uses the
 # rule for Qwen Image 20B and the ACE-Step LM but not for LongCat. On the reference PC (RTX 5080) LongCat Video
@@ -243,7 +257,10 @@ def _extra_settings(
     applied: dict[str, Any] = {}
     ignored = []
     for key, value in (job.params.get("extra") or {}).items():
-        if key in defaults and _accepted(key, value) and not (_image_job(job) and key in _VIDEO_SETTINGS):
+        fixed = FIXED_SAMPLERS.get(job.engine_model)
+        if key == "sample_solver" and fixed is not None and value != fixed:
+            ignored.append(key)
+        elif key in defaults and _accepted(key, value) and not (_image_job(job) and key in _VIDEO_SETTINGS):
             applied[key] = value
         else:
             ignored.append(str(key)[:64])
@@ -363,6 +380,8 @@ def build_settings(
     if ignored:
         log.warning("Ignored params.extra keys the Wan2GP adapter does not accept or Wan2GP resets: %r", sorted(ignored)[:20])
     settings = {**defaults, **applied, **_job_settings(job), **inputs, **lora_settings(job)}
+    if job.engine_model in FIXED_SAMPLERS:
+        settings["sample_solver"] = FIXED_SAMPLERS[job.engine_model]
     if _image_job(job) and not defaults.get("image_mode"):
         settings["image_mode"] = 1  # exactly 1, Wan2GP's image generation (2 is inpainting)
     if job.quant in quantizations:
@@ -488,6 +507,22 @@ def skip_unused_preloads(wgp: Any) -> None:
         definition = definitions.get(model_type)
         if isinstance(definition, dict) and definition.get("preload_URLs"):
             definition["preload_URLs"] = []
+
+
+def locate_system_loras(wgp: Any, model_def: Any, model_type: str) -> bool:
+    """Point the SYSTEM_LORAS entries of `model_type`'s definition at their files in the checkpoint roots (absolute
+    paths), as Wan2GP's file locator finds them; False when one is missing. Run it from the Wan2GP root."""
+    loras = SYSTEM_LORAS.get(model_type)
+    if not loras:
+        return True
+    if not isinstance(model_def, dict):
+        return False
+    for key, name in loras.items():
+        path = wgp.fl.locate_file(name, error_if_none=False)
+        if path is None:
+            return False
+        model_def[key] = os.path.abspath(path)
+    return True
 
 
 def with_int8_residual(load_model: Any, require: Callable[[Any, str], Any]) -> Any:
@@ -633,6 +668,8 @@ class Wan2GPAdapter:
             if routed:
                 self._check_selectable(deps, engine_model, quant)
             present = self._files_present(wgp, deps, engine_model, quant if routed else deps.transformer_quantization)
+            if present:
+                present = locate_system_loras(wgp, deps.get_model_def(engine_model), engine_model)
         if not present:
             raise EngineError(
                 "model_unavailable",

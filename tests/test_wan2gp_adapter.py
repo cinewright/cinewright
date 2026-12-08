@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import copy
 import dataclasses
 import json
 import logging
@@ -51,6 +52,7 @@ from cinewright_worker.engines.wan2gp import (
     Wan2GPAdapter,
     accepted_extra,
     is_oom,
+    locate_system_loras,
     oom_message,
     require_int8_precision,
     skip_unused_files,
@@ -103,6 +105,8 @@ MODEL_DEFAULTS = {
     "i2v_2_2": {"image_prompt_type": "S", "guidance_phases": 2, "sample_solver": "unipc"},
     "ltx2_22B_distilled": {"guidance_phases": 2},
     "ltx2_22B_distilled_gguf_q6_k": {"guidance_phases": 2},
+    # ltx2_handler update_default_settings with _default_dev_settings for ltx2_22B: the distilled 8-step sampler.
+    "ltx2_22B": {"guidance_phases": 2, "guidance_scale": 1.0, "num_inference_steps": 8, "sample_solver": "distilled_8_steps"},
     # models/qwen/qwen_handler.py update_default_settings: no reference mode until the user picks one.
     "qwen_image_edit_plus2_20B": {"guidance_scale": 4, "sample_solver": "default", "video_prompt_type": "", "image_mode": 1},
     # models/flux/flux_handler.py update_default_settings for FLUX.2 Klein.
@@ -160,6 +164,16 @@ WGP_DEFS: dict[str, dict[str, Any]] = {
         ],
     },
     "ltx2_22B_distilled_gguf_q6_k": {**_LTX_SHARED, "URLs": [f"{HF}/LTX-2/resolve/main/ltx-2.3-22b-distilled-Q6_K_light.gguf"]},
+    # LTX-2 2.3 Dev: its handler adds the system LoRA URLs (ltx2_handler `_get_system_lora_urls`) to the definition.
+    "ltx2_22B": {
+        **_LTX_SHARED,
+        "URLs": [
+            f"{HF}/LTX-2/resolve/main/ltx-2.3-22b-dev_diffusion_model.safetensors",
+            f"{HF}/LTX-2/resolve/main/ltx-2.3-22b-dev_diffusion_model_quanto_int8.safetensors",
+        ],
+        "ltx2_lora_distilled": f"{HF}/LTX-2/resolve/main/ltx-2.3-22b-distilled-lora-384.safetensors",
+        "ltx2_lora_distilled_1_1": f"{HF}/LTX-2/resolve/main/ltx-2.3-22b-distilled-lora-384-1.1.safetensors",
+    },
     "qwen_image_edit_plus2_20B": {
         "guidance_max_phases": 1,  # qwen_handler.query_model_def
         "URLs": [
@@ -1840,3 +1854,47 @@ def test_an_upscale_with_missing_files_is_refused_before_wan2gp_would_download_t
     with pytest.raises(EngineError) as unknown:
         adapter.submit(make_job(tmp_path / "job", "flashvsr_x", (str(image),), capability="upscale", scale=2))
     assert unknown.value.code == "model_unavailable"
+
+
+# ---------------------------------------------------------------------- system LoRAs (LTX-2 2.3 Dev, #245)
+
+DEV_LORA = "ltx-2.3-22b-distilled-lora-384.safetensors"
+
+
+@pytest.mark.parametrize(
+    "extra, accepted",
+    [
+        ({}, ()),
+        ({"sample_solver": "euler"}, ("sample_solver",)),
+        ({"sample_solver": "res2s"}, ()),
+        ({"sample_solver": "distilled_8_steps"}, ()),
+    ],
+)
+def test_ltx_dev_always_runs_on_euler(tmp_path, extra, accepted):
+    # Wan2GP's default sampler for ltx2_22B, and res2s, load the distilled LoRA 1.1, which the registry does not pin.
+    job = make_job(tmp_path, "ltx2_22B", capability="t2v", steps=40, guidance=3.0, extra=extra)
+    settings = build_settings(defaults_of("ltx2_22B"), job)
+    assert (settings["sample_solver"], settings["num_inference_steps"], settings["guidance_scale"]) == ("euler", 40, 3.0)
+    assert accepted_extra(defaults_of("ltx2_22B"), job) == accepted
+
+
+def test_prepare_points_ltx_devs_system_lora_at_the_installed_file(fake_api, wgp, tmp_path, monkeypatch):
+    definition = copy.deepcopy(WGP_DEFS["ltx2_22B"])
+    monkeypatch.setitem(WGP_DEFS, "ltx2_22B", definition)
+    monkeypatch.setattr(wgp, "fl", FakeLocator(), raising=False)
+    adapter = checkout(tmp_path, ("ltx2_22B", "int8"))
+    with pytest.raises(EngineError) as raised:  # Wan2GP would download the LoRA at generation
+        adapter.prepare("ltx2_22B", "int8")
+    assert raised.value.code == "model_unavailable"
+    assert definition["ltx2_lora_distilled"].startswith("https://")
+    (tmp_path / "wan2gp" / "ckpts" / DEV_LORA).write_bytes(b"")
+    adapter.prepare("ltx2_22B", "int8")
+    path = Path(definition["ltx2_lora_distilled"])
+    assert path.is_absolute() and path.resolve() == (tmp_path / "wan2gp" / "ckpts" / DEV_LORA).resolve()
+    assert definition["ltx2_lora_distilled_1_1"].startswith("https://")  # never loaded on euler, so left alone
+
+
+def test_locate_system_loras_leaves_other_model_types_alone(wgp):
+    definition = {"ltx2_lora_distilled": "https://x/y.safetensors"}
+    assert locate_system_loras(wgp, definition, "ltx2_22B_distilled") is True
+    assert definition == {"ltx2_lora_distilled": "https://x/y.safetensors"}

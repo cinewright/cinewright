@@ -21,6 +21,7 @@ SHARED_FILES = sorted((REGISTRY_DIR / "shared").glob("*.yaml"))
 MVP_MODEL_IDS = {
     "z-image-turbo",
     "ltx-2.3-distilled-22b",
+    "ltx-2.3-dev-22b",
     "wan-2.2-i2v-14b",
     "wan-2.2-t2v-14b",
     "wan-2.2-ti2v-5b",
@@ -100,6 +101,7 @@ def test_defaults_within_limits(path):
 
 FRAME_GRIDS = {  # Wan2GP frames_minimum and frames_steps at the pinned commit; None = no frames
     "ltx-2.3-distilled-22b": (17, 8),
+    "ltx-2.3-dev-22b": (17, 8),
     "wan-2.2-i2v-14b": (5, 4),
     "wan-2.2-t2v-14b": (5, 4),
     "wan-2.2-vace-14b": (17, 4),
@@ -372,6 +374,9 @@ LTX_2_3 = {
         "ltx-2.3-22b-ic-lora-hdr-scene-emb.safetensors",
     ],
 }
+# LTX-2 2.3 Dev (ltx2_22B) loads the same files and, in the second stage of its two-stage pipeline, the distilled
+# system LoRA (models/ltx2/ltx2.py get_loras_transformer; the adapter keeps it on euler, so never the 1.1 variant).
+LTX_2_3_DEV = {**LTX_2_3, "files": [*LTX_2_3["files"], "ltx-2.3-22b-distilled-lora-384.safetensors"]}
 WAN_14B = {
     "repo": "DeepBeepMeep/Wan2.1",
     "text_encoder": {
@@ -473,6 +478,7 @@ WAN2GP_SHARED_FILES = {
     "ltx2_22B_distilled_gguf_q4_k_m": LTX_2_3,
     "ltx2_22B_distilled_gguf_q6_k": LTX_2_3,
     "ltx2_22B_distilled_gguf_q8_0": LTX_2_3,
+    "ltx2_22B": LTX_2_3_DEV,
     "t2v_2_2": WAN_14B,
     "vace_14B_2_2": WAN_14B,
     "i2v_2_2": WAN_14B,
@@ -586,6 +592,7 @@ LORA_DIRS = {
     "wan-2.2-ti2v-5b": None,
     "longcat-video": "longcat",
     "ltx-2.3-distilled-22b": "ltx2",
+    "ltx-2.3-dev-22b": "ltx2",
     "z-image-turbo": "z_image",
     "seedvr2-3b": None,  # an upscaler takes no LoRAs
     "seedvr2-7b": None,

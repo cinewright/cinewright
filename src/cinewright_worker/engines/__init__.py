@@ -74,6 +74,7 @@ MOCK_STAND_IN_MODELS = (
     "ltx2_22B_distilled_gguf_q4_k_m",
     "ltx2_22B_distilled_gguf_q6_k",
     "ltx2_22B_distilled_gguf_q8_0",
+    "ltx2_22B",
 )
 
 

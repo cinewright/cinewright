@@ -48,8 +48,9 @@ def test_scenarios_follow_the_registry(catalog):
         "wan-2.2-i2v-14b",
         "wan-2.1-fun-inp-14b",
         "ltx-2.3-distilled-22b",
+        "ltx-2.3-dev-22b",
     }
-    assert cat.models_for(cat.scenario("sound-surf-gulls")) == ["ltx-2.3-distilled-22b"]
+    assert sorted(cat.models_for(cat.scenario("sound-surf-gulls"))) == ["ltx-2.3-dev-22b", "ltx-2.3-distilled-22b"]
     assert "qwen-image-edit-2511" in cat.models_for(cat.scenario("edit-sky-stormy"))
 
 

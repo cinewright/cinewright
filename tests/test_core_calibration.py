@@ -122,6 +122,7 @@ def test_benchmarks_run_the_fixed_steps_or_the_model_s_locked_schedule():
     steps = {model.id: benchmark_steps(model) for model in registry.all()}
     assert steps == {
         "ltx-2.3-distilled-22b": 8,  # the distilled pipeline locks 8 steps
+        "ltx-2.3-dev-22b": BENCHMARK_STEPS,
         "wan-2.2-i2v-14b": BENCHMARK_STEPS,
         "wan-2.1-fun-inp-14b": BENCHMARK_STEPS,
         "wan-2.2-t2v-14b": BENCHMARK_STEPS,

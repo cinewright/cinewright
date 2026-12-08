@@ -64,6 +64,7 @@ def test_an_end_frame_routes_to_a_model_that_takes_one():
 def test_the_bundled_registry_takes_end_frames_on_the_i2v_models():
     registry = Registry.load(DEFAULT_DIRECTORY)
     assert sorted(model.id for model in registry.all() if model.end_frame) == [
+        "ltx-2.3-dev-22b",
         "ltx-2.3-distilled-22b",
         "wan-2.1-fun-inp-14b",
         "wan-2.2-i2v-14b",

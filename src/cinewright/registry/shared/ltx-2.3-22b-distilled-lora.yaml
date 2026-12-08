@@ -1,0 +1,21 @@
+# The distilled LoRA of LTX-2.3 22B, which Wan2GP applies itself (a "system LoRA") when it runs the non-distilled
+# LTX-2 2.3 Dev 22B (ltx2_22B) in its two-stage pipeline: in the second stage (refinement at full resolution) of the
+# euler sampler with two guidance phases, at multiplier "0;1" (models/ltx2/ltx2.py, get_loras_transformer, and
+# models/ltx2/ltx2_handler.py, _ARCH_SPECS["ltx2_22B"]["distilled_lora"], at the pinned commit
+# 38758d3c73366422efcf609abb63cab8385f3552). Wan2GP would fetch it on demand into its LoRA folder; Cinewright runs
+# Wan2GP offline, so the store installs it at the checkpoint root like every shared file, and the Wan2GP adapter points
+# Wan2GP's system LoRA entry at that file (SYSTEM_LORAS in cinewright_worker/engines/wan2gp.py).
+# Not listed: ltx-2.3-22b-distilled-lora-384-1.1.safetensors (7.6 GB), which Wan2GP loads instead for the
+# distilled_8_steps and res2s samplers; the adapter keeps ltx2_22B on euler, so it is never needed.
+# Hashes and sizes: Hugging Face API (GET /api/models/DeepBeepMeep/LTX-2/tree/<revision>, lfs.oid and lfs.size) at the
+# revision below, read on 2026-12-08.
+id: ltx-2.3-22b-distilled-lora
+source:
+  provider: huggingface
+  repo: DeepBeepMeep/LTX-2
+  revision: 1798f80b3340d2f87cffae42f9fa5367d0963d0c
+files:
+  - name: ltx-2.3-22b-distilled-lora-384.safetensors
+    url: https://huggingface.co/DeepBeepMeep/LTX-2/resolve/1798f80b3340d2f87cffae42f9fa5367d0963d0c/ltx-2.3-22b-distilled-lora-384.safetensors
+    sha256: 2943ab994f3c9d88052e5a2a34cca14e4a2dfc36b1d8c407931d52d5c25dd72b
+    size_bytes: 7605507256

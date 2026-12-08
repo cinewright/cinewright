@@ -1,0 +1,99 @@
+# LTX-2 2.3 Dev 1.0 22B, the non-distilled sibling of LTX-2 2.3 Distilled (#245). Source of truth: Wan2GP
+# defaults/ltx2_22B.json and models/ltx2/ltx2_handler.py (query_model_def, update_default_settings,
+# _default_dev_settings) and models/ltx2/ltx2.py (get_loras_transformer) at the pinned commit
+# (38758d3c73366422efcf609abb63cab8385f3552).
+# Hashes and sizes: Hugging Face API (GET /api/models/DeepBeepMeep/LTX-2/tree/<revision>, lfs.oid and lfs.size) for
+# DeepBeepMeep/LTX-2 at the revision below, the one the distilled entry pins, read on 2026-12-08.
+#
+# What it adds to the catalog: the full model with real classifier-free guidance and 40 euler steps, for quality over
+# speed; the distilled entry stays the fast one. Wan2GP's own default for this type is its distilled_8_steps sampler
+# with the distilled LoRA 1.1, which gives about what the distilled entry gives; Cinewright runs it on euler instead
+# (defaults.sample_solver), Wan2GP's choices for the two-stage pipeline when no distilled sampler is set: 40 steps,
+# guidance 3. The second stage still applies the distilled LoRA (shared component ltx-2.3-22b-distilled-lora).
+# The same shared engine files as the distilled entry (text encoder, VAEs, vocoder, connectors, upscalers, preload file).
+# Not offered: the nvfp4 transformer (Blackwell-only kernels) and IC-LoRAs (fetched on demand, not pinned).
+id: ltx-2.3-dev-22b
+name: LTX-2 2.3 Dev 1.0 22B
+vendor: Lightricks
+family: LTX-2
+# Wan2GP capabilities as for the distilled entry: text_to_video, image_to_video, text_to_image, image_to_image,
+# audio_output. image_to_image is left out for the same reason (no instruction editing, only an IC-LoRA Control Image).
+capabilities: [t2v, i2v, t2i]
+sound: true
+# image_prompt_types_allowed "TSEVL" for ltx2_22B at the pin: an i2v job may end on an `end` input. Nothing says it
+# was trained for keyframes, so end_frame_qa stays null (experimental) until a QA run shows real motion to the end frame.
+end_frame: true
+limits:
+  # Wan2GP resolution choices for a 1920x1088 pixel budget, aligned to VAE block size 64, 4K presets off.
+  resolutions: [
+    1920x1088, 1088x1920, 1408x1408, 1536x1024, 1024x1536, 1920x832, 832x1920, 2048x768, 1024x1792, 1088x1088,
+    1024x1024, 1280x704, 704x1280, 1600x384, 1280x512, 512x1280, 1088x832, 832x1088, 960x960, 960x512,
+    512x960, 832x576, 576x832, 704x704, 832x448, 448x832, 640x384, 384x640, 512x512, 576x320,
+    320x576, 448x448, 448x256, 256x448, 320x320,
+  ]
+  # Wan2GP frame slider maximum for sliding-window models (737).
+  max_frames: 737
+  # Wan2GP frames_minimum and frames_steps of ltx2_22B (same handler as the distilled type): frame counts are 17 + 8n.
+  min_frames: 17
+  frames_step: 8
+  fps: [24]
+  # 737 frames / 24 fps, rounded down.
+  max_duration_s: 30.7
+license:
+  # Hugging Face card of Lightricks/LTX-2.3 (dev and distilled weights alike): license other, license_name ltx-2-community-license-agreement.
+  # Entities with annual revenue of USD 10 million or more need a paid commercial licence, so commercial use
+  # needs a case-by-case reading. Section 7 (export controls and sanctions) names no countries.
+  name: LTX-2 Community License Agreement
+  url: https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2
+  commercial_use: null
+  geo_exclusions: []
+quantizations:
+  # bf16 / int8: the two URLs of defaults/ltx2_22B.json, picked by the transformer_quantization override that the
+  # Wan2GP adapter sets for each job. Wan2GP defines no GGUF type for the dev transformer at the pin.
+  - id: bf16
+    format: safetensors
+    files:
+      - name: ltx-2.3-22b-dev_diffusion_model.safetensors
+        url: https://huggingface.co/DeepBeepMeep/LTX-2/resolve/1798f80b3340d2f87cffae42f9fa5367d0963d0c/ltx-2.3-22b-dev_diffusion_model.safetensors
+        sha256: cc129d4646ba94a351429a3ae3e1fe714f810c3207bfef39f79ab033d0bc7ea9
+        size_bytes: 37987776376
+  - id: int8
+    format: safetensors
+    files:
+      - name: ltx-2.3-22b-dev_diffusion_model_quanto_int8.safetensors
+        url: https://huggingface.co/DeepBeepMeep/LTX-2/resolve/1798f80b3340d2f87cffae42f9fa5367d0963d0c/ltx-2.3-22b-dev_diffusion_model_quanto_int8.safetensors
+        sha256: 5fc8d83656cdabf93b79bfb8799ee1c84c8270c59a49caccd4f8d1a27c77f6ec
+        size_bytes: 19447662547
+# The text encoder file follows Wan2GP's text_encoder_quantization setting, not the quantization above.
+requires: [ltx-2.3-22b-shared, ltx-2.3-22b-distilled-lora]
+prompt_dialect:
+  style: natural
+  notes: Describe the scene in chronological order, including camera moves, spoken lines and sounds; the soundtrack follows the prompt.
+defaults:
+  # Wan2GP's two-stage settings without a distilled sampler (_default_dev_settings, last branch): 40 steps, guidance 3,
+  # sampler euler. Frames and resolution: the ltx2_22B branch of _default_dev_settings (121 frames, 1280x720 aligned
+  # to 1280x704, VAE block 64). sample_solver is not a job parameter: the router passes it to the engine in
+  # params.extra, and the Wan2GP adapter accepts only euler for ltx2_22B (SYSTEM_LORAS).
+  steps: 40
+  guidance: 3.0
+  resolution: 1280x704
+  frames: 121
+  fps: 24
+  sample_solver: euler
+# Quality tiers (#136) at the model's 16:9 aspect, as for the distilled entry; steps stay at the default 40.
+quality_tiers:
+  draft: {resolution: 960x512}
+  balanced: {resolution: 1280x704}
+  best: {resolution: 1920x1088}
+# Behind LTX-2.3 Distilled (0) among models of equal cost, so Auto and the recommendation keep taking the fast distilled
+# model before calibration; Dev runs when pinned, or wins on measured cost. Ahead of Wan 2.2 5B (-1) by registry order.
+preference: -1
+source:
+  provider: huggingface
+  repo: DeepBeepMeep/LTX-2
+  revision: 1798f80b3340d2f87cffae42f9fa5367d0963d0c
+engines:
+  - {engine: wan2gp, model_type: ltx2_22B, quant: bf16}
+  - {engine: wan2gp, model_type: ltx2_22B, quant: int8}
+# Wan2GP LoRA folder of ltx2_22B: the family handler's get_lora_dir at the pinned commit, as for the distilled entry.
+lora_dir: ltx2
