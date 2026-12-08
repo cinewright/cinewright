@@ -36,6 +36,8 @@ export default defineConfig({
     environment: 'jsdom',
     include: ['src/**/*.test.{ts,tsx}'],
     setupFiles: ['src/test/setup.ts'],
+    // Timestamps show in local time; one fixed zone keeps the expected strings the same on every machine.
+    env: { TZ: 'UTC' },
     unstubGlobals: true,
   },
 });
