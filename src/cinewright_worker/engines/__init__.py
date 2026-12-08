@@ -63,6 +63,7 @@ MOCK_STAND_IN_MODELS = (
     "vace_14B_2_2",
     "i2v_2_2",
     "fun_inp",
+    "cw_fun_inp_2_2",
     "ti2v_2_2",
     "longcat_video",
     "seedvr2",

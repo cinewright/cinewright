@@ -32,6 +32,7 @@ MVP_MODEL_IDS = {
     "flux2-klein-4b",
     "wan-2.2-vace-14b",
     "wan-2.1-fun-inp-14b",
+    "wan-2.2-fun-inp-14b",
 }
 FILE_HOSTS = {"huggingface.co", "civitai.com"}
 EXTENSIONS = {".safetensors": "safetensors", ".gguf": "gguf"}
@@ -477,6 +478,7 @@ WAN2GP_SHARED_FILES = {
     "vace_14B_2_2": WAN_14B,
     "i2v_2_2": WAN_14B,
     "fun_inp": WAN_14B,
+    "cw_fun_inp_2_2": WAN_14B,  # a finetune definition on i2v_2_2 (#244)
     "ti2v_2_2": {"repo": "DeepBeepMeep/Wan2.1", "text_encoder": WAN_14B["text_encoder"], "files": WAN_5B_FILES},
     "longcat_video": {"repo": "DeepBeepMeep/Wan2.1", "text_encoder": WAN_14B["text_encoder"], "files": LONGCAT_FILES},
     "seedvr2": SEEDVR2,
@@ -583,6 +585,7 @@ LORA_DIRS = {
     "wan-2.2-i2v-14b": "wan",
     "wan-2.2-vace-14b": "wan",
     "wan-2.1-fun-inp-14b": "wan_i2v",  # Wan 2.1 image-to-video class
+    "wan-2.2-fun-inp-14b": "wan",  # defined on i2v_2_2
     "wan-2.2-ti2v-5b": None,
     "longcat-video": "longcat",
     "ltx-2.3-distilled-22b": "ltx2",

@@ -66,6 +66,7 @@ def test_the_bundled_registry_takes_end_frames_on_the_i2v_models():
     assert sorted(model.id for model in registry.all() if model.end_frame) == [
         "ltx-2.3-distilled-22b",
         "wan-2.1-fun-inp-14b",
+        "wan-2.2-fun-inp-14b",
         "wan-2.2-i2v-14b",
     ]
 

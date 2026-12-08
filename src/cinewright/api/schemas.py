@@ -412,6 +412,24 @@ class PromptDialect(Contract):
     notes: str | None = None
 
 
+class EngineFinetune(Contract):
+    """How an engine that does not define a binding's `model_type` itself gets it defined (#244).
+
+    Wan2GP: the model store writes `<wan2gp root>/finetunes/<model_type>.json` on a built-in architecture when a
+    quantization of the model is installed; Wan2GP reads it at import, as it reads its own `defaults/`."""
+
+    architecture: str = Field(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+        max_length=64,
+        description="Built-in engine architecture the model type is defined on (Wan2GP: a `defaults/<architecture>.json` type)",
+    )
+    settings: dict[str, bool | int | float | str] = Field(
+        default_factory=dict,
+        description="Engine default settings of the defined type (Wan2GP: top-level keys of the finetune file, such as "
+        "`guidance_phases`, `switch_threshold`, `flow_shift`)",
+    )
+
+
 class EngineBinding(Contract):
     engine: str = Field(
         pattern=r"^[a-z][a-z0-9_]*$",
@@ -420,6 +438,11 @@ class EngineBinding(Contract):
     )
     model_type: str = Field(description="Engine-side model id, e.g. Wan2GP `model_type`")
     quant: str = Field(description="Quantization id this binding serves")
+    finetune: EngineFinetune | None = Field(
+        default=None,
+        description="Defines `model_type` for an engine that does not define it itself; null for an engine's built-in type. "
+        "Each quantization a defined type serves then has the same number of files, one per submodel (Wan2GP `URLs`, `URLs2`)",
+    )
     capabilities: list[Capability] = Field(
         default_factory=list,
         description="The capabilities of the model this binding serves; empty: every capability of the model except "
@@ -640,6 +663,19 @@ class ModelDescriptor(Contract):
     def tiers_at(self, resolution: str) -> list[QualityTier]:
         """The tiers whose resolution is `resolution`, in tier order."""
         return [tier for tier in QualityTier if tier in self.quality_tiers and self.quality_tiers[tier].resolution == resolution]
+
+    @model_validator(mode="after")
+    def _finetunes_agree(self) -> Self:
+        for binding in self.engines:
+            same = [b for b in self.engines if b.engine == binding.engine and b.model_type == binding.model_type]
+            if any(b.finetune != binding.finetune for b in same):
+                raise ValueError(f"the bindings of {binding.engine} {binding.model_type} define it differently")
+            if binding.finetune is not None:
+                bound = {b.quant for b in same}
+                counts = {len(q.files) for q in self.quantizations if q.id in bound}
+                if len(counts) > 1:
+                    raise ValueError(f"the quantizations of {binding.model_type} have different numbers of files (submodels)")
+        return self
 
     @model_validator(mode="after")
     def _end_frame_qa_fits(self) -> Self:

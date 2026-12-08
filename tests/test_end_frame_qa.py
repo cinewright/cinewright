@@ -58,4 +58,9 @@ def test_end_frame_qa_needs_an_end_frame_model():
 def test_the_bundled_registry_has_end_frames_checked_only_on_fun_inp():
     registry = Registry.load(DEFAULT_DIRECTORY)
     checked = {model.id: model.end_frame_qa for model in registry.all() if model.end_frame}
-    assert checked == {"wan-2.1-fun-inp-14b": QualityTier.BALANCED, "ltx-2.3-distilled-22b": None, "wan-2.2-i2v-14b": None}
+    assert checked == {
+        "wan-2.1-fun-inp-14b": QualityTier.BALANCED,
+        "wan-2.2-fun-inp-14b": None,  # until its end-frame QA passes (#244)
+        "ltx-2.3-distilled-22b": None,
+        "wan-2.2-i2v-14b": None,
+    }

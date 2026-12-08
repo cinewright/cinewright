@@ -1754,6 +1754,17 @@
             "title": "Engine",
             "type": "string"
           },
+          "finetune": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EngineFinetune"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Defines `model_type` for an engine that does not define it itself; null for an engine's built-in type. Each quantization a defined type serves then has the same number of files, one per submodel (Wan2GP `URLs`, `URLs2`)"
+          },
           "model_type": {
             "description": "Engine-side model id, e.g. Wan2GP `model_type`",
             "title": "Model Type",
@@ -1771,6 +1782,45 @@
           "quant"
         ],
         "title": "EngineBinding",
+        "type": "object"
+      },
+      "EngineFinetune": {
+        "additionalProperties": false,
+        "description": "How an engine that does not define a binding's `model_type` itself gets it defined (#244).\n\nWan2GP: the model store writes `<wan2gp root>/finetunes/<model_type>.json` on a built-in architecture when a\nquantization of the model is installed; Wan2GP reads it at import, as it reads its own `defaults/`.",
+        "properties": {
+          "architecture": {
+            "description": "Built-in engine architecture the model type is defined on (Wan2GP: a `defaults/<architecture>.json` type)",
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Architecture",
+            "type": "string"
+          },
+          "settings": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Engine default settings of the defined type (Wan2GP: top-level keys of the finetune file, such as `guidance_phases`, `switch_threshold`, `flow_shift`)",
+            "title": "Settings",
+            "type": "object"
+          }
+        },
+        "required": [
+          "architecture"
+        ],
+        "title": "EngineFinetune",
         "type": "object"
       },
       "EngineInfo": {

@@ -34,7 +34,7 @@ from cinewright.core.modelstore import (
     store_path,
 )
 from cinewright.core.registry import Registry
-from cinewright.core.store_engines import merge_wgp_config, wan2gp_defines
+from cinewright.core.store_engines import Wan2GPStoreHook, merge_wgp_config, wan2gp_defines
 from cinewright.db.database import Database, bundled_migrations
 from cinewright.paths import DataPaths
 
@@ -1217,8 +1217,13 @@ def test_the_mvp_model_types_need_no_finetune_definition(env, tmp_path):
     for model_type in MVP_MODEL_TYPES:
         (env.engine_root / "defaults" / f"{model_type}.json").write_text("{}", encoding="utf-8")
     for model in env.registry.all():  # an upscaler is a post-processing plugin, no model type; llama.cpp models are not Wan2GP's
+        # A binding with a `finetune` is defined by the store on a built-in architecture (#244), which Wan2GP defines.
         bindings = [binding for binding in model.engines if binding.engine == "wan2gp"]
-        assert model.upscaler or all(wan2gp_defines(env.engine_root, binding.model_type) for binding in bindings)
+        assert model.upscaler or all(
+            wan2gp_defines(env.engine_root, binding.model_type)
+            or (binding.finetune is not None and binding.finetune.architecture in MVP_MODEL_TYPES)
+            for binding in bindings
+        )
 
     env.store.install("z-image-turbo", "int8")
 
@@ -1254,10 +1259,50 @@ def test_a_finetune_definition_is_written_for_a_model_type_wan2gp_does_not_defin
     store.remove("z-image-turbo", "int8")
     assert not finetune.exists()
 
-    # Two-expert models would need more than one file per quantization: refused.
+
+def test_a_two_expert_finetune_names_each_submodel_and_the_registry_settings(env, tmp_path):
+    env.engine_root = tmp_path / "wan2gp"
+    (env.engine_root / "defaults").mkdir(parents=True)
+    (env.engine_root / "defaults" / "i2v_2_2.json").write_text("{}", encoding="utf-8")
+
+    env.store.install("wan-2.2-fun-inp-14b", "bf16")
+
+    finetune = env.engine_root / "finetunes" / "cw_fun_inp_2_2.json"
+    assert json.loads(finetune.read_text(encoding="utf-8")) == {
+        "model": {
+            "name": "Wan2.2 Fun InP 14B (cw_fun_inp_2_2)",
+            "architecture": "i2v_2_2",
+            "URLs": ["high_noise_model/diffusion_pytorch_model.safetensors"],
+            "URLs2": ["low_noise_model/diffusion_pytorch_model.safetensors"],
+        },
+        "guidance_phases": 2,
+        "switch_threshold": 900,
+        "guidance_scale": 6,
+        "guidance2_scale": 6,
+        "flow_shift": 5,
+        "masking_strength": 0.1,
+        "denoising_strength": 0.9,
+    }
+    store_files = {path.relative_to(env.store.root).as_posix() for path in env.store.root.rglob("*.safetensors")}
+    assert {"high_noise_model/diffusion_pytorch_model.safetensors", "low_noise_model/diffusion_pytorch_model.safetensors"} <= store_files
+    env.store.remove("wan-2.2-fun-inp-14b", "bf16")
+    assert not finetune.exists()
+
+
+def test_a_finetune_needs_the_same_number_of_files_in_each_quantization(env, tmp_path):
+    env.engine_root = tmp_path / "wan2gp"
+    (env.engine_root / "defaults").mkdir(parents=True)
+    model = env.registry.get("wan-2.2-i2v-14b")
+    uneven = model.model_copy(
+        update={
+            "quantizations": [model.quantizations[0], model.quantizations[1].model_copy(update={"files": model.quantizations[1].files[:1]})]
+        }
+    )
+    hook = Wan2GPStoreHook(DataPaths(tmp_path / "data"), lambda: env.engine_root, {"i2v_2_2": "i2v_2_2"})
+
     with pytest.raises(ModelStoreError) as failure:
-        env.new_store(architectures={"t2v_2_2": "t2v_2_2"}).install("wan-2.2-t2v-14b", "int8")
-    assert failure.value.code == "engine_type_unknown"
+        hook.check(uneven, "bf16", "Wan2.2 I2V bf16")
+    assert failure.value.code == "engine_type_unknown" and "same number" in failure.value.message
 
 
 # ---------------------------------------------------------------------- engine hooks
