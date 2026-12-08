@@ -15,7 +15,7 @@ Cinewright is a darkroom for moving pictures: a local tool that makes models, ha
 - Buttons say what happens, as a verb phrase: "Generate", "Add host", "Cancel job", "Approve · €0.84". No "OK", no "Let's go".
 - Messages state cause and consequence in one sentence: "Out of memory at step 12", "Last contact 4 minutes ago. Two jobs are waiting; the queue is moving them to local." No apologies, no exclamation marks, no emoji.
 - Address the user directly only where it matters (consent for real faces). Otherwise impersonal and brief.
-- Numbers: decimal point, units after a space ("11.8 GB", "4.1 s/step"), currency symbol first ("€0.84"). Durations as `mm:ss`, timestamps in ISO 8601.
+- Numbers: decimal point, units after a space ("11.8 GB", "4.1 s/step"), currency symbol first ("€0.84"). Durations as `mm:ss`, timestamps in the viewer's local time as `2026-12-08 21:52`.
 
 ## Colour
 

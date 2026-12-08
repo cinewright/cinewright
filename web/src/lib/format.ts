@@ -1,5 +1,5 @@
 // Copy rules from design/BRAND.md: decimal point, units after a space, currency symbol first,
-// durations as mm:ss, timestamps in ISO 8601, hashes truncated in the middle.
+// durations as mm:ss, timestamps as local date and time (`2026-12-08 21:52`), hashes truncated in the middle.
 
 export const DASH = '–';
 
@@ -38,10 +38,13 @@ export function formatSecondsPerStep(value: number | null | undefined): string {
   return `${value.toFixed(1)} s/step`;
 }
 
-/** ISO 8601 as the API sends it, without fractional seconds. */
+/** A UTC timestamp from the API in the viewer's local time, as `2026-12-08 21:52` (owner decision, 2026-12-08). */
 export function formatTimestamp(iso: string | null | undefined): string {
   if (!iso) return DASH;
-  return iso.replace(/(T\d{2}:\d{2}:\d{2})\.\d+/, '$1');
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 export function truncateMiddle(text: string, head = 8, tail = 8): string {

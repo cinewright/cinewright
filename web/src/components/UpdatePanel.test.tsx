@@ -31,7 +31,7 @@ describe('UpdatePanel', () => {
     render(<UpdatePanel />);
 
     expect(await screen.findByText('0.3.0')).toBeTruthy();
-    expect(screen.getByText('Update downloaded and verified · 2026-12-02T10:00:00+00:00')).toBeTruthy();
+    expect(screen.getByText('Update downloaded and verified · 2026-12-02 10:00')).toBeTruthy();
     expect(screen.getByText('Update ready: 0.4.0')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Install update' })).toBeTruthy();
   });
@@ -54,7 +54,7 @@ describe('UpdatePanel', () => {
     stubApi({ 'GET /api/v1/system': () => ({ ...READY, update: { ...READY.update, last_check_result: null, detail, ready_version: null } }) });
     render(<UpdatePanel />);
 
-    expect(await screen.findByText('Checking again · 2026-12-02T10:00:00+00:00')).toBeTruthy();
+    expect(await screen.findByText('Checking again · 2026-12-02 10:00')).toBeTruthy();
     expect(screen.getByText(detail)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Install update' })).toBeNull();
   });
