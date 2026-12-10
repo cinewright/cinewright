@@ -34,8 +34,8 @@ every quantization installed before stays installed, and its verified and partia
 for the next try until a removal deletes them. After an install or a removal the
 caller restarts the local worker, so it re-announces its models. Wan2GP defines the MVP model types itself
 (`<wan2gp root>/defaults/<model_type>.json`); a finetune definition is written only for a model type it does not
-define that `architectures` maps to an architecture. No such map ships yet, since every registry type is a Wan2GP
-built-in. Do not call the store from inside a database transaction.
+define, on the architecture its registry binding's `finetune` names (or `architectures` maps it to): Wan2.2 Fun InP
+on `i2v_2_2` (#244). Do not call the store from inside a database transaction.
 
 A text encoder variant switch (`prepare_switch`, then `run_switch`) checks free disk space, downloads the other
 variant's files of every installed quantization the same way, re-registers each one's references and stores the
@@ -472,7 +472,7 @@ class ModelStore:
         `transport` replaces the network (tests). `engine_hooks` register the store with the engines that read it
         (`EngineStoreHook`); without them the store gets the Wan2GP hook, built from `engine_root` (the provisioned
         Wan2GP root, None while there is none) and `architectures` (a model type Wan2GP does not define -> the
-        architecture of its finetune definition; the core passes none yet, as every registry type is a Wan2GP built-in).
+        architecture of its finetune definition, besides a registry binding's `finetune`; the core passes none).
         `default_variant` gives the text encoder variant while the host has none stored; the core passes the variant its
         recommendation (#44) gives for the host, the default is WanGP's own (`int8`).
         One store per core start: it marks an install the previous start left `downloading` as failed, and counts the

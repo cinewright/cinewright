@@ -16,7 +16,7 @@ A model is eligible only if all of these hold, for its own weights **and for eve
 1. **Commercial use is allowed.** Permissive licences (MIT, Apache-2.0, BSD) qualify, and so do custom licences that are free below a size threshold of at least USD 10 million annual revenue, as the LTX-2 licence already in the catalog (record those with `commercial_use: null`). Non-commercial or research-only terms on any part (for example CC-BY-NC weights) disqualify.
 2. **It applies worldwide.** Any excluded country or region disqualifies, so `geo_exclusions` stays empty for every model this skill adds (Tencent Hunyuan Community License: EU, UK, South Korea; MiniMax H3: also the USA).
 3. **The licence text was read and covers these weights.** A licence that could not be read, or whose text is ambiguous about the weights it covers, is not eligible until the owner has decided on it.
-4. **The pinned engine runs it.** The model type exists in the pinned Wan2GP commit (`src/cinewright/registry/engines.yaml`), with its files on Hugging Face. A model that needs a newer engine pin waits for that pin change, a separate task.
+4. **The pinned engine runs it.** The model type exists in the pinned Wan2GP commit (`src/cinewright/registry/engines.yaml`), with its files on Hugging Face, or the model has the transformer shape of a built-in architecture of that commit, so the registry can define it with a binding's `finetune` (ARCHITECTURE.md, "Model types Wan2GP does not define"; first: Wan2.2 Fun InP on `i2v_2_2`). A model that needs a newer engine pin waits for that pin change, a separate task.
 
 ## Soft criteria
 

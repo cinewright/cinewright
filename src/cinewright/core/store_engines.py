@@ -6,7 +6,8 @@ things more, which `Wan2GPStoreHook` does:
 - its config `<data dir>/engines/wan2gp/wgp_config.json` names the store first in `checkpoints_paths`, the host's
   text encoder variant as `text_encoder_quantization` and the store's `loras/` folder as `loras_root`;
 - a model type the Wan2GP checkout does not define itself (`defaults/<model_type>.json`) gets a finetune definition
-  in `<wan2gp root>/finetunes/`, when an architecture for it is known (none is yet: every registry type is built in);
+  in `<wan2gp root>/finetunes/`, when an architecture for it is known: from the binding's `finetune` in the registry
+  (Wan2.2 Fun InP on `i2v_2_2`, #244), else from the hook's `architectures` map;
 - an upscale model needs neither, since Wan2GP runs it as a post-processing plugin (#147).
 
 musubi-tuner (#15) needs only the store root, which `MusubiStoreHook` writes into
@@ -86,15 +87,34 @@ def finetune_path(engine_root: Path, model_type: str) -> Path:
     return store_path(engine_root / FINETUNES_DIR, f"{model_type}.json")
 
 
-def write_finetune(engine_root: Path, model_type: str, *, name: str, architecture: str, files: list[str]) -> Path:
+def write_finetune(
+    engine_root: Path,
+    model_type: str,
+    *,
+    name: str,
+    architecture: str,
+    files: list[str] | list[list[str]],
+    settings: Mapping[str, object] | None = None,
+) -> Path:
     """Define a model type Wan2GP does not define: `<wan2gp root>/finetunes/<model_type>.json`.
 
-    `architecture` names an architecture Wan2GP supports; `files` are transformer file names, one per quantization,
-    which Wan2GP finds in its checkpoint roots. Wan2GP reads `finetunes/` only at import.
+    `architecture` names an architecture Wan2GP supports. `files` are transformer file paths below the store, one per
+    quantization, which Wan2GP finds in its checkpoint roots; for a model of several submodels (Wan2.2's high- and low-noise experts)
+    one such list per submodel, written as `URLs`, `URLs2`, ... `settings` become the type's default settings (top-level
+    keys, as in Wan2GP's own `defaults/`). Wan2GP reads `finetunes/` only at import.
     """
     target = finetune_path(engine_root, model_type)
     target.parent.mkdir(parents=True, exist_ok=True)
-    write_json(target, {"model": {"name": name, "architecture": architecture, "URLs": files}})
+    submodels = [list(group) for group in files] if files and isinstance(files[0], list) else [list(files)]
+    # Wan2GP reads `description` without a default (wgp.py get_model_name), so a definition without one fails each job.
+    model: dict[str, object] = {
+        "name": name,
+        "architecture": architecture,
+        "description": f"{name}, defined by Cinewright on {architecture}.",
+    }
+    for number, group in enumerate(submodels, 1):
+        model["URLs" if number == 1 else f"URLs{number}"] = group
+    write_json(target, {"model": model, **dict(settings or {})})
     return target
 
 
@@ -114,6 +134,16 @@ class Wan2GPStoreHook:
     def register(self, store_root: Path, variant: str) -> RegisterResult:
         return merge_wgp_config(self.config_path, store_root, variant)
 
+    def _definition(self, model: ModelDescriptor, model_type: str) -> tuple[str, dict[str, object]] | None:
+        """Architecture and default settings to define `model_type` with: the registry binding's `finetune`, else the
+        hook's `architectures` map; None when neither knows one."""
+        for binding in model.engines:
+            if binding.engine == self.engine and binding.model_type == model_type and binding.finetune is not None:
+                return binding.finetune.architecture, dict(binding.finetune.settings)
+        if model_type in self._architectures:
+            return self._architectures[model_type], {}
+        return None
+
     def _engine_types(self, model: ModelDescriptor, quant: str) -> list[str]:
         """The Wan2GP model types of a quantization; none for an upscale model, which Wan2GP runs as a post-processing
         plugin, not as a model type, so it needs neither a definition nor a finetune (#147)."""
@@ -129,18 +159,19 @@ class Wan2GPStoreHook:
         for model_type in self._engine_types(model, quant):
             if wan2gp_defines(root, model_type):
                 continue
-            if model_type not in self._architectures:
+            definition = self._definition(model, model_type)
+            if definition is None:
                 raise ModelStoreError(
                     "engine_type_unknown",
                     f"WanGP does not define the model type {model_type} of {label}, and no architecture is known to define it with, "
                     "so nothing was installed.",
                 )
             files = [q.files for q in model.quantizations if any(b.model_type == model_type and b.quant == q.id for b in model.engines)]
-            if any(len(group) != 1 for group in files):
+            if len({len(group) for group in files}) != 1:
                 raise ModelStoreError(
                     "engine_type_unknown",
-                    f"A finetune definition for {model_type} of {label} would need several transformer files per quantization, "
-                    "which Cinewright does not write, so nothing was installed.",
+                    f"A finetune definition for {model_type} of {label} needs the same number of transformer files (one per "
+                    "submodel) in each quantization, so nothing was installed.",
                 )
 
     def installed(self, model: ModelDescriptor, quant: str) -> None:
@@ -148,11 +179,19 @@ class Wan2GPStoreHook:
         if root is None:
             return
         for model_type in self._engine_types(model, quant):
-            if wan2gp_defines(root, model_type) or model_type not in self._architectures:
+            definition = self._definition(model, model_type)
+            if wan2gp_defines(root, model_type) or definition is None:
                 continue
+            architecture, settings = definition
             bound = [b.quant for b in model.engines if b.engine == self.engine and b.model_type == model_type]
-            files = [q.files[0].name for q in model.quantizations if q.id in bound]
-            write_finetune(root, model_type, name=f"{model.name} ({model_type})", architecture=self._architectures[model_type], files=files)
+            quants = [q for q in model.quantizations if q.id in bound]
+            submodels = max(len(q.files) for q in quants)
+            files: list[str] | list[list[str]] = (
+                [q.files[0].path for q in quants]
+                if submodels == 1
+                else [[q.files[number].path for q in quants] for number in range(submodels)]
+            )
+            write_finetune(root, model_type, name=f"{model.name} ({model_type})", architecture=architecture, files=files, settings=settings)
 
     def removed(self, model: ModelDescriptor, installed_quants: Collection[str]) -> None:
         """Delete the finetune definitions of the model's types that no installed quantization uses any more."""
@@ -160,7 +199,7 @@ class Wan2GPStoreHook:
         if root is None:
             return
         for model_type in {b.model_type for b in model.engines if b.engine == self.engine and not model.upscaler}:
-            if model_type not in self._architectures or wan2gp_defines(root, model_type):
+            if self._definition(model, model_type) is None or wan2gp_defines(root, model_type):
                 continue
             if any(b.model_type == model_type and b.quant in installed_quants for b in model.engines):
                 continue

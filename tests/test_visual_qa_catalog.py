@@ -47,6 +47,7 @@ def test_scenarios_follow_the_registry(catalog):
     assert set(cat.models_for(cat.scenario("endframe-park-walker"))) == {
         "wan-2.2-i2v-14b",
         "wan-2.1-fun-inp-14b",
+        "wan-2.2-fun-inp-14b",
         "ltx-2.3-distilled-22b",
     }
     assert cat.models_for(cat.scenario("sound-surf-gulls")) == ["ltx-2.3-distilled-22b"]

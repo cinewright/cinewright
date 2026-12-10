@@ -1,0 +1,108 @@
+# Wan2.2 Fun InP A14B (Alibaba PAI, alibaba-pai/Wan2.2-Fun-A14B-InP): the Wan 2.2 successor of Wan2.1 Fun InP, an
+# image-to-video model trained with first-and-last-frame prediction (its card: "supports start-end image prediction").
+# Joins the catalog for #148 / #244.
+#
+# Wan2GP defines no model type for it, neither at the pinned commit (38758d3c73366422efcf609abb63cab8385f3552) nor at
+# its newest commit when this was written (58c475d, 2026-12-07), so a pin change would not help. Its transformers have
+# the shape of Wan2.2 I2V A14B (high_noise_model/config.json and low_noise_model/config.json: model_type i2v, in_dim 36,
+# dim 5120, 40 layers, cross_attn_type cross_attn, so no CLIP image encoder), and Wan2GP's image-to-video path builds
+# the start and end conditioning the same way for i2v_2_2 and fun_inp (models/wan/any2video.py: zeros between the start
+# frame and the end frame, mask 1 on both). So the model store defines the type `cw_fun_inp_2_2` on Wan2GP's built-in
+# architecture i2v_2_2 with a finetune definition (`finetune` below), the engine's own extension point, no patch.
+# Its settings follow upstream's example (VideoX-Fun examples/wan2.2_fun/predict_i2v.py with
+# config/wan2.2/wan_civitai_i2v.yaml): boundary 0.900 (Wan2GP switch_threshold 900), shift 5, guidance 6, 832x480,
+# 81 frames, 16 fps; steps stay at 30 like the other Wan 14B models (upstream's example uses 50).
+#
+# Hashes and sizes: Hugging Face API tree of alibaba-pai/Wan2.2-Fun-A14B-InP (LFS oid = sha256), read on 2026-12-08;
+# the model store checks both again before it uses a file. The store keeps both experts at their upstream paths
+# (high_noise_model/, low_noise_model/), and the finetune definition names those paths, which Wan2GP looks up below
+# its checkpoint roots (shared/utils/files_locator.py locate_file).
+# The shared engine files (umt5 text encoder, Wan2.1 VAE) are in `requires`; the repository's own .pth copies of them
+# are not used.
+id: wan-2.2-fun-inp-14b
+name: Wan2.2 Fun InP 14B
+vendor: Alibaba PAI
+family: Wan2.2
+# Wan2GP capabilities of i2v_2_2: image_to_video; a start image is required (image_prompt_types_allowed S/E/V/L).
+capabilities: [i2v]
+# i2v_2_2 takes an end image (E); this model was trained for it. Smoke QA on the reference PC (2026-12-10, PR #256): the
+# end-frame scenario passed at balanced and failed at draft, but extend, the camera presets (dolly, crane) and
+# photo-to-clip failed. The owner chose to ship it as experimental: `end_frame_qa` stays unset, so Auto keeps Wan2.1
+# Fun InP for end-frame jobs, and it is offered only when pinned.
+end_frame: true
+limits:
+  # As Wan 2.2 I2V (same architecture): Wan2GP resolution choices for a 1920x1088 pixel budget, VAE block size 16.
+  resolutions: [
+    1920x1088, 1088x1920, 1440x1440, 1536x1024, 1024x1536, 1920x832, 832x1920, 2048x768, 1024x1792, 1088x1088,
+    1024x1024, 1280x720, 720x1280, 1600x400, 1280x544, 544x1280, 1104x832, 832x1104, 960x960, 960x544,
+    544x960, 832x624, 624x832, 720x720, 832x480, 480x832, 672x384, 384x672, 512x512, 576x320,
+    320x576, 448x448, 448x256, 256x448, 320x320,
+  ]
+  max_frames: 737
+  min_frames: 5
+  frames_step: 4
+  fps: [16]
+  max_duration_s: 46.0
+license:
+  # Hugging Face card of alibaba-pai/Wan2.2-Fun-A14B-InP: license apache-2.0 in its metadata, and its licence section
+  # says "This project is licensed under the Apache License (Version 2.0)", as the card of Wan2.1 Fun InP does. The
+  # repository has no LICENSE file; the code repository aigc-apps/VideoX-Fun is Apache-2.0. Worldwide, no revenue limit.
+  name: Apache-2.0
+  url: https://www.apache.org/licenses/LICENSE-2.0
+  commercial_use: true
+  geo_exclusions: []
+quantizations:
+  # Upstream publishes the experts unquantized only (28.6 GB each); first file = high-noise expert (Wan2GP URLs),
+  # second = low-noise expert (URLs2).
+  - id: bf16
+    format: safetensors
+    files:
+      - name: diffusion_pytorch_model.safetensors
+        subfolder: high_noise_model/
+        url: https://huggingface.co/alibaba-pai/Wan2.2-Fun-A14B-InP/resolve/2d27b954ae261511085d2c98365729b15d2a235a/high_noise_model/diffusion_pytorch_model.safetensors
+        sha256: c5629ded970ac8070f7b0cadf4249060710e384e2a7724fe5f5d1e2714fe9c60
+        size_bytes: 28577915912
+      - name: diffusion_pytorch_model.safetensors
+        subfolder: low_noise_model/
+        url: https://huggingface.co/alibaba-pai/Wan2.2-Fun-A14B-InP/resolve/2d27b954ae261511085d2c98365729b15d2a235a/low_noise_model/diffusion_pytorch_model.safetensors
+        sha256: 67408d1a1a577b4d0257b57c31093fdc4b3ebcdef27fbfd354cfc7dbcec3b1a7
+        size_bytes: 28577915912
+# Shared engine files (registry/shared/), as Wan 2.2 I2V: umt5 text encoder and the Wan2.1 VAE.
+requires: [wan-2.1-umt5, wan-2.1-shared]
+prompt_dialect:
+  style: natural
+  notes: The start image (and an end image, if any) set the first and last frame; describe the motion between them.
+defaults:
+  steps: 30
+  guidance: 6
+  resolution: 832x480
+  frames: 81
+  fps: 16
+quality_tiers:
+  draft: {resolution: 672x384, steps: 20}
+  balanced: {resolution: 832x480}
+  best: {resolution: 1280x720}
+# Experimental (owner, 2026-12-10): last of all image-to-video models, below Wan2.1 Fun InP (-3), so Auto takes it only
+# when it is the one installed model that fits.
+preference: -4
+source:
+  provider: huggingface
+  repo: alibaba-pai/Wan2.2-Fun-A14B-InP
+  revision: 2d27b954ae261511085d2c98365729b15d2a235a
+engines:
+  - engine: wan2gp
+    model_type: cw_fun_inp_2_2
+    quant: bf16
+    finetune:
+      architecture: i2v_2_2
+      # Wan2GP's own i2v_2_2 defaults (defaults/i2v_2_2.json) with upstream's boundary, shift and guidance.
+      settings:
+        guidance_phases: 2
+        switch_threshold: 900
+        guidance_scale: 6
+        guidance2_scale: 6
+        flow_shift: 5
+        masking_strength: 0.1
+        denoising_strength: 0.9
+# Wan2GP LoRA folder of i2v_2_2 (wan_handler get_lora_dir), as Wan 2.2 I2V.
+lora_dir: wan

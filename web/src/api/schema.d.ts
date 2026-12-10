@@ -1909,6 +1909,8 @@ export interface components {
              * @description Engine id, a key of the engine pins (e.g. `wan2gp`); a model may name several engines, one binding each
              */
             engine: string;
+            /** @description Defines `model_type` for an engine that does not define it itself; null for an engine's built-in type. Each quantization a defined type serves then has the same number of files, one per submodel (Wan2GP `URLs`, `URLs2`) */
+            finetune?: components["schemas"]["EngineFinetune"] | null;
             /**
              * Model Type
              * @description Engine-side model id, e.g. Wan2GP `model_type`
@@ -1919,6 +1921,27 @@ export interface components {
              * @description Quantization id this binding serves
              */
             quant: string;
+        };
+        /**
+         * EngineFinetune
+         * @description How an engine that does not define a binding's `model_type` itself gets it defined (#244).
+         *
+         *     Wan2GP: the model store writes `<wan2gp root>/finetunes/<model_type>.json` on a built-in architecture when a
+         *     quantization of the model is installed; Wan2GP reads it at import, as it reads its own `defaults/`.
+         */
+        EngineFinetune: {
+            /**
+             * Architecture
+             * @description Built-in engine architecture the model type is defined on (Wan2GP: a `defaults/<architecture>.json` type)
+             */
+            architecture: string;
+            /**
+             * Settings
+             * @description Engine default settings of the defined type (Wan2GP: top-level keys of the finetune file, such as `guidance_phases`, `switch_threshold`, `flow_shift`)
+             */
+            settings?: {
+                [key: string]: boolean | number | string;
+            };
         };
         /** EngineInfo */
         EngineInfo: {
