@@ -404,7 +404,7 @@ Jobs submitted and inputs uploaded over MCP carry the client `mcp` and the name 
 | `ltx-2.3-distilled-22b` | `ltx2_22B_distilled`, `ltx2_22B_distilled_gguf_*` | t2v, i2v (clips with sound), t2i | 17 + a multiple of 8, up to 737; 24 fps | LTX-2 Community License Agreement |
 | `wan-2.2-i2v-14b` | `i2v_2_2` | i2v | 5 + a multiple of 4, up to 737; 16 fps | Apache-2.0 |
 | `wan-2.1-fun-inp-14b` | `fun_inp` | i2v with an end image (trained for first and last frame; Auto takes it for plain image-to-video only where it is the one that fits) | 5 + a multiple of 4, up to 737; 16 fps | Apache-2.0 |
-| `wan-2.2-fun-inp-14b` | `cw_fun_inp_2_2` (defined by Cinewright on `i2v_2_2`) | i2v with an end image, the Wan 2.2 successor of Wan2.1 Fun InP (two experts, 57 GB; end frames experimental until its QA passes) | 5 + a multiple of 4, up to 737; 16 fps | Apache-2.0 |
+| `wan-2.2-fun-inp-14b` | `cw_fun_inp_2_2` (defined by Cinewright on `i2v_2_2`) | i2v with an end image, the Wan 2.2 successor of Wan2.1 Fun InP (two experts, 57 GB; experimental: its QA failed outside end frames, so Auto takes it only when nothing else fits) | 5 + a multiple of 4, up to 737; 16 fps | Apache-2.0 |
 | `wan-2.2-t2v-14b` | `t2v_2_2` | t2v, t2i | 5 + a multiple of 4, up to 737; 16 fps | Apache-2.0 |
 | `wan-2.2-ti2v-5b` | `ti2v_2_2` | t2v, i2v (silent, smaller and faster; Auto takes it only where it is the one that fits) | 5 + a multiple of 4, up to 737; 24 fps | Apache-2.0 |
 | `seedvr2-3b` | none (WanGP's postprocessing upscaler `seedvr2`) | upscale (images and clips, x1 to x4) | the input's | Apache-2.0 |

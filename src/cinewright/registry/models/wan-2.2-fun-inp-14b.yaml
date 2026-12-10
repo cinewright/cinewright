@@ -25,8 +25,10 @@ vendor: Alibaba PAI
 family: Wan2.2
 # Wan2GP capabilities of i2v_2_2: image_to_video; a start image is required (image_prompt_types_allowed S/E/V/L).
 capabilities: [i2v]
-# i2v_2_2 takes an end image (E); this model was trained for it. Its end frames have not passed the visual QA yet, so
-# `end_frame_qa` stays unset and Auto keeps Wan2.1 Fun InP for end-frame jobs until they do.
+# i2v_2_2 takes an end image (E); this model was trained for it. Smoke QA on the reference PC (2026-12-10, PR #256): the
+# end-frame scenario passed at balanced and failed at draft, but extend, the camera presets (dolly, crane) and
+# photo-to-clip failed. The owner chose to ship it as experimental: `end_frame_qa` stays unset, so Auto keeps Wan2.1
+# Fun InP for end-frame jobs, and it is offered only when pinned.
 end_frame: true
 limits:
   # As Wan 2.2 I2V (same architecture): Wan2GP resolution choices for a 1920x1088 pixel budget, VAE block size 16.
@@ -80,9 +82,9 @@ quality_tiers:
   draft: {resolution: 672x384, steps: 20}
   balanced: {resolution: 832x480}
   best: {resolution: 1280x720}
-# Below Wan 2.2 I2V for plain image-to-video, above Wan2.1 Fun InP (-3): among end-frame models that passed the QA,
-# Auto then takes this one.
-preference: -2
+# Experimental (owner, 2026-12-10): last of all image-to-video models, below Wan2.1 Fun InP (-3), so Auto takes it only
+# when it is the one installed model that fits.
+preference: -4
 source:
   provider: huggingface
   repo: alibaba-pai/Wan2.2-Fun-A14B-InP
