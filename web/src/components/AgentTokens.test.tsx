@@ -111,7 +111,7 @@ describe('AgentTokens', () => {
     render(<AgentTokens />);
 
     const active = await screen.findByRole('listitem', { name: 'Claude Code' });
-    expect(active.textContent).toContain('Active since 2026-12-01T10:00:00+00:00');
+    expect(active.textContent).toContain('Active since 2026-12-01 10:00');
     expect(active.textContent).toContain('3 jobs in the last 24 h · €0.00 this month');
     expect(within(screen.getByRole('listitem', { name: 'Old Bot' })).queryByRole('button', { name: 'Revoke' })).toBeNull();
 
@@ -125,7 +125,7 @@ describe('AgentTokens', () => {
     dialog = screen.getByRole('dialog', { name: 'Revoke the token of Claude Code?' });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Revoke token' }));
 
-    await waitFor(() => expect(screen.getByRole('listitem', { name: 'Claude Code' }).textContent).toContain('Revoked 2026-12-01T12:00:00+00:00'));
+    await waitFor(() => expect(screen.getByRole('listitem', { name: 'Claude Code' }).textContent).toContain('Revoked 2026-12-01 12:00'));
     expect(calls.filter((call) => call.method === 'POST').map((call) => call.path)).toStrictEqual([`/api/v1/agents/${agent().id}/revoke`]);
     expect(within(screen.getByRole('listitem', { name: 'Claude Code' })).queryByRole('button', { name: 'Revoke' })).toBeNull();
   });

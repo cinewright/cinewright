@@ -3,7 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockIn
 
 import type { Asset } from '../api/client';
 import { EventsProvider } from '../api/events';
-import { shortHash } from '../lib/format';
+import { formatTimestamp, shortHash } from '../lib/format';
 import { callSummary, ProblemAnswer, StatusAnswer, stubApi, type ApiCall, type Routes } from '../test/api';
 import { stubClipboard } from '../test/clipboard';
 import { stubEventSource } from '../test/events';
@@ -80,7 +80,9 @@ function libraryStatus(): HTMLElement {
 }
 
 /** The asset card that shows `timestamp` (the provenance panel may show it too). */
-function card(timestamp: string): HTMLElement {
+/** The card of the asset created at `created`, found by the time it shows. */
+function card(created: string): HTMLElement {
+  const timestamp = formatTimestamp(created);
   const button = screen.getAllByRole('button').find((element) => element.classList.contains('asset') && element.textContent?.includes(timestamp));
   if (!button) throw new Error(`No asset card shows ${timestamp}`);
   return button;
@@ -138,7 +140,7 @@ describe('LibraryView', () => {
     expect(calls.findIndex((call) => call.path === '/api/v1/assets')).toBeLessThan(calls.findIndex((call) => call.path === `/api/v1/assets/${LINKED_SHA}`));
     const pressed = screen.getAllByRole('button', { pressed: true });
     expect(pressed).toHaveLength(1);
-    expect(within(pressed[0] as HTMLElement).getByText('2026-11-01T08:00:00Z')).toBeTruthy();
+    expect(within(pressed[0] as HTMLElement).getByText('2026-11-01 08:00')).toBeTruthy();
   });
 
   it('searches by prompt, filters favourites, marks a favourite and shows a video by its poster frame', async () => {
@@ -254,7 +256,7 @@ describe('LibraryView', () => {
     const calls = renderAt(`#/library/${OLD_SHA}`);
 
     await waitFor(() => expect(screen.getAllByRole('button', { pressed: true })).toHaveLength(1));
-    expect(within(screen.getByRole('button', { pressed: true })).getByText('2026-11-24T12:00:00Z')).toBeTruthy();
+    expect(within(screen.getByRole('button', { pressed: true })).getByText('2026-11-24 12:00')).toBeTruthy();
     // Earlier records have no parameters.
     expect(provenance('Parameters')).toBe('–');
     expect(assetPaths(calls)).toStrictEqual(['/api/v1/assets']);
@@ -285,7 +287,7 @@ describe('LibraryView', () => {
     await waitFor(() => expect(provenance('Seed')).toBe('2814033'));
     expect(window.location.hash).toBe(`#/library/${OLD_SHA}`);
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(pressedTimestamps()).toStrictEqual(['2026-11-24T12:00:00Z']);
+    expect(pressedTimestamps()).toStrictEqual(['2026-11-24 12:00']);
 
     // Following the failed link again loads the asset again and says so again.
     window.location.hash = `#/library/${missing}`;
@@ -305,7 +307,7 @@ describe('LibraryView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Load more assets' }));
     await waitFor(() => expect(provenance('Parameters')).toBe('1280x704 · 241 frames · 24 fps · 8 steps'));
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(pressedTimestamps()).toStrictEqual(['2026-11-01T08:00:00Z']);
+    expect(pressedTimestamps()).toStrictEqual(['2026-11-01 08:00']);
 
     // Selecting it anew neither loads it again nor brings the banner back.
     fireEvent.click(card('2026-11-01T08:00:00Z'));
@@ -323,7 +325,7 @@ describe('LibraryView', () => {
     fireEvent.click(card('2026-11-25T12:00:00Z'));
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
     expect(window.location.hash).toBe(`#/library/${NEW_SHA}`);
-    expect(pressedTimestamps()).toStrictEqual(['2026-11-25T12:00:00Z']);
+    expect(pressedTimestamps()).toStrictEqual(['2026-11-25 12:00']);
   });
 
   it('selects the linked asset again when its link is followed after another card was selected', async () => {
@@ -332,14 +334,14 @@ describe('LibraryView', () => {
     const historyLength = window.history.length;
 
     fireEvent.click(card('2026-11-25T12:00:00Z'));
-    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-25T12:00:00Z']));
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-25 12:00']));
     expect(window.location.hash).toBe(`#/library/${NEW_SHA}`);
     expect(provenance('Parameters')).toBe('–');
     expect(window.history.length).toBe(historyLength); // a selection replaces the entry, it adds none
 
     // "Open in Library" in the Generate view links to the job's output.
     window.location.hash = `#/library/${LINKED_SHA}`;
-    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-01T08:00:00Z']));
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-01 08:00']));
     expect(provenance('Parameters')).toBe('1280x704 · 241 frames · 24 fps · 8 steps');
     // It is in the list by now, so it is not loaded again.
     expect(calls.filter((call) => call.path === `/api/v1/assets/${LINKED_SHA}`)).toHaveLength(1);
@@ -353,7 +355,7 @@ describe('LibraryView', () => {
 
   it('deletes the selected asset only after confirmation, then clears the selection and the address', async () => {
     const calls = renderAt(`#/library/${OLD_SHA}`, { [`DELETE /api/v1/assets/${OLD_SHA}`]: () => new StatusAnswer(204) });
-    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-24T12:00:00Z']));
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-24 12:00']));
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     let dialog = screen.getByRole('dialog', { name: 'Delete this clip?' });
@@ -363,7 +365,7 @@ describe('LibraryView', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(deletes(calls)).toHaveLength(0);
-    expect(pressedTimestamps()).toStrictEqual(['2026-11-24T12:00:00Z']);
+    expect(pressedTimestamps()).toStrictEqual(['2026-11-24 12:00']);
     expect(window.location.hash).toBe(`#/library/${OLD_SHA}`);
     expect(load).not.toHaveBeenCalled();
 
@@ -392,7 +394,7 @@ describe('LibraryView', () => {
     const detail = `This asset is an input of job ${'a'.repeat(32)}, which is still queued, so it was not deleted. Delete it once that job has ended.`;
     let answer: ((value: unknown) => void) | undefined;
     const calls = renderAt(`#/library/${NEW_SHA}`, { [`DELETE /api/v1/assets/${NEW_SHA}`]: () => new Promise((resolve) => (answer = resolve)) });
-    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-25T12:00:00Z']));
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-25 12:00']));
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete this clip?' })).getByRole('button', { name: 'Delete clip' }));
@@ -407,7 +409,7 @@ describe('LibraryView', () => {
     const detailPane = screen.getByRole('complementary', { name: 'Selected asset' });
     expect(detailPane.contains(alert)).toBe(true);
     expect(deletes(calls)).toHaveLength(1);
-    expect(pressedTimestamps()).toStrictEqual(['2026-11-25T12:00:00Z']);
+    expect(pressedTimestamps()).toStrictEqual(['2026-11-25 12:00']);
     expect(window.location.hash).toBe(`#/library/${NEW_SHA}`);
     // The players are back and Delete can be tried again; it has focus again.
     await waitFor(() => expect(detailPane.querySelector('video')?.getAttribute('src')).toBe(`/api/v1/assets/${NEW_SHA}/content`));
@@ -416,10 +418,10 @@ describe('LibraryView', () => {
 
     // The message concerns that asset: another selection drops it, and it does not come back with the asset.
     fireEvent.click(card('2026-11-24T12:00:00Z'));
-    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-24T12:00:00Z']));
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-24 12:00']));
     expect(screen.queryByRole('alert')).toBeNull();
     fireEvent.click(card('2026-11-25T12:00:00Z'));
-    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-25T12:00:00Z']));
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-25 12:00']));
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
@@ -427,26 +429,26 @@ describe('LibraryView', () => {
     const detail = `This asset is an input of job ${'a'.repeat(32)}, which is still queued, so it was not deleted. Delete it once that job has ended.`;
     let answer: ((value: unknown) => void) | undefined;
     renderAt(`#/library/${NEW_SHA}`, { [`DELETE /api/v1/assets/${NEW_SHA}`]: () => new Promise((resolve) => (answer = resolve)) });
-    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-25T12:00:00Z']));
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-25 12:00']));
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete this clip?' })).getByRole('button', { name: 'Delete clip' }));
     fireEvent.click(card('2026-11-24T12:00:00Z'));
-    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-24T12:00:00Z']));
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-24 12:00']));
     act(() => answer?.(new ProblemAnswer(409, 'Conflict', detail)));
 
     const alert = await screen.findByRole('alert');
     expect(within(alert).getByText(`Could not delete the clip sha256:${NEW_SHA.slice(0, 8)}…${NEW_SHA.slice(-8)}`)).toBeTruthy();
     expect(within(alert).getByText(detail)).toBeTruthy();
     expect(screen.getByText('The clip was not deleted.')).toBeTruthy();
-    expect(pressedTimestamps()).toStrictEqual(['2026-11-24T12:00:00Z']);
+    expect(pressedTimestamps()).toStrictEqual(['2026-11-24 12:00']);
   });
 
   it('takes a delete that finds the asset already gone as done', async () => {
     const calls = renderAt(`#/library/${OLD_SHA}`, {
       [`DELETE /api/v1/assets/${OLD_SHA}`]: () => new ProblemAnswer(404, 'Not Found', `Asset ${OLD_SHA} does not exist.`),
     });
-    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-24T12:00:00Z']));
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-24 12:00']));
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete this clip?' })).getByRole('button', { name: 'Delete clip' }));
@@ -465,7 +467,7 @@ describe('LibraryView', () => {
       'GET /api/v1/assets': () => ({ items: [image, ...FIRST_PAGE], next_cursor: null }),
       [`DELETE /api/v1/assets/${DERIVED_SHA}`]: () => new StatusAnswer(204),
     });
-    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-26T09:00:00Z']));
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-26 09:00']));
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     const dialog = screen.getByRole('dialog', { name: 'Delete this image?' });
@@ -482,7 +484,7 @@ describe('LibraryView', () => {
       [`DELETE /api/v1/assets/${OLD_SHA}`]: () => new StatusAnswer(204),
       [`DELETE /api/v1/assets/${NEW_SHA}`]: () => new StatusAnswer(204),
     });
-    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-24T12:00:00Z']));
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-24 12:00']));
     const status = libraryStatus();
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
@@ -491,7 +493,7 @@ describe('LibraryView', () => {
 
     // The second clip's deletion says the same words, so the live region is emptied as it starts.
     fireEvent.click(card('2026-11-25T12:00:00Z'));
-    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-25T12:00:00Z']));
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-25 12:00']));
     screen.getByRole('button', { name: 'Delete' }).focus();
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete this clip?' })).getByRole('button', { name: 'Delete clip' }));
@@ -512,7 +514,7 @@ describe('LibraryView', () => {
       'GET /api/v1/assets': () => (pages++ === 0 ? { items: FIRST_PAGE, next_cursor: 'page-2' } : new Promise((resolve) => (answer = resolve))),
       [`DELETE /api/v1/assets/${OLD_SHA}`]: () => new StatusAnswer(204),
     });
-    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-24T12:00:00Z']));
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-24 12:00']));
 
     fireEvent.click(screen.getByRole('button', { name: 'Load more assets' }));
     await waitFor(() => expect(pages).toBe(2));
@@ -533,7 +535,7 @@ describe('LibraryView', () => {
         pages++ === 0 ? { items: [derived([OLD_SHA]), ...FIRST_PAGE], next_cursor: 'page-2' } : { items: [asset(OLD_SHA, '2026-11-24T12:00:00Z')], next_cursor: null },
       [`DELETE /api/v1/assets/${OLD_SHA}`]: () => new StatusAnswer(204),
     });
-    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-24T12:00:00Z']));
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-24 12:00']));
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete this clip?' })).getByRole('button', { name: 'Delete clip' }));
     await screen.findByText('Select an asset to see its provenance.');
@@ -549,18 +551,18 @@ describe('LibraryView', () => {
   it('says why Delete is unavailable while another asset is being deleted', async () => {
     let answer: ((value: unknown) => void) | undefined;
     renderAt(`#/library/${OLD_SHA}`, { [`DELETE /api/v1/assets/${OLD_SHA}`]: () => new Promise((resolve) => (answer = resolve)) });
-    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-24T12:00:00Z']));
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-24 12:00']));
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete this clip?' })).getByRole('button', { name: 'Delete clip' }));
 
     fireEvent.click(card('2026-11-25T12:00:00Z'));
-    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-25T12:00:00Z']));
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-25 12:00']));
     expect((screen.getByRole('button', { name: 'Another deletion running' }) as HTMLButtonElement).disabled).toBe(true);
 
     act(() => answer?.(new StatusAnswer(204)));
     await waitFor(() => expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(false));
     expect(() => card('2026-11-24T12:00:00Z')).toThrow();
-    expect(pressedTimestamps()).toStrictEqual(['2026-11-25T12:00:00Z']); // the selection made meanwhile stays
+    expect(pressedTimestamps()).toStrictEqual(['2026-11-25 12:00']); // the selection made meanwhile stays
   });
 
   it('marks a deleted parent in the provenance and keeps its hash', async () => {
@@ -577,7 +579,7 @@ describe('LibraryView', () => {
 
     // A parent deleted here is marked without asking the core.
     fireEvent.click(card('2026-11-24T12:00:00Z'));
-    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-24T12:00:00Z']));
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-24 12:00']));
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete this clip?' })).getByRole('button', { name: 'Delete clip' }));
     await screen.findByText('Select an asset to see its provenance.');
@@ -662,7 +664,7 @@ describe('LibraryView enlarged preview', () => {
 
   it('enlarges a clip from the corner button with a player, and closes with the close button', async () => {
     renderAt(`#/library/${NEW_SHA}`);
-    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-25T12:00:00Z']));
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-25 12:00']));
     pause.mockClear();
 
     // A click on the clip itself is the player's.
@@ -687,7 +689,7 @@ describe('LibraryView enlarged preview', () => {
     renderAt(`#/library/${DERIVED_SHA}`, {
       'GET /api/v1/assets': () => ({ items: [derived([]), ...FIRST_PAGE], next_cursor: null }),
     });
-    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-26T09:00:00Z']));
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-26 09:00']));
 
     const detail = screen.getByRole('complementary', { name: 'Selected asset' });
     fireEvent.click(detail.querySelector('.asset__frame img') as HTMLElement);
@@ -702,7 +704,7 @@ describe('LibraryView enlarged preview', () => {
 
   it('closes with Esc', async () => {
     renderAt(`#/library/${NEW_SHA}`);
-    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-25T12:00:00Z']));
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-25 12:00']));
     fireEvent.click(screen.getByRole('button', { name: 'Enlarge preview' }));
     const dialog = lightbox() as HTMLDialogElement;
 
@@ -717,7 +719,7 @@ describe('LibraryView enlarged preview', () => {
     renderAt(`#/library/${DERIVED_SHA}`, {
       'GET /api/v1/assets': () => ({ items: [audio, ...FIRST_PAGE], next_cursor: null }),
     });
-    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-26T09:00:00Z']));
+    await waitFor(() => expect(pressedTimestamps()).toStrictEqual(['2026-11-26 09:00']));
     expect(screen.queryByRole('button', { name: 'Enlarge preview' })).toBeNull();
   });
 });

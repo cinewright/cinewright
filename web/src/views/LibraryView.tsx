@@ -383,15 +383,17 @@ export function LibraryView() {
                     <span className="text-value">
                       {item.media_type} · {formatBytes(item.size_bytes)}
                     </span>
-                    {(() => {
-                      const badge = castBadge(item, castMembers);
-                      return badge ? (
-                        <span className={`cast-badge${badge.reference ? ' cast-badge--reference' : ''}`} title={badge.title}>
-                          {badge.label}
-                        </span>
-                      ) : null;
-                    })()}
-                    <DataClassTag value={item.data_class} />
+                    <span className="asset__badges">
+                      {(() => {
+                        const badge = castBadge(item, castMembers);
+                        return badge ? (
+                          <span className={`cast-badge${badge.reference ? ' cast-badge--reference' : ''}`} title={badge.title}>
+                            {badge.label}
+                          </span>
+                        ) : null;
+                      })()}
+                      <DataClassTag value={item.data_class} />
+                    </span>
                   </span>
                   <span className="text-caption cw-muted cw-mono">{formatTimestamp(item.created_at)}</span>
                 </button>
