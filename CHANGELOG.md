@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.6.0](https://github.com/cinewright/cinewright/compare/v0.5.0...v0.6.0) (2026-12-10)
+
+
+### Features
+
+* let Auto take the end-frame model that passed the visual QA and mark the others experimental ([#251](https://github.com/cinewright/cinewright/issues/251)) ([3b7d654](https://github.com/cinewright/cinewright/commit/3b7d6542a8dfc9c5ed623106e5827f27e93c6e4c))
+* offer Wan 2.1 Fun InP 14B, trained for first and last frame ([#243](https://github.com/cinewright/cinewright/issues/243)) ([86c3456](https://github.com/cinewright/cinewright/commit/86c3456cb4717d07a5e00c5a4e802eee1848ae45))
+* offer Wan2.2 Fun InP 14B as an experimental end-frame model, defined on Wan2GP's i2v_2_2 architecture ([#256](https://github.com/cinewright/cinewright/issues/256)) ([b5497ae](https://github.com/cinewright/cinewright/commit/b5497ae928ff71e2d2b0fed7576e759490daae68))
+* **web:** show timestamps in readable local time ([#258](https://github.com/cinewright/cinewright/issues/258)) ([86f2ea3](https://github.com/cinewright/cinewright/commit/86f2ea33f8f7c888d660c4d9f2cabbdffd319c4e))
+
+
+### Bug Fixes
+
+* **web:** keep Library card badges inside the card ([#257](https://github.com/cinewright/cinewright/issues/257)) ([8b42305](https://github.com/cinewright/cinewright/commit/8b423052e75ee6d6fee46249adce6a85d7bc408a))
+* **web:** share one event stream across browser tabs ([#254](https://github.com/cinewright/cinewright/issues/254)) ([fbba8c6](https://github.com/cinewright/cinewright/commit/fbba8c61dcf0594ca8a298d011465011e7df79fa))
+
 ## [0.5.0](https://github.com/cinewright/cinewright/compare/v0.4.0...v0.5.0) (2026-12-06)
 
 
