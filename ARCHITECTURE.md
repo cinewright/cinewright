@@ -1,5 +1,7 @@
 # Architecture
 
+> **Archived (2026-12-10).** The project stopped because open video models on one consumer GPU did not reach its quality bar; the [README](README.md) records the finding. This file describes the code as it stood then.
+
 Cinewright separates decision from execution: the core (control plane) decides, workers (data plane) compute.
 Engines sit behind adapter layers and are interchangeable: Cinewright combines open-weight models and engines from the market, and the user chooses within what the hardware allows. WanGP (Wan2GP) is the first engine adapter, not the engine; a limit of one engine is no reason to close a path for others (see "Engine neutrality" under Current decisions).
 Product background, goals and the roadmap live in the specification ("Cinewright: Spezifikation") and in GitHub issues; this file records how the code is structured and what was decided.
